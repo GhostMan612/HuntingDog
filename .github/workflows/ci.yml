@@ -25,8 +25,27 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          # The action defaults to the retired "tools" package.
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
         run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug
+      - name: Retain JVM test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-test-reports
+          path: |
+            app/build/test-results/
+            app/build/reports/tests/
+          if-no-files-found: warn
+      - name: Retain both debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: dual-edition-debug-apks
+          path: app/build/outputs/apk/*/debug/*.apk
+          if-no-files-found: error
