@@ -1,0 +1,87 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS tactical_pins (
+    pin_id TEXT PRIMARY KEY,
+    pin_type TEXT NOT NULL CHECK(pin_type IN (
+        'TRAIL_CAM', 'STAND_BLIND', 'TRAP', 'SECRET_FISHING_SPOT',
+        'BLOOD_TRAIL', 'TRAIL_MARKER', 'CAMP', 'WATER_SOURCE', 'HAZARD'
+    )),
+    title TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    altitude_m REAL,
+    facing_bearing_deg REAL,
+    visibility TEXT NOT NULL DEFAULT 'PRIVATE_VAULT' CHECK(visibility IN (
+        'PRIVATE_VAULT', 'TRUSTED_MESH', 'EXPORTABLE'
+    )),
+    trap_check_interval_hours INTEGER,
+    last_checked_utc INTEGER,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS field_journal_entries (
+    entry_id TEXT PRIMARY KEY,
+    pin_id TEXT REFERENCES tactical_pins(pin_id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    voice_transcript TEXT,
+    lat REAL,
+    lon REAL,
+    barometer_hpa REAL,
+    wind_dir_deg REAL,
+    wind_speed_mps REAL,
+    temp_c REAL,
+    moon_phase TEXT,
+    media_rel_path TEXT,
+    exif_stripped INTEGER NOT NULL DEFAULT 1,
+    created_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS breadcrumb_tracks (
+    track_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    polyline_geojson TEXT NOT NULL,
+    distance_m REAL NOT NULL,
+    elevation_gain_m REAL NOT NULL,
+    started_at_utc INTEGER NOT NULL,
+    ended_at_utc INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS drone_missions (
+    mission_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    adapter_type TEXT NOT NULL,
+    home_lat REAL NOT NULL,
+    home_lon REAL NOT NULL,
+    waypoints_json TEXT NOT NULL,
+    rth_altitude_m REAL NOT NULL,
+    vlos_confirmed INTEGER NOT NULL DEFAULT 0,
+    dnr_compliance_ack INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    captured_media_json TEXT NOT NULL DEFAULT '[]',
+    created_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mesh_peers (
+    peer_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    ed25519_pubkey_hex TEXT NOT NULL UNIQUE,
+    x25519_pubkey_hex TEXT NOT NULL,
+    last_seen_utc INTEGER,
+    trust_level TEXT NOT NULL DEFAULT 'VERIFIED'
+);
+
+CREATE TABLE IF NOT EXISTS mesh_ledger (
+    packet_id TEXT PRIMARY KEY,
+    sender_peer_id TEXT NOT NULL,
+    packet_type TEXT NOT NULL CHECK(packet_type IN ('PIN_SHARE', 'TEXT_MSG', 'SOS_BEACON', 'STAND_STATUS')),
+    cbor_payload BLOB NOT NULL,
+    signature_hex TEXT NOT NULL,
+    received_at_utc INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pins_type_vis ON tactical_pins(pin_type, visibility);
+CREATE INDEX IF NOT EXISTS idx_journal_created ON field_journal_entries(created_at_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_mesh_received ON mesh_ledger(received_at_utc DESC);

@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.1.0",
+  "project": "HuntingDog",
+  "launcher_icons": {
+    "free": "app/src/free/res/mipmap-*/ic_launcher.png",
+    "pro": "app/src/pro/res/mipmap-*/ic_launcher.png",
+    "store_512": [
+      "store_listings/play_icon_free_512.png",
+      "store_listings/play_icon_pro_512.png"
+    ]
+  },
+  "screens_and_orbs": [
+    "app/src/main/res/drawable-nodpi/bg_splash_title.jpg",
+    "app/src/main/res/drawable-nodpi/bg_splash_title_night.jpg",
+    "app/src/main/res/drawable-nodpi/bg_loading_radar.jpg",
+    "app/src/main/res/drawable-nodpi/bg_menu_topo.jpg",
+    "app/src/main/res/drawable-nodpi/bg_fishing_bathymetry.jpg",
+    "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg",
+    "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg",
+    "app/src/main/res/drawable-nodpi/ic_hound_voice_orb.jpg",
+    "app/src/main/res/drawable-nodpi/ic_hound_voice_orb_night.jpg"
+  ],
+  "tactical_pins": [
+    "app/src/main/res/drawable-nodpi/ic_pin_trail_cam.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_stand_blind.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_trap.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_secret_fishing.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_compass.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_camp.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_water.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_scout.png",
+    "app/src/main/res/drawable-nodpi/ic_pin_drone.png"
+  ]
+}

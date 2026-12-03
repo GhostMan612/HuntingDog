@@ -1,0 +1,163 @@
+{
+  "pack_id": "mn-dnr-seed-2026",
+  "state_code": "MN",
+  "version": "0.1.0-seed",
+  "effective_year": 2026,
+  "source_url": "https://www.dnr.state.mn.us/regulations/hunting/index.html",
+  "hunting_seasons": [
+    {
+      "season_id": "mn-2026-deer-archery",
+      "state_code": "MN",
+      "species": "White-tailed Deer",
+      "weapon_type": "Archery",
+      "zone_code": "STATEWIDE",
+      "start_date": "2026-09-19",
+      "end_date": "2026-12-31",
+      "bag_limit": "Varies by Deer Permit Area (1-5); verify DPA tag",
+      "shooting_hours_rule": "30 min before sunrise to 30 min after sunset",
+      "drone_restriction_note": "MN law prohibits using drones to locate or take wild animals.",
+      "source_url": "https://www.dnr.state.mn.us/hunting/deer/index.html"
+    },
+    {
+      "season_id": "mn-2026-deer-firearms-a",
+      "state_code": "MN",
+      "species": "White-tailed Deer",
+      "weapon_type": "Firearms",
+      "zone_code": "100-200-300-SERIES",
+      "start_date": "2026-11-07",
+      "end_date": "2026-11-22",
+      "bag_limit": "Check DPA designation (Bucks-Only, Lottery, Hunter Choice, Intensive)",
+      "shooting_hours_rule": "30 min before sunrise to 30 min after sunset",
+      "drone_restriction_note": "MN law prohibits using drones to locate or take wild animals.",
+      "source_url": "https://www.dnr.state.mn.us/hunting/deer/index.html"
+    },
+    {
+      "season_id": "mn-2026-deer-muzzleloader",
+      "state_code": "MN",
+      "species": "White-tailed Deer",
+      "weapon_type": "Muzzleloader",
+      "zone_code": "STATEWIDE",
+      "start_date": "2026-11-28",
+      "end_date": "2026-12-13",
+      "bag_limit": "Per DPA designation; blaze orange/pink required",
+      "shooting_hours_rule": "30 min before sunrise to 30 min after sunset",
+      "drone_restriction_note": "MN law prohibits using drones to locate or take wild animals.",
+      "source_url": "https://www.dnr.state.mn.us/hunting/deer/index.html"
+    },
+    {
+      "season_id": "mn-2026-pheasant",
+      "state_code": "MN",
+      "species": "Ring-necked Pheasant",
+      "weapon_type": "Shotgun",
+      "zone_code": "STATEWIDE",
+      "start_date": "2026-10-10",
+      "end_date": "2027-01-03",
+      "bag_limit": "2 roosters daily (3 starting Dec 1); possession 6/9",
+      "shooting_hours_rule": "9:00 AM to sunset",
+      "drone_restriction_note": "MN law prohibits using drones to locate or take wild animals.",
+      "source_url": "https://www.dnr.state.mn.us/hunting/pheasant/index.html"
+    }
+  ],
+  "fishing_regs": [
+    {
+      "reg_id": "mn-2026-inland-walleye",
+      "state_code": "MN",
+      "waterbody_id": "STATEWIDE-INLAND",
+      "waterbody_name": "Minnesota Inland Waters (General)",
+      "county": "Statewide",
+      "species": "Walleye / Sauger",
+      "open_date": "2026-05-09",
+      "close_date": "2027-02-28",
+      "possession_limit": "6 combined (not more than 1 over 20 inches)",
+      "slot_limit": "Max 1 over 20 in",
+      "special_notes": "Check lake-specific experimental and special regulations.",
+      "source_url": "https://www.dnr.state.mn.us/fishing/regs.html"
+    },
+    {
+      "reg_id": "mn-2026-mille-lacs-walleye",
+      "state_code": "MN",
+      "waterbody_id": "48000200",
+      "waterbody_name": "Mille Lacs Lake",
+      "county": "Mille Lacs / Aitkin / Crow Wing",
+      "species": "Walleye",
+      "open_date": "2026-05-09",
+      "close_date": "2027-02-28",
+      "possession_limit": "Subject to MN DNR in-season Mille Lacs harvest bulletin",
+      "slot_limit": "Verify current MN DNR Mille Lacs slot order before harvest",
+      "special_notes": "Mille Lacs regulations change mid-season; always verify official bulletin.",
+      "source_url": "https://www.dnr.state.mn.us/fishing/millelacs.html"
+    },
+    {
+      "reg_id": "mn-2026-inland-pike-northcentral",
+      "state_code": "MN",
+      "waterbody_id": "ZONE-NORTH-CENTRAL",
+      "waterbody_name": "North-Central Pike Zone",
+      "county": "North-Central MN",
+      "species": "Northern Pike",
+      "open_date": "2026-05-09",
+      "close_date": "2027-02-28",
+      "possession_limit": "10 (not more than 2 over 26 inches)",
+      "slot_limit": "22 to 26 inches must be immediately released",
+      "special_notes": "Zone-based pike regulations apply across NE, NC, and Southern zones.",
+      "source_url": "https://www.dnr.state.mn.us/pike/index.html"
+    }
+  ],
+  "public_lands": [
+    {
+      "land_id": "mn-wma-carlos-avery",
+      "state_code": "MN",
+      "name": "Carlos Avery Wildlife Management Area",
+      "agency": "Minnesota DNR",
+      "land_type": "WMA",
+      "center_lat": 45.3236,
+      "center_lon": -93.1245,
+      "acres": 24000.0,
+      "access_notes": "Refuge sanctuary zones closed to entry; check seasonal steel-shot rules."
+    },
+    {
+      "land_id": "mn-sf-chengwatana",
+      "state_code": "MN",
+      "name": "Chengwatana State Forest",
+      "agency": "Minnesota DNR",
+      "land_type": "STATE_FOREST",
+      "center_lat": 45.825,
+      "center_lon": -92.815,
+      "acres": 29000.0,
+      "access_notes": "Dispersed camping and public hunting permitted; St. Croix River access."
+    }
+  ],
+  "survival_guides": [
+    {
+      "guide_id": "surv-hypothermia",
+      "category": "FIRST_AID",
+      "title": "Hypothermia & Cold-Water Immersion",
+      "priority_level": 1,
+      "steps_markdown": "1. Move victim out of wind and off frozen ground onto insulation.\n2. Replace wet clothing with dry layers; cover head and neck.\n3. Apply gentle core heat (warm water bottles wrapped in cloth at armpits/groin).\n4. Give warm sweet fluids only if fully alert and able to swallow.",
+      "warnings": "Never rub frostbitten tissue or apply direct high heat; handle severe hypothermia gently to avoid cardiac arrhythmia."
+    },
+    {
+      "guide_id": "surv-bleeding",
+      "category": "FIRST_AID",
+      "title": "Severe Hemorrhage Control",
+      "priority_level": 1,
+      "steps_markdown": "1. Apply firm, continuous direct pressure with clean gauze or cloth.\n2. If limb bleeding is life-threatening and uncontrolled, apply tourniquet 2-3 inches above wound (not over a joint) until bleeding stops.\n3. Mark exact tourniquet application time on forehead or strap.\n4. Treat for shock: keep warm and monitor breathing.",
+      "warnings": "Do not loosen a properly placed tourniquet in the field once bleeding is controlled."
+    },
+    {
+      "guide_id": "surv-water-purify",
+      "category": "WATER",
+      "title": "Backcountry Water Purification",
+      "priority_level": 2,
+      "steps_markdown": "1. Pre-filter turbid water through clean cloth to remove sediment.\n2. Bring water to a rolling boil for at least 1 minute (3 minutes above 6,500 ft).\n3. Alternatively use a 0.1-micron filter followed by chemical treatment if viral risk exists.",
+      "warnings": "Clear cold streams can still carry Giardia and Cryptosporidium."
+    },
+    {
+      "guide_id": "surv-stop-lost",
+      "category": "NAVIGATION",
+      "title": "Lost in Backcountry (S.T.O.P. Protocol)",
+      "priority_level": 1,
+      "steps_markdown": "1. Sit down immediately and calm breathing.\n2. Think: review last known waypoint, compass bearing, and daylight remaining.\n3. Observe weather, shelter materials, and water.\n4. Plan: stay put if injured or dusk is approaching; use 3 whistle blasts every 15 minutes.",
+      "warnings": "Wandering after dark dramatically increases injury risk and search radius."
+    }
+  ]
+}
