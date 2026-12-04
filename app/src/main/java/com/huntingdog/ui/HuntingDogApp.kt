@@ -1,0 +1,200 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.huntingdog.BuildConfig
+import com.huntingdog.data.atlas.AtlasRepository
+import com.huntingdog.ui.theme.HuntingDogTheme
+
+@Composable
+fun HuntingDogApp(model: FieldViewModel = viewModel()) {
+    val state by model.state.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf("Atlas") }
+    var dark by rememberSaveable { mutableStateOf(true) }
+    var redLight by rememberSaveable { mutableStateOf(false) }
+    var search by rememberSaveable { mutableStateOf("") }
+    // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
+    var entryTitle by remember { mutableStateOf("") }
+    var entryBody by remember { mutableStateOf("") }
+    var pinTitle by remember { mutableStateOf("") }
+    var lat by remember { mutableStateOf("") }
+    var lon by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
+    val tabs = listOf("Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
+        "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
+
+    HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
+        Scaffold(bottomBar = {
+            NavigationBar {
+                tabs.forEach { (label, icon) ->
+                    NavigationBarItem(
+                        selected = tab == label, onClick = { tab = label },
+                        icon = { Icon(icon, contentDescription = null) }, label = { Text(label) }
+                    )
+                }
+            }
+        }) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item { Text("Hunting Dog • $tab", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp)) }
+                state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                when (tab) {
+                    "Atlas" -> {
+                        item { Text("Minnesota reference seed — not harvest clearance. Applicability dates below are unverified seed metadata.") }
+                        if (state.referenceLoading) item { CircularProgressIndicator() }
+                        state.referenceError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                        if (!state.referenceLoading && state.referenceError == null && state.regulations.isEmpty()) {
+                            item { Text("No regulations in this pack. Verify with MN DNR.") }
+                        }
+                        items(state.regulations, key = { it.id }) { regulation ->
+                            FieldCard {
+                                Text(regulation.title, style = MaterialTheme.typography.titleMedium)
+                                Text(regulation.statusLabel, color = MaterialTheme.colorScheme.error)
+                                Text("Scope: ${regulation.scope}")
+                                Text("Effective range (unverified): ${regulation.effectiveFrom} – ${regulation.effectiveTo}")
+                                Text("Review status: ${regulation.verificationStatus}")
+                                Text(regulation.limits)
+                                Text(regulation.notes)
+                                Text("Source: ${regulation.sourceUrl}", style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { uriHandler.openUri(regulation.sourceUrl) }) { Text("View official source") }
+                            }
+                        }
+                        item { TextButton(onClick = { uriHandler.openUri(AtlasRepository.LAKEFINDER_URL) }) { Text("MN DNR LakeFinder (online)") } }
+                        item { Text("Public lands • verify access and closures", style = MaterialTheme.typography.titleLarge) }
+                        items(state.lands, key = { it.id }) { land ->
+                            FieldCard { Text(land.name); Text(land.agency); Text(land.notes) }
+                        }
+                    }
+                    "Survival" -> {
+                        item { Text("Offline reference only. Seek emergency help when available; this seed is not medical advice.") }
+                        item { OutlinedTextField(
+                            value = search, onValueChange = { search = it; model.searchSurvival(it) },
+                            label = { Text("Search survival guides") }, modifier = Modifier.fillMaxWidth(),
+                            enabled = !state.referenceLoading && state.referenceError == null
+                        ) }
+                        if (state.referenceLoading) item { CircularProgressIndicator() }
+                        state.referenceError?.let { item { Text(it) } }
+                        if (!state.referenceLoading && state.referenceError == null && state.guides.isEmpty()) {
+                            item { Text("No matching guides.") }
+                        }
+                        items(state.guides, key = { it.id }) { guide ->
+                            FieldCard {
+                                Text(guide.title, style = MaterialTheme.typography.titleMedium)
+                                Text(guide.category)
+                                Text(guide.steps)
+                                Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    "Vault" -> {
+                        item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
+                        if (state.vaultLoading) item { CircularProgressIndicator() }
+                        state.vaultError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                        if (!state.vaultLoading && state.vaultError == null) {
+                            item {
+                                FieldCard {
+                                    Text("New journal entry", style = MaterialTheme.typography.titleMedium)
+                                    OutlinedTextField(entryTitle, { entryTitle = it }, label = { Text("Journal title") })
+                                    OutlinedTextField(entryBody, { entryBody = it }, label = { Text("Journal notes") })
+                                    Button(
+                                        enabled = entryTitle.isNotBlank() && entryBody.isNotBlank(),
+                                        onClick = { model.addJournal(entryTitle, entryBody) { entryTitle = ""; entryBody = "" } }
+                                    ) { Text("Save journal entry") }
+                                }
+                            }
+                            if (state.journal.isEmpty()) item { Text("No journal entries yet.") }
+                            items(state.journal, key = { "journal-${it.id}" }) { entry ->
+                                FieldCard {
+                                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                                    Text(entry.body)
+                                    TextButton(onClick = { model.deleteJournal(entry.id) }) { Text("Delete entry") }
+                                }
+                            }
+                            item {
+                                FieldCard {
+                                    Text("New private pin", style = MaterialTheme.typography.titleMedium)
+                                    OutlinedTextField(pinTitle, { pinTitle = it }, label = { Text("Pin title") })
+                                    OutlinedTextField(lat, { lat = it }, label = { Text("Latitude") })
+                                    OutlinedTextField(lon, { lon = it }, label = { Text("Longitude") })
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Secret fishing spot")
+                                        Switch(secret, { secret = it })
+                                    }
+                                    Button(
+                                        enabled = pinTitle.isNotBlank() && lat.isNotBlank() && lon.isNotBlank(),
+                                        onClick = { model.addPin(pinTitle, lat, lon, secret) { pinTitle = ""; lat = ""; lon = "" } }
+                                    ) { Text("Save private pin") }
+                                }
+                            }
+                            if (state.pins.isEmpty()) item { Text("No private pins yet.") }
+                            items(state.pins, key = { "pin-${it.id}" }) { pin ->
+                                FieldCard {
+                                    Text(pin.title, style = MaterialTheme.typography.titleMedium)
+                                    Text("${pin.type} • ${pin.visibility}")
+                                    Text("${pin.lat}, ${pin.lon}")
+                                    TextButton(onClick = { model.deletePin(pin.id) }) { Text("Delete pin") }
+                                }
+                            }
+                        }
+                    }
+                    "Settings" -> {
+                        item { Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable") }
+                        item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
+                        item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
+                        item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
+                        item { Text("Offline maps, mesh transport, media imports, and aircraft workflows are not available in this build.") }
+                        item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }
+                    }
+                }
+                item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldCard(content: @Composable () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    }
+}

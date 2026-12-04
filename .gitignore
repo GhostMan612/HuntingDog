@@ -1,6 +1,9 @@
 *.iml
 .gradle/
 .kotlin/
+/.gradle-home/
+/.android-home/
+/.tmp/
 /local.properties
 /.idea/
 .DS_Store

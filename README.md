@@ -2,7 +2,7 @@
 
 **Your personal outdoors companion** (`GhostMan612/HuntingDog`)
 
-Hunting Dog is an offline-first native Kotlin Android outdoorsman, hunting, fishing, survival, and backcountry navigation companion combining MapLibre topo/bathymetry mapping, Minnesota DNR regulation engines, SQLCipher-encrypted field journaling, Sovereign Mantle E2EE mesh comms, LexiForge on-device GGUF AI with the Hound Voice Orb, and DJI Mobile SDK autonomous recon with FAA/DNR safety interlocks.
+Hunting Dog is an offline-first native Kotlin Android outdoors reference and private field-journal app. WO-002 adds a Minnesota reference atlas, survival search, SQLCipher-encrypted vault, and four-tab shell. Offline MapLibre mapping, mesh communications, and on-device AI are later work orders, not current capabilities. Autonomous hunting/recovery recon is excluded.
 
 ## Dual-Edition Commercial Flavors
 
@@ -20,7 +20,7 @@ and `ANDROID_HOME` to your SDK (or set `sdk.dir` in an untracked
 checksum-verified distribution; no global Gradle installation is needed.
 
 ```bash
-python3 etl/build_mn_seed.py
+python3 etl/build_mn_seed.py --verify-reproducible
 ./gradlew testFreeDebugUnitTest testProDebugUnitTest
 ./gradlew assembleFreeDebug assembleProDebug
 ```
@@ -28,21 +28,68 @@ python3 etl/build_mn_seed.py
 In PowerShell:
 
 ```powershell
-python etl/build_mn_seed.py
+. .\tools\enter_build_shell.ps1
+python etl/build_mn_seed.py --verify-reproducible
 .\gradlew.bat testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug
 ```
 
-CI runs the same seed verification, flavor-specific entitlement smoke tests,
-and both debug builds on pushes and pull requests to `main`.
+The optional shell helper keeps Gradle/Android user caches, native/JVM temp
+files, and Kotlin daemon state in ignored directories under this checkout;
+on `D:\HuntingDog-WO002` they stay on D:. It changes only the current shell.
 
-## Phase 0 Status
+CI runs two identical seed builds, JVM reference/query/privacy/entitlement tests,
+both app and instrumentation builds, a Pro billing dependency check, and a
+separate Android emulator gate. Test reports, APKs, and device-gate results are
+retained as Actions artifacts.
 
-This is a scaffold, not a field-ready navigation or safety app. The bundled
-regulations and survival entries are seed data, not independently verified
-current guidance. Offline maps, encrypted repositories, billing, AI, mesh,
-and physical DJI integration remain work-order deliverables. The Free trial
-is currently in-memory only and is not a production entitlement system.
-See [the work orders](docs/WORK_ORDERS.md) for the remaining phases.
+## Android Vault Gate
+
+Use a dedicated Android test device/emulator; supply its serial explicitly.
+The driver installs debug/test APKs but never clears app data or uninstalls
+the app. Its records live in separately named test databases.
+
+```powershell
+.\gradlew.bat assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest
+python tools/verify_android_vault.py --serial emulator-5554
+```
+
+The gate exercises SQLCipher wrong-key rejection and non-destructive recovery,
+Keystore envelope tamper rejection, secret-spot export guards, Android FTS5,
+and four-tab navigation. It then writes an encrypted sentinel, force-stops
+the target app, and reads it in a separate instrumentation process, asserting
+that the process ID changed. It runs in **both** editions. Results (including
+API/ABI/model) go to `artifacts/android-vault-results.json`. A same-process
+close/reopen, skipped restart test, JVM success, or plain SQLite schema check
+does not satisfy this gate. Emulator results do not establish physical-device
+or hardware-backed/StrongBox protection; WO-004 remains separate.
+
+## Data and Release Boundaries
+
+- The pack contains 4 hunting seasons, 3 fishing records, 2 public lands,
+  and 4 survival guides. All regulation entries are **unverified seed data**:
+  sources and applicability ranges are shown with **"Verify with MN DNR"**.
+  A matching season date is never displayed as legal harvest clearance.
+- ETL uses fixed pack revision metadata and sorted inputs; the reproducibility
+  command compares SHA-256 across two builds and records the SQLite version.
+  This proves repeatability within that toolchain, not across arbitrary
+  SQLite versions. Pack revision metadata is not a source verification date.
+- `atlas_ref.db` is a replaceable, read-only reference copy opened with the
+  SQLCipher SQLite engine for Android FTS5 support. It contains no user data.
+- `field_vault.db` uses Room/SQLCipher and a random 32-byte key wrapped with
+  Android Keystore AES-GCM in no-backup storage. Missing/corrupt keys and failed
+  authentication fail closed; there is no automatic database/key reset.
+  Backups are disabled. Uninstalling may permanently destroy vault access.
+- Secret spots are normalized to private storage, guarded by SQL triggers,
+  and unconditionally excluded at mesh query and export-policy boundaries.
+  Mesh transport, media import/EXIF processing, and encrypted cross-edition
+  transfer are not implemented or exposed.
+- The old Free trial provider remains a scaffold only. No activation or
+  checkout is exposed; restart/expiry/clock-change eligibility gates are still
+  required before production entitlements. Pro contains no Play Billing.
+
+See [the work orders](docs/WORK_ORDERS.md) for completion gates. WO-003 remains
+on hold until both builds and both Android vault gates pass **and the user
+audits and accepts the results**.
 
 ## Target Hardware Baseline
 

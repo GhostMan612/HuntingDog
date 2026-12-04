@@ -1,0 +1,82 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.data.vault
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import androidx.room.TypeConverter
+
+enum class PinType {
+    TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
+}
+
+enum class PinVisibility { PRIVATE_VAULT, TRUSTED_MESH, EXPORTABLE }
+
+@Entity(tableName = "tactical_pins", indices = [Index(value = ["pin_type", "visibility"], name = "idx_pins_type_vis")])
+data class VaultPin(
+    @PrimaryKey @ColumnInfo(name = "pin_id") val id: String,
+    @ColumnInfo(name = "pin_type") val type: PinType,
+    val title: String,
+    val lat: Double,
+    val lon: Double,
+    @ColumnInfo(name = "altitude_m") val altitudeM: Double? = null,
+    @ColumnInfo(name = "facing_bearing_deg") val facingBearingDeg: Double? = null,
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT,
+    @ColumnInfo(name = "trap_check_interval_hours") val trapCheckIntervalHours: Int? = null,
+    @ColumnInfo(name = "last_checked_utc") val lastCheckedUtc: Long? = null,
+    val notes: String = "",
+    @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
+    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long
+)
+
+@Entity(
+    tableName = "field_journal_entries",
+    foreignKeys = [ForeignKey(
+        entity = VaultPin::class, parentColumns = ["pin_id"], childColumns = ["pin_id"],
+        onDelete = ForeignKey.SET_NULL
+    )],
+    indices = [Index("pin_id"), Index(value = ["created_at_utc"], name = "idx_journal_created")]
+)
+data class JournalEntry(
+    @PrimaryKey @ColumnInfo(name = "entry_id") val id: String,
+    val title: String,
+    val body: String,
+    @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
+    @ColumnInfo(name = "pin_id") val pinId: String? = null,
+    @ColumnInfo(name = "voice_transcript") val voiceTranscript: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    @ColumnInfo(name = "barometer_hpa") val barometerHpa: Double? = null,
+    @ColumnInfo(name = "wind_dir_deg") val windDirDeg: Double? = null,
+    @ColumnInfo(name = "wind_speed_mps") val windSpeedMps: Double? = null,
+    @ColumnInfo(name = "temp_c") val tempC: Double? = null,
+    @ColumnInfo(name = "moon_phase") val moonPhase: String? = null,
+    @ColumnInfo(name = "media_rel_path") val mediaRelPath: String? = null,
+    @ColumnInfo(name = "exif_stripped") val exifStripped: Boolean = false
+)
+
+class VaultConverters {
+    @TypeConverter fun pinType(value: String): PinType = PinType.valueOf(value)
+    @TypeConverter fun pinTypeName(value: PinType): String = value.name
+    @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
+    @TypeConverter fun visibilityName(value: PinVisibility): String = value.name
+}
+
+object VaultPolicy {
+    fun forStorage(pin: VaultPin): VaultPin {
+        require(pin.id.isNotBlank() && pin.title.isNotBlank()) { "Pin ID and title are required" }
+        require(pin.lat.isFinite() && pin.lat in -90.0..90.0) { "Invalid latitude" }
+        require(pin.lon.isFinite() && pin.lon in -180.0..180.0) { "Invalid longitude" }
+        return if (pin.type == PinType.SECRET_FISHING_SPOT) {
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT)
+        } else pin
+    }
+
+    fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
+        it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+    }
+}

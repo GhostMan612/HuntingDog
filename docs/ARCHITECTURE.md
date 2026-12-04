@@ -4,16 +4,44 @@
 
 1. **Two-Database Isolation**
    - `atlas_ref.db` (Read-Only): Offline survival manual (FTS5), first-aid protocols, edible/poisonous flora, Minnesota DNR hunting seasons, WMAs, and lake catch/slot limits. Replaced atomically on pack update; never stores user data.
-   - `field_vault.db` (SQLCipher AES-256, `allowBackup="false"`): Tactical pins (trail cams, stands/blinds, traps, blood trails, secret fishing spots), encrypted field journal, EXIF-stripped local media pointers, offline GPX breadcrumb tracks, drone mission logs, and Sovereign Mantle E2EE mesh state.
+   - `field_vault.db` (SQLCipher AES-256, `allowBackup="false"`): Tactical pins (trail cams, stands/blinds, traps, blood trails, secret fishing spots), encrypted field journal, local media pointers (media import and EXIF processing are not implemented), offline GPX breadcrumb tracks, drone mission logs, and Sovereign Mantle E2EE mesh state.
 2. **Commercial Dual-Edition Boundary (`flavorDimensions += "edition"`)**
    - Shared UI and domain code read only `StateFlow<EntitlementSnapshot>` from `EntitlementRepository`.
-   - `app/src/free/` implements `EditionEntitlementProvider` with a 14-day Pro Trial and a narrow `BillingAdapter` (Play Billing / Samsung IAP / Amazon / license key).
+   - `app/src/free/` currently contains an in-memory trial scaffold, not production entitlements. Do not expose activation until durable eligibility, restart, expiry, and clock-change tests pass. Play and Galaxy Store billing require separate integrations; Amazon is a Fire-device target.
    - `app/src/pro/` compiles `EntitlementTier.LIFETIME_PRO` with zero billing dependencies or paywall UI.
+   - Free and Pro have separate sandboxes and Keystore keys. Plan explicit, authenticated encrypted vault transfer; do not assume shared app data or expose an untested transfer flow.
 3. **Narrow Hardware & External Interfaces**
    - `HoundAiEngine`: Wraps on-device `llama.cpp` GGUF + KV-prefix caching (`filesDir/persona/{soul,intent,memory}.md`) + deterministic tool-calling router for the Hound Voice Orb.
    - `MantleMeshTransport`: Wraps Sovereign Mantle CBOR/Ed25519 offline sync over BLE, Wi-Fi Direct, QR pin-pack export, and Meshtastic LoRa.
-   - `DroneController`: Wraps autonomous GPS waypoint -> photo -> Return-to-Home missions. Ships `DjiDroneAdapter` (DJI Mobile SDK) and `SimulatedDroneAdapter` (deterministic CI/offline testing) behind a mandatory FAA VLOS + Minnesota DNR active-season compliance interlock.
+   - Existing `DroneController`/DJI/simulator types are scaffold only, not a shipping aircraft capability. Aircraft work is excluded from WO-002; autonomous hunting/recovery recon is deferred. Season warnings and acknowledgments do not confer legal clearance.
    - `ParcelLayerProvider`: Serves free PAD-US / MN DNR WMA public-land vector tiles plus pluggable commercial parcel/owner providers for Pro users.
 4. **Field UX Restraint**
    - Red-Light Night Mode (`HuntingDogTheme(nightVisionMode = true)`) preserves dark adaptation in pre-dawn stands.
-   - Secret Fishing Spots default to `visibility = PRIVATE_VAULT` and are excluded from mesh broadcasts unless explicitly selected per-peer.
+   - Secret Fishing Spots must be excluded from mesh exports unconditionally, including when callers request a shareable visibility. This requires repository/export tests, not just a private UI default.
+5. **Evidence Gates**
+   - Reference regulation entries show an official source, effective dates, and verification status. Unverified, stale, ambiguous, or geographically unresolved data says "Verify with MN DNR"; a seed date range alone cannot establish "Open".
+   - Fixed pack metadata and two byte-identical builds establish seed reproducibility within the pinned toolchain.
+   - Plain SQLite and JVM tests cannot verify Android encryption. Both editions must pass SQLCipher wrong-key rejection and fresh-process reopen tests using Android Keystore before WO-002 closes or WO-003 starts.
+
+## Planned Free-to-Pro Vault Transfer (Not Implemented or Exposed)
+
+1. The user explicitly requests an export in Free and chooses an external
+   destination using Android's Storage Access Framework. Never silently use
+   mesh, cloud sync, clipboard, or another app's sandbox as a transport.
+2. Export a versioned logical snapshot, not a raw database plus its Keystore
+   key. Generate a cryptographically random transfer secret (separate from
+   the local vault key) and authenticated-encrypt the snapshot with a random
+   nonce and authenticated format/schema metadata. Convey the transfer secret
+   separately from the encrypted file; do not embed it in a URI or filename.
+3. Pro requires user-selected file plus secret, enforces input size/version
+   bounds, and authenticates the whole envelope before parsing or writing.
+   A wrong secret, truncated file, or tampered metadata must leave the existing
+   vault untouched. No plaintext temporary database or journal.
+4. Import through a single transaction into Pro's independently keyed vault,
+   after preview and explicit conflict confirmation. Preserve Free's data and
+   Pro's existing data by default; never assume that Keystore aliases or app
+   sandboxes can be shared between editions.
+5. Acceptance requires two-app Android tests covering successful transfer,
+   wrong secret, tampering, unsupported schema, interrupted import, duplicate
+   IDs/conflicts, and preservation of secret-spot privacy. Until these pass,
+   neither edition offers transfer UI or implies that purchasing Pro moves data.

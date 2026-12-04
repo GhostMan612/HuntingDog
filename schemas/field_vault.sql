@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS field_journal_entries (
     temp_c REAL,
     moon_phase TEXT,
     media_rel_path TEXT,
-    exif_stripped INTEGER NOT NULL DEFAULT 1,
+    exif_stripped INTEGER NOT NULL DEFAULT 0,
     created_at_utc INTEGER NOT NULL
 );
 
@@ -85,3 +85,26 @@ CREATE TABLE IF NOT EXISTS mesh_ledger (
 CREATE INDEX IF NOT EXISTS idx_pins_type_vis ON tactical_pins(pin_type, visibility);
 CREATE INDEX IF NOT EXISTS idx_journal_created ON field_journal_entries(created_at_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_mesh_received ON mesh_ledger(received_at_utc DESC);
+
+-- Defense in depth: direct SQL cannot make a secret spot mesh-shareable.
+CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
+BEFORE INSERT ON tactical_pins
+WHEN NEW.pin_type = 'SECRET_FISHING_SPOT' AND NEW.visibility != 'PRIVATE_VAULT'
+BEGIN
+    SELECT RAISE(ABORT, 'Secret fishing spots must remain private');
+END;
+
+CREATE TRIGGER IF NOT EXISTS secret_spot_update_guard
+BEFORE UPDATE ON tactical_pins
+WHEN NEW.pin_type = 'SECRET_FISHING_SPOT' AND NEW.visibility != 'PRIVATE_VAULT'
+BEGIN
+    SELECT RAISE(ABORT, 'Secret fishing spots must remain private');
+END;
+
+-- A combined type+visibility UPDATE must not launder a secret into a shareable pin.
+CREATE TRIGGER IF NOT EXISTS secret_spot_retype_guard
+BEFORE UPDATE OF pin_type ON tactical_pins
+WHEN OLD.pin_type = 'SECRET_FISHING_SPOT' AND NEW.pin_type != 'SECRET_FISHING_SPOT'
+BEGIN
+    SELECT RAISE(ABORT, 'Secret fishing spots cannot be reclassified');
+END;
