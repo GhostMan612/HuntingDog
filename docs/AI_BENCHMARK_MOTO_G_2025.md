@@ -31,6 +31,48 @@ The accepted WO-004 hardware baseline is 3.56 GiB total RAM and 6.85 GiB free `/
 
 ## Validation record
 
-Local and CI results will be recorded after the dual-edition builds, JVM suite, six AI device tests, existing Android tests, and distinct-process vault restart proofs complete. A green infrastructure/device gate does not convert the untested native boundary into an inference or ≤500 ms benchmark claim.
+**Infrastructure / deterministic-tool gates: PASS. Native inference / performance: NOT TESTED.**
+
+- Tested app source: `09625432b8b6cfe8a34a50d3614a1511127ef594`, embedded in both locally built APKs and confirmed by instrumentation. This evidence summary is committed afterward; it does not claim the subsequent documentation commit was installed.
+- Local dual-edition JVM tests, debug APKs and instrumentation APK builds: PASS. Free **215**, Pro **214** JVM cases; zero failures, errors or skips.
+- Minnesota seed built twice with SHA-256 `62afeb579ae9714503db0efa578ebef79afc1189a4f2ad0334d6801452e749ae`; five Python evidence-parser tests passed.
+- Source CI: [pull-request run 47431150490](https://github.com/GhostMan612/HuntingDog/actions/runs/47431150490) and [push run 47431142965](https://github.com/GhostMan612/HuntingDog/actions/runs/47431142965) passed `etl-and-android` and `android-vault`. Pro's billing-isolation gate passed. Artifacts `jvm-test-reports`, `dual-edition-debug-apks` and `android-vault-gate` were retained.
+- Retained PR-run artifacts independently checked: Free 215 / Pro 214 JVM cases and **30 Android tests per edition**, plus separate force-stop/restart proofs, on API 35 / x86_64. The PR workflow tested GitHub's synthetic merge `7fd4666b5a9da206f8b29e463c6e4117b16e625b`; physical APK provenance below refers to source `0962543`, not that merge.
+
+### Physical Moto receipt
+
+- Explicit serial: `ZT4222BMWN`; model `moto g - 2025`; Android 16 / API **36**, ABI **arm64-v8a**.
+- Installation began from APK provenance recorded at `2026-12-04T21:53:07.431876+00:00`; the full gate completed at `2026-12-04T21:57:26.197443+00:00`.
+- No app data was cleared, no apps uninstalled and no vault keys reset. Test data writes were confined to isolated fixtures. Persona keystroke tests left the app's saved persona unchanged.
+- Vault wrapping key again reported `TRUSTED_ENVIRONMENT`, raw security level **1**. StrongBox was **not advertised**; it is not claimed.
+
+| Edition | General Android cases | Restart write PID | Restart read PID | Result |
+| --- | ---: | ---: | ---: | --- |
+| Free | 30 | 11511 | 11554 | PASS; sentinel matched |
+| Pro | 30 | 12861 | 12905 | PASS; sentinel matched |
+
+Each 30-case suite includes all 24 prior general atlas/vault/spatial/map/navigation/sensor/night-strip cases and these six new AI cases:
+
+1. `houndOrbIsReachableAndFreeIsReadOnly`
+2. `houndSettingsDraftsNeverPersistOnKeystrokes`
+3. `houndToolsWriteEncryptedVaultAndKeepSecretsPrivate`
+4. `houndPersonaAndGgufUseAtomicNoBackupStorage`
+5. `houndNativeBoundaryNeverClaimsMeasuredInference`
+6. `houndActivityStopReleasesAllVoiceResources`
+
+| Installed APK | SHA-256 |
+| --- | --- |
+| Free debug | `c1eb2326c22f348a1c2af5a7c56a7f50b435e19c4a3b957bb46e18964c5dc33f` |
+| Pro debug | `4b23e4715bbff2ea9105af7b3a48d47c80f9b8a11610fe8152bb1cd30df8f081` |
+| Free instrumentation | `e67ffde7a31b0efee42d53b36908be8b7782cdd2cc1668fb890dce1903405e03` |
+| Pro instrumentation | `703d7575833abd16db7dd78cfd09f3ef9517bfa88be93f07031801479d6c7b54` |
+
+Local machine evidence remains gitignored:
+
+- `artifacts/wo005/moto-android-results-0962543.json` — SHA-256 `2864b124aa9f71e531697210ae7cf141b5eabc4b9e753910a634902cef42d91f`.
+- `artifacts/wo005/moto-provenance-0962543.json` — SHA-256 `3ef91b220532b4357462e7dba55602fa2a925c4a2e66c0f98debafedb518b658`.
+- Downloaded source CI reports: `artifacts/wo005/ci-47431150490/`.
+
+Storage fixtures contain only generated header bytes, not executable/compatible GGUF weights. Audio cleanup tests are not proof of STT transcription accuracy or an installed voice pack. WO-004's separate fresh GNSS/pressure/compass field probes were not repeated or relabeled as WO-005 inference evidence. A green device gate does not establish native performance or satisfy a ≤500 ms benchmark.
 
 WO-006 BLE/Wi-Fi Direct mesh and live aircraft wiring remain held for user audit.
