@@ -140,6 +140,12 @@ Only the generated summary/provenance report at `docs/DEVICE_QA_MOTO_G_2025.md`
 is committed after observing the real device. A report-only commit may follow
 the exact source/APK commit named in that report. **WO-005 remains on hold.**
 
+Physical result: [Moto G (2025) evidence report](docs/DEVICE_QA_MOTO_G_2025.md),
+tested source `ecea3bf`. Both editions passed 24 device tests, real restart and
+fresh GNSS/live-sensor probes, and all 20 tab/night captures. The actual wrapping
+keys report `TRUSTED_ENVIRONMENT` (TEE, raw level 1); StrongBox is not advertised.
+Pressure samples are real; the rolling trend is honestly marked as warming up.
+
 Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
 `44.9537,-93.0900`, civil dates `2026-03-20`, `2026-06-21`, `2026-09-22`
 (UTC−5) and `2026-12-21` (UTC−6). Reference rise/set local times are
