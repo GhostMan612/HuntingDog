@@ -1,3 +1,6 @@
+# As Above, So Below. As Within, So Without.
+# The Future Dictates the Past and the Past is Always Present.
+
 """Host-driven gate: only fixture DBs; never clears app/user data. Explicit serial required."""
 
 import argparse

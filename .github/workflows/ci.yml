@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12.16"
       - name: Build and verify two byte-identical Minnesota seeds
         run: python3 etl/build_mn_seed.py --verify-reproducible
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.16"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"

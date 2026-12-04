@@ -1,3 +1,6 @@
+# As Above, So Below. As Within, So Without.
+# The Future Dictates the Past and the Past is Always Present.
+
 """Require real, non-skipped JVM coverage in both editions; preserve counts for audit."""
 
 import argparse
