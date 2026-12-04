@@ -89,9 +89,67 @@ or hardware-backed/StrongBox protection; WO-004 remains separate.
   checkout is exposed; restart/expiry/clock-change eligibility gates are still
   required before production entitlements. Pro contains no Play Billing.
 
-WO-002 was explicitly accepted and PR #1 merged at `72b3bcf`. WO-003 was authorized
-from that baseline; its draft PR remains subject to the build/device gates and user audit.
-Physical Moto G (2025) / StrongBox validation remains WO-004.
+WO-002 was explicitly accepted and PR #1 merged at `72b3bcf`. WO-003 was then
+accepted and PR #2 merged at `2184489`. WO-004 physical Moto G (2025) / Keystore
+validation is authorized from that baseline; WO-005 remains on hold pending audit.
+
+## Field Sensors and Physical QA (WO-004)
+
+- Live telemetry uses Android `LocationManager.GPS_PROVIDER` and `SensorManager`,
+  without a GMS location dependency. GNSS is permission-gated; no mock or cached
+  position is substituted for a new fix. Heading uses the rotation vector or a
+  tilt-compensated accelerometer/magnetometer fallback. True heading adds Android
+  geomagnetic declination only with a fresh fix and adequate compass accuracy.
+- The Map status strip shows heading, pressure and an astronomical light-window
+  estimate. All light labels retain **Verify with MN DNR**; the common ±30-minute
+  offset is not species/date/zone-specific legal harvest clearance.
+- Solar events use a pure offline NOAA-style calculation for a requested civil
+  `epochDay` (1600–2400); UTC results may cross midnight. Moon phase/illumination
+  use a mean synodic approximation. `illuminationPct` is a fraction in `0.0..1.0`,
+  converted to percent only for display. JVM fixtures compare the Saint Paul
+  solstices/equinoxes against USNO within five minutes.
+- Pressure uses a rolling three-hour least-squares trend, a 30-minute minimum
+  span and ±1 hPa/hour fast thresholds. Missing hardware, warm-up, stale readings
+  and backwards clock changes are explicit unavailable states, not fabricated
+  weather/feeding predictions. History is in memory only.
+- Sensor/GNSS listeners exist only while Map/Settings has a foreground subscriber.
+  Both lifecycle stop and unsubscribe teardown are tested; no foreground tracking
+  service or background-location permission is added.
+- Debug builds alone register `huntingdog://verify/<tab>?night=0|1`. The five tab
+  names are allowlisted; hooks change only navigation/night mode, never vault data,
+  permissions or entitlement state.
+
+Commit the source and rebuild so both APKs embed the tested Git SHA, then run
+against the explicitly selected, unlocked Moto with Location enabled:
+
+```powershell
+. .\tools\enter_build_shell.ps1
+.\gradlew.bat testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest
+python tools/verify_physical_moto.py --serial <MOTO_ADB_SERIAL>
+```
+
+The harness refuses an emulator/other model, never uninstalls or clears app data,
+temporarily grants foreground location for QA and restores original grants.
+It verifies both editions' complete device/restart suite, a separate fresh
+non-mocked GNSS/live-sensor probe, actual vault-key `KeyInfo` level, a disposable
+StrongBox probe, listener teardown, and all twenty tab/night screenshots.
+Logs are scoped to the app UIDs. Expected negative-test SQL errors are counted
+separately; normal UI SQL errors and all fatal/native-link errors fail the gate.
+Raw PNG/XML/log evidence stays gitignored in `artifacts/device_qa/moto_g_2025/`.
+Only the generated summary/provenance report at `docs/DEVICE_QA_MOTO_G_2025.md`
+is committed after observing the real device. A report-only commit may follow
+the exact source/APK commit named in that report. **WO-005 remains on hold.**
+
+Physical result: [Moto G (2025) evidence report](docs/DEVICE_QA_MOTO_G_2025.md),
+tested source `ecea3bf`. Both editions passed 24 device tests, real restart and
+fresh GNSS/live-sensor probes, and all 20 tab/night captures. The actual wrapping
+keys report `TRUSTED_ENVIRONMENT` (TEE, raw level 1); StrongBox is not advertised.
+Pressure samples are real; the rolling trend is honestly marked as warming up.
+
+Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
+`44.9537,-93.0900`, civil dates `2026-03-20`, `2026-06-21`, `2026-09-22`
+(UTC−5) and `2026-12-21` (UTC−6). Reference rise/set local times are
+07:15/19:25, 05:26/21:03, 07:00/19:10 and 07:47/16:34 respectively.
 
 ## Offline Map and Spatial Exchange
 

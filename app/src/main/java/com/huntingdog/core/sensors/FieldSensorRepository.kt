@@ -1,0 +1,240 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.core.sensors
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.*
+import android.location.*
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Surface
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import com.huntingdog.data.vault.VaultDatabase
+import com.huntingdog.data.vault.VaultKeyStore
+import java.time.LocalDate
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.*
+import kotlin.math.roundToInt
+
+data class FieldTelemetry(
+    val gnssState: String = "STOPPED",
+    val latitude: Double? = null, val longitude: Double? = null,
+    val accuracyMeters: Float? = null, val fixAgeMs: Long? = null, val satellitesUsed: Int = 0,
+    val magneticHeadingDeg: Double? = null, val trueHeadingDeg: Double? = null,
+    val declinationDeg: Double? = null, val headingAccuracy: String = "UNAVAILABLE",
+    val pressureHpa: Double? = null, val pressureSensorPresent: Boolean = false,
+    val pressure: PressureAnalysis = PressureAnalysis(PressureTrend.UNAVAILABLE, null, 0, "Not collecting"),
+    val solunar: SolunarResult? = null,
+    val keySecurity: KeySecurityInfo = KeySecurityInfo("UNAVAILABLE", null, false)
+)
+
+data class SensorRegistrations(val activeSession: Boolean = false, val sensors: Int = 0, val location: Boolean = false, val gnss: Boolean = false)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FieldSensorRepository(context: Context, scope: CoroutineScope) {
+    private val application = context.applicationContext
+    private val foreground = MutableStateFlow(false)
+    private val permissionsGeneration = MutableStateFlow(0)
+    private val registrationsMutable = MutableStateFlow(SensorRegistrations())
+    val registrations = registrationsMutable.asStateFlow()
+    private val pressureHistory = ArrayDeque<PressureReading>()
+
+    val telemetry: StateFlow<FieldTelemetry> = combine(foreground, permissionsGeneration) { active, _ -> active }
+        .flatMapLatest { if (it) readings() else flowOf(FieldTelemetry()) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), FieldTelemetry())
+
+    fun setForeground(active: Boolean) { foreground.value = active }
+    fun refreshPermissions() { permissionsGeneration.value++ }
+
+    private fun readings(): Flow<FieldTelemetry> = callbackFlow {
+        val sensors = application.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val locations = application.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val handler = Handler(Looper.getMainLooper())
+        val sessionStartedNanos = SystemClock.elapsedRealtimeNanos()
+        val strongBoxAdvertised = Build.VERSION.SDK_INT >= 28 &&
+            application.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        val pressureSensor = sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        val rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val accelerometer = if (rotation == null) sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+        val magnetometer = if (rotation == null) sensors.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) else null
+        var registeredSensors = 0
+        var locationRegistered = false
+        var gnssRegistered = false
+        var fix: Location? = null
+        var satellites = 0
+        var heading: Double? = null
+        var headingAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE
+        var pressure: Double? = null
+        var acceleration: FloatArray? = null
+        var magnetic: FloatArray? = null
+        var lastPublishedNanos = 0L
+        var solarKey: Triple<Int, Int, Long>? = null
+        var solunar: SolunarResult? = null
+        var security = withContext(Dispatchers.IO) {
+            runCatching { VaultKeyStore(application, VaultDatabase.NAME).securityInfo() }
+                .getOrDefault(KeySecurityInfo("UNAVAILABLE", null, strongBoxAdvertised))
+        }
+        val fine = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasGps = locations.allProviders.contains(LocationManager.GPS_PROVIDER)
+
+        fun publish(force: Boolean = false) {
+            val elapsed = SystemClock.elapsedRealtimeNanos()
+            if (!force && elapsed - lastPublishedNanos < 250_000_000) return
+            lastPublishedNanos = elapsed
+            val now = System.currentTimeMillis()
+            val location = fix
+            val age = location?.let { ((elapsed - it.elapsedRealtimeNanos) / 1_000_000).coerceAtLeast(0) }
+            val fresh = age != null && age <= 120_000
+            val gnssState = when {
+                !fine -> "PERMISSION_REQUIRED"
+                !hasGps -> "NO_GPS_PROVIDER"
+                !runCatching { locations.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) -> "DISABLED"
+                location == null -> "SEARCHING"
+                !fresh -> "STALE"
+                else -> "FIX"
+            }
+            val declination = if (location != null && fresh) GeomagneticField(location.latitude.toFloat(), location.longitude.toFloat(),
+                (if (location.hasAltitude() && location.altitude.isFinite()) location.altitude else 0.0).toFloat(), now).declination.toDouble() else null
+            if (location != null && fresh) {
+                val day = LocalDate.now().toEpochDay()
+                val key = Triple((location.latitude * 100).roundToInt(), (location.longitude * 100).roundToInt(), day)
+                if (key != solarKey) {
+                    solunar = SolunarCalculator.calculate(location.latitude, location.longitude, day)
+                    solarKey = key
+                }
+            }
+            trySend(FieldTelemetry(gnssState, location?.latitude, location?.longitude,
+                location?.takeIf { it.hasAccuracy() }?.accuracy, age, satellites,
+                heading, if (heading != null && declination != null && headingAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)
+                    (heading!! + declination + 360) % 360 else null, declination,
+                when (headingAccuracy) {
+                    SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "HIGH"
+                    SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "MEDIUM"
+                    SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "LOW"
+                    else -> if (heading == null) "UNAVAILABLE" else "UNRELIABLE"
+                },
+                pressure, pressureSensor != null,
+                BarometerTrendAnalyzer.analyze(pressureHistory.toList(), now, pressureSensor != null),
+                if (fresh) solunar else null, security))
+        }
+        fun orientation(matrix: FloatArray) {
+            val remapped = FloatArray(9)
+            @Suppress("DEPRECATION")
+            val displayRotation = (application.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+            val axes = when (displayRotation) {
+                Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+            }
+            if (SensorManager.remapCoordinateSystem(matrix, axes.first, axes.second, remapped)) {
+                val radians = SensorManager.getOrientation(remapped, FloatArray(3))[0]
+                val degrees = Math.toDegrees(radians.toDouble())
+                if (degrees.isFinite()) heading = (degrees + 360) % 360
+            }
+        }
+        val listener = object : SensorEventListener {
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR || sensor?.type == Sensor.TYPE_MAGNETIC_FIELD) headingAccuracy = accuracy
+            }
+            override fun onSensorChanged(event: SensorEvent) {
+                when (event.sensor.type) {
+                    Sensor.TYPE_PRESSURE -> {
+                        val value = event.values[0].toDouble()
+                        if (value.isFinite() && value in 300.0..1100.0) {
+                            pressure = value
+                            val now = System.currentTimeMillis()
+                            if (pressureHistory.lastOrNull()?.timestampMs?.let { it > now } == true) pressureHistory.clear()
+                            while (pressureHistory.firstOrNull()?.timestampMs?.let { now - it > BarometerTrendAnalyzer.WINDOW_MS } == true) pressureHistory.removeFirst()
+                            if (pressureHistory.lastOrNull()?.timestampMs?.let { now - it >= 60_000 } != false) {
+                                pressureHistory.addLast(PressureReading(now, value))
+                            }
+                        }
+                    }
+                    Sensor.TYPE_ROTATION_VECTOR -> {
+                        headingAccuracy = event.accuracy
+                        val matrix = FloatArray(9)
+                        SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                        orientation(matrix)
+                    }
+                    Sensor.TYPE_ACCELEROMETER -> acceleration = event.values.copyOf(3)
+                    Sensor.TYPE_MAGNETIC_FIELD -> { magnetic = event.values.copyOf(3); headingAccuracy = event.accuracy }
+                }
+                if (rotation == null && acceleration != null && magnetic != null) {
+                    val matrix = FloatArray(9)
+                    if (SensorManager.getRotationMatrix(matrix, null, acceleration, magnetic)) orientation(matrix)
+                }
+                publish()
+            }
+        }
+        val locationListener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                @Suppress("DEPRECATION")
+                val mock = if (Build.VERSION.SDK_INT >= 31) location.isMock else location.isFromMockProvider
+                if (!mock && location.elapsedRealtimeNanos >= sessionStartedNanos &&
+                    location.provider == LocationManager.GPS_PROVIDER && location.latitude.isFinite() &&
+                    location.latitude in -90.0..90.0 && location.longitude.isFinite() && location.longitude in -180.0..180.0) {
+                    fix = Location(location)
+                    publish(true)
+                }
+            }
+            override fun onProviderEnabled(provider: String) { publish(true) }
+            override fun onProviderDisabled(provider: String) {
+                if (provider == LocationManager.GPS_PROVIDER) { fix = null; satellites = 0 }
+                publish(true)
+            }
+            @Deprecated("Legacy location callback")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        }
+        val gnss = object : GnssStatus.Callback() {
+            override fun onStopped() { satellites = 0; publish(true) }
+            override fun onSatelliteStatusChanged(status: GnssStatus) {
+                satellites = (0 until status.satelliteCount).count(status::usedInFix)
+                publish()
+            }
+        }
+        try {
+            listOfNotNull(rotation, accelerometer, magnetometer, pressureSensor).forEach {
+                if (sensors.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI, handler)) registeredSensors++
+            }
+            if (fine && hasGps) {
+                try {
+                    locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locationListener, Looper.getMainLooper())
+                    locationRegistered = true
+                    gnssRegistered = locations.registerGnssStatusCallback(gnss, handler)
+                } catch (_: SecurityException) { }
+            }
+            registrationsMutable.value = SensorRegistrations(true, registeredSensors, locationRegistered, gnssRegistered)
+            publish(true)
+            val ticker = launch {
+                while (isActive) {
+                    delay(1000)
+                    if (security.level == "UNAVAILABLE") security = withContext(Dispatchers.IO) {
+                        runCatching { VaultKeyStore(application, VaultDatabase.NAME).securityInfo() }.getOrDefault(security)
+                    }
+                    publish(true)
+                }
+            }
+            awaitClose {
+                ticker.cancel()
+                sensors.unregisterListener(listener)
+                if (locationRegistered) runCatching { locations.removeUpdates(locationListener) }
+                if (gnssRegistered) locations.unregisterGnssStatusCallback(gnss)
+                registrationsMutable.value = SensorRegistrations()
+            }
+        } finally {
+            sensors.unregisterListener(listener)
+            if (locationRegistered) runCatching { locations.removeUpdates(locationListener) }
+            if (gnssRegistered) runCatching { locations.unregisterGnssStatusCallback(gnss) }
+            registrationsMutable.value = SensorRegistrations()
+        }
+    }.flowOn(Dispatchers.Main.immediate).conflate()
+}

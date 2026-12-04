@@ -36,6 +36,8 @@ def main() -> None:
             "com.huntingdog.core.map.TrapCheckStatusTest",
             "com.huntingdog.core.map.OfflineMapPackManagerTest",
             "com.huntingdog.data.map.SpatialExchangeCodecTest",
+            "com.huntingdog.core.sensors.SolunarCalculatorTest",
+            "com.huntingdog.core.sensors.BarometerTrendAnalyzerTest",
         }
         if not required.issubset(counts["suites"]):
             raise RuntimeError(f"{edition}: missing WO-003 test suites")

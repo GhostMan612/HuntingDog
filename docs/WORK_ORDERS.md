@@ -42,10 +42,16 @@
 - **Gate**: Both editions' JVM/build, offline raster pixel-render tests for both archive formats, spatial encryption/migration tests, five-tab UI, and every WO-002 Android/restart test must pass in the draft PR. Physical Moto G (2025)/StrongBox validation remains WO-004, not an emulator claim.
 
 ## WO-004: Phase 2 Physical Hardware Compile & Field Sensor Gate
-- **Scope**: Install `freeDebug` and `proDebug` APKs on Moto G (2025) and BLU B160V via explicit ADB serial. Verify GNSS lock, barometer trend, magnetometer compass, and red-light night mode via deterministic deep links (`huntingdog://verify/<screen>`).
-- **Exit Criteria**: Zero fatal exceptions in `logcat`; verified device screenshots committed.
+- **Authorization**: User accepted WO-003 at `35d583e` / CI `47256013636` and explicitly unlocked WO-004. PR #2 merged into `main` at `2184489`; target is the explicitly selected physical Moto G (2025), not an inferred ADB default.
+- **Scope**: Install both debug editions on the explicitly selected Moto G (2025). Verify raw GNSS, barometer readings/trend availability, magnetometer compass/declination, key security and red-light mode through debug-only deep links. BLU B160V remains a separate secondary-hardware check, not a claimed result of the Moto gate.
+- **Exit Criteria**: Both editions' physical instrumented suites and fresh GNSS/sensor probes pass; zero target-app fatal/native-link errors and zero unexpected normal-UI SQL errors. Retain screenshots locally and commit their verified summary/hashes rather than large PNG files.
+- **Evidence format**: Keep raw PNG/XML/logs gitignored; commit `docs/DEVICE_QA_MOTO_G_2025.md` with real metadata, tested source/APK hashes, exact wrapping-key security level, a separate StrongBox probe, fresh GNSS/live-sensor evidence, actual PID transitions, twenty tab/night checks and log results.
+- **Safety**: Read-only atlas, preserving SQLCipher factory/Keystore envelope, secret guards, Pro billing isolation and offline map allowlist remain mandatory. No mocked/cached GNSS proof or invented sensor values. Register raw GNSS/sensors only with a foreground subscriber, and tear down on lifecycle stop/unsubscribe. Pressure warm-up/missing hardware is not a forecast. Astronomical ±30-minute estimates do not establish legal harvest clearance.
+- **Gate**: Both editions' JVM tests and complete Android vault/spatial/restart/sensor suites must pass in CI and on the Moto. Hardware probes must report `KeyInfo.getSecurityLevel()` without assuming StrongBox. Deep links are debug-only navigation/night hooks, not privileged mutations. WO-005 remains on hold until audit.
+- **Physical result (pending audit)**: Tested source `ecea3bf` passed 24 general device tests per edition, distinct-PID sentinel restart proofs, fresh non-mocked GNSS/live sensor probes, teardown and 20 tab/night captures on the Moto. Actual vault-key level is TEE (`TRUSTED_ENVIRONMENT`, raw 1); StrongBox is not advertised. See [the generated evidence report](DEVICE_QA_MOTO_G_2025.md). No WO-005 implementation is authorized by green tests alone.
 
 ## WO-005: Phase 3 LexiForge On-Device GGUF AI & Hound Voice Orb
+- **Prerequisite**: Hold until WO-004's real physical-device evidence and CI pass, and the user audits and explicitly accepts the results.
 - **Scope**: Port LexiForge `llama.cpp` native engine with static KV-prefix caching, RAM/storage tiering, `filesDir/persona/` Markdown stack, offline STT/TTS Hound Voice Orb, and deterministic tool-calling (`drop_pin`, `check_dnr`, `wind_check`, `survival_lookup`, `log_journal`).
 - **Exit Criteria**: Warm follow-up prefill <= 500 ms on Moto G (2025); buffered Settings Apply prevents reload-on-keystroke.
 

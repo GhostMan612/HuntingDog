@@ -2,7 +2,7 @@ name: Hunting Dog CI
 
 on:
   push:
-    branches: [ main, "wo-002-*", "wo-003-*" ]
+    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*" ]
   pull_request:
     branches: [ main ]
 
@@ -20,6 +20,8 @@ jobs:
           python-version: "3.12.16"
       - name: Build and verify two byte-identical Minnesota seeds
         run: python3 etl/build_mn_seed.py --verify-reproducible
+      - name: Verify physical-evidence parser safety
+        run: python3 -m unittest discover -s tools -p "test_*.py"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

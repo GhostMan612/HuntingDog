@@ -26,6 +26,7 @@ import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.OfflineMapPackManager
 import com.huntingdog.core.map.readBytesBounded
 import com.huntingdog.data.map.SpatialExchangeCodec
+import com.huntingdog.core.sensors.FieldSensorRepository
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -56,6 +57,8 @@ data class FieldState(
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
     val state = mutable.asStateFlow()
+    val sensors = FieldSensorRepository(application, viewModelScope)
+    val telemetry = sensors.telemetry
     private var atlas: AtlasRepository? = null
     private var database: VaultDatabase? = null
     private var vault: VaultRepository? = null

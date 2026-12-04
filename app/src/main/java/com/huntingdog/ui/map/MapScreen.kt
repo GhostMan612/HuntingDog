@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.map.TrapCheckStatus
+import com.huntingdog.core.sensors.FieldTelemetry
+import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
@@ -26,7 +28,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, modifier: Modifier = Modifier) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var packId by remember { mutableStateOf<String?>(null) }
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
@@ -60,6 +62,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     }
     Column(modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Hunting Dog • Map", style = MaterialTheme.typography.headlineSmall)
+        FieldStatusStrip(telemetry) { model.sensors.refreshPermissions() }
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
