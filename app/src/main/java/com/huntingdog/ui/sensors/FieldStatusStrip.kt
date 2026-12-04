@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun FieldStatusStrip(telemetry: FieldTelemetry, onPermissionsChanged: () -> Unit) {
+fun FieldStatusStrip(telemetry: FieldTelemetry, modifier: Modifier = Modifier, onPermissionsChanged: () -> Unit) {
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onPermissionsChanged() }
     val heading = telemetry.trueHeadingDeg?.let { "${it.toInt()}° T" }
         ?: telemetry.magneticHeadingDeg?.let { "${it.toInt()}° M (${telemetry.headingAccuracy.lowercase()})" } ?: "unavailable"
@@ -37,7 +37,7 @@ fun FieldStatusStrip(telemetry: FieldTelemetry, onPermissionsChanged: () -> Unit
     }
     val formatter = DateTimeFormatter.ofPattern("HH:mm z", Locale.ROOT).withZone(ZoneId.systemDefault())
     fun time(value: Long?) = value?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: "unavailable"
-    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceVariant) {
+    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.padding(6.dp)) {
             Text("Heading $heading • $pressure • $trend", style = MaterialTheme.typography.bodySmall)
             val solar = telemetry.solunar
