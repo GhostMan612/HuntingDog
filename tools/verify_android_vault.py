@@ -37,7 +37,7 @@ def main() -> None:
                      f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner")
         print(output)
         match = re.search(r"OK \((\d+) tests?\)", output)
-        if not match or int(match.group(1)) < minimum_tests or any(
+        if not match or int(match.group(1)) < minimum_tests or re.search(r"INSTRUMENTATION_STATUS_CODE: -[1-4]\b", output) or any(
             marker in output for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Process crashed")
         ):
             raise RuntimeError("Instrumentation did not prove success")
@@ -60,8 +60,17 @@ def main() -> None:
             record = {"edition": edition, "application_id": app_id, "status": "running"}
             results["editions"].append(record)
             record["device_tests"] = instrumentation(
-                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest", minimum_tests=7
+                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest", minimum_tests=19
             )
+            for required in (
+                "localMbtilesActuallyRendersRasterPixelsWithoutNetwork",
+                "localPmtilesActuallyRendersRasterPixelsWithoutNetwork",
+                "encryptedPinEditsAndTrackIoSurviveReopen",
+                "versionOneMigrationRetainsPinsJournalAndSecretGuards",
+                "allFiveOfflineTabsAreReachable",
+            ):
+                if f"test={required}" not in record["device_tests"]:
+                    raise RuntimeError(f"Required spatial gate did not run: {required}")
             token = secrets.token_hex(16)
             for phase in ("write", "read"):
                 if phase == "read":

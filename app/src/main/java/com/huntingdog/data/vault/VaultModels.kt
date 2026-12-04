@@ -9,6 +9,9 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -16,6 +19,7 @@ enum class PinType {
 
 enum class PinVisibility { PRIVATE_VAULT, TRUSTED_MESH, EXPORTABLE }
 
+@Serializable
 @Entity(tableName = "tactical_pins", indices = [Index(value = ["pin_type", "visibility"], name = "idx_pins_type_vis")])
 data class VaultPin(
     @PrimaryKey @ColumnInfo(name = "pin_id") val id: String,
@@ -59,7 +63,23 @@ data class JournalEntry(
     @ColumnInfo(name = "exif_stripped") val exifStripped: Boolean = false
 )
 
+@Serializable
+data class TrackPoint(val lat: Double, val lon: Double, val altitudeM: Double? = null, val atUtc: Long? = null)
+
+@Serializable
+@Entity(tableName = "breadcrumb_tracks")
+data class BreadcrumbTrack(
+    @PrimaryKey @ColumnInfo(name = "track_id") val id: String,
+    val name: String,
+    @ColumnInfo(name = "points_json") val points: List<TrackPoint>,
+    @ColumnInfo(name = "started_at_utc") val startedAtUtc: Long,
+    @ColumnInfo(name = "ended_at_utc") val endedAtUtc: Long? = null,
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT
+)
+
 class VaultConverters {
+    @TypeConverter fun trackPoints(value: String): List<TrackPoint> = Json.decodeFromString(value)
+    @TypeConverter fun trackPointsJson(value: List<TrackPoint>): String = Json.encodeToString(value)
     @TypeConverter fun pinType(value: String): PinType = PinType.valueOf(value)
     @TypeConverter fun pinTypeName(value: PinType): String = value.name
     @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
@@ -71,6 +91,11 @@ object VaultPolicy {
         require(pin.id.isNotBlank() && pin.title.isNotBlank()) { "Pin ID and title are required" }
         require(pin.lat.isFinite() && pin.lat in -90.0..90.0) { "Invalid latitude" }
         require(pin.lon.isFinite() && pin.lon in -180.0..180.0) { "Invalid longitude" }
+        require(pin.altitudeM == null || pin.altitudeM.isFinite())
+        require(pin.facingBearingDeg == null || (pin.facingBearingDeg.isFinite() && pin.facingBearingDeg in 0.0..<360.0))
+        require(pin.trapCheckIntervalHours == null || pin.trapCheckIntervalHours in 1..720)
+        require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
+        require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
             pin.copy(visibility = PinVisibility.PRIVATE_VAULT)
         } else pin

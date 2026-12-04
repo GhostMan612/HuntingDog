@@ -1,0 +1,180 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.ui.map
+
+import android.app.ActivityManager
+import android.content.Context
+import android.opengl.EGL14
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.huntingdog.core.map.*
+import com.huntingdog.data.atlas.PublicLand
+import com.huntingdog.data.vault.*
+import kotlinx.serialization.json.*
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.*
+import org.maplibre.android.storage.FileSource
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.*
+import org.maplibre.android.style.layers.PropertyFactory.*
+import org.maplibre.android.style.sources.GeoJsonSource
+
+object MapGlSupport {
+    fun available(context: Context): Boolean {
+        if ((context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).deviceConfigurationInfo.reqGlEsVersion < 0x20000) return false
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (display == EGL14.EGL_NO_DISPLAY) return false
+        return try {
+            if (!EGL14.eglInitialize(display, IntArray(2), 0, IntArray(2), 0)) false else {
+                val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+                val count = IntArray(1)
+                EGL14.eglChooseConfig(display, intArrayOf(EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE), 0, configs, 0, 1, count, 0) &&
+                    count[0] > 0
+            }
+        } finally { EGL14.eglTerminate(display) }
+    }
+}
+
+@Composable
+fun NativeMapCanvas(
+    styleJson: String, pins: List<VaultPin>, tracks: List<BreadcrumbTrack>, lands: List<PublicLand>,
+    night: Boolean, wind: Double?, activeStandId: String?, now: Long,
+    pack: OfflineMapPack?,
+    onDrop: (Double, Double) -> Unit, onSelect: (String) -> Unit, modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var failure by remember { mutableStateOf<String?>(null) }
+    val drop by rememberUpdatedState(onDrop)
+    val select by rememberUpdatedState(onSelect)
+    val view = remember {
+        try {
+            if (!MapGlSupport.available(context)) null else {
+                MapLibre.getInstance(context)
+                FileSource.getInstance(context).setResourceTransform { _, url ->
+                    if (url.startsWith("asset://") || url.startsWith("file://") ||
+                        url.startsWith("pmtiles://file://") || url.startsWith("mbtiles:///")) url
+                    else "asset://map/blocked-resource"
+                }
+                MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true)).also { it.onCreate(null) }
+            }
+        } catch (_: LinkageError) { null }
+        catch (_: RuntimeException) { null }
+    }
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var loaded by remember { mutableStateOf<Style?>(null) }
+    DisposableEffect(view, owner) {
+        var started = false
+        var resumed = false
+        fun sync() {
+            if (view == null) return
+            val state = owner.lifecycle.currentState
+            if (!state.isAtLeast(Lifecycle.State.RESUMED) && resumed) { view.onPause(); resumed = false }
+            if (!state.isAtLeast(Lifecycle.State.STARTED) && started) { view.onStop(); started = false }
+            if (state.isAtLeast(Lifecycle.State.STARTED) && !started) { view.onStart(); started = true }
+            if (state.isAtLeast(Lifecycle.State.RESUMED) && !resumed) { view.onResume(); resumed = true }
+        }
+        val observer = LifecycleEventObserver { _, _ -> sync() }
+        val memory = object : android.content.ComponentCallbacks {
+            override fun onConfigurationChanged(configuration: android.content.res.Configuration) = Unit
+            override fun onLowMemory() { view?.onLowMemory() }
+        }
+        context.applicationContext.registerComponentCallbacks(memory)
+        owner.lifecycle.addObserver(observer)
+        sync()
+        view?.addOnDidFailLoadingMapListener { failure = "Offline map could not be rendered. Pins remain available below." }
+        view?.getMapAsync { ready ->
+            map = ready
+            ready.cameraPosition = CameraPosition.Builder().target(LatLng(46.0, -94.5)).zoom(6.0).build()
+            ready.uiSettings.isAttributionEnabled = false
+            ready.uiSettings.isLogoEnabled = false
+            ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }
+            ready.addOnMapClickListener { point ->
+                val hit = ready.queryRenderedFeatures(ready.projection.toScreenLocation(point), "tactical-pins").firstOrNull()
+                hit?.getStringProperty("id")?.let(select)
+                hit != null
+            }
+        }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            context.applicationContext.unregisterComponentCallbacks(memory)
+            if (resumed) view?.onPause()
+            if (started) view?.onStop()
+            view?.onDestroy()
+        }
+    }
+    LaunchedEffect(map, styleJson) {
+        loaded = null
+        map?.setStyle(Style.Builder().fromJson(styleJson)) { style ->
+            style.addSource(GeoJsonSource("vault-pins"))
+            style.addSource(GeoJsonSource("public-lands"))
+            style.addSource(GeoJsonSource("scent-cone"))
+            style.addSource(GeoJsonSource("vault-tracks"))
+            style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
+                fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
+            style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
+                lineColor(if (night) "#FF3B30" else "#81D4FA"), lineWidth(3f)))
+            style.addLayer(CircleLayer("mn-public-lands", "public-lands").withProperties(
+                circleColor(if (night) "#FF3B30" else "#5EC278"), circleRadius(5f)))
+            style.addLayer(CircleLayer("tactical-pins", "vault-pins").withProperties(
+                circleColor(Expression.get("color")), circleRadius(8f),
+                circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
+            loaded = style
+            failure = null
+        }
+    }
+    LaunchedEffect(map, pack?.id) {
+        pack?.let { local ->
+            map?.cameraPosition = CameraPosition.Builder()
+                .target(LatLng(local.details.centerLat.coerceIn(-85.0, 85.0), local.details.centerLon))
+                .zoom(local.details.zoom).build()
+        }
+    }
+    LaunchedEffect(loaded, pins, lands, tracks, wind, activeStandId, now, night) {
+        val style = loaded ?: return@LaunchedEffect
+        style.getSourceAs<GeoJsonSource>("vault-pins")?.setGeoJson(collection(pins.map { pin ->
+            val color = if (night) "#FF3B30" else if (pin.type == PinType.TRAP) when (TrapCheckStatus.evaluate(pin, now).state) {
+                TrapState.OK -> "#66BB6A"; TrapState.DUE_SOON -> "#FFB300"; TrapState.OVERDUE -> "#EF5350"
+            } else "#90CAF9"
+            feature(point(pin.lat, pin.lon), buildJsonObject { put("id", pin.id); put("color", color) })
+        }))
+        style.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(collection(lands.map {
+            feature(point(it.centerLat, it.centerLon), buildJsonObject { put("name", it.name) })
+        }))
+        style.getSourceAs<GeoJsonSource>("vault-tracks")?.setGeoJson(collection(tracks.map { track ->
+            feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray { track.points.forEach { add(buildJsonArray { add(it.lon); add(it.lat) }) } })
+            })
+        }))
+        val stand = pins.firstOrNull { it.id == activeStandId && it.type == PinType.STAND_BLIND }
+        style.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(
+            if (stand != null && wind != null && wind.isFinite()) WindConeGeometry.geoJson(stand.lat, stand.lon, wind) else collection(emptyList()))
+    }
+    Box(modifier) {
+        if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+        if (view == null || failure != null) Text(failure ?: "OpenGL unavailable. Use coordinate pin entry and offline pack management below.")
+    }
+}
+
+private fun point(lat: Double, lon: Double) = buildJsonObject {
+    put("type", "Point"); put("coordinates", buildJsonArray { add(lon); add(lat) })
+}
+private fun feature(geometry: JsonObject, properties: JsonObject = JsonObject(emptyMap())) = buildJsonObject {
+    put("type", "Feature"); put("geometry", geometry); put("properties", properties)
+}
+private fun collection(features: List<JsonObject>) = buildJsonObject {
+    put("type", "FeatureCollection"); put("features", JsonArray(features))
+}.toString()

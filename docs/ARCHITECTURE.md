@@ -23,6 +23,30 @@
    - Fixed pack metadata and two byte-identical builds establish seed reproducibility within the pinned toolchain.
    - Plain SQLite and JVM tests cannot verify Android encryption. Both editions must pass SQLCipher wrong-key rejection and fresh-process reopen tests using Android Keystore before WO-002 closes or WO-003 starts.
 
+## WO-003 Spatial Core
+
+- MapLibre 11.8 reads local `pmtiles://file://` and `mbtiles:///` sources directly.
+  The bundled styles have no remote resources. Header/metadata-validated archives
+  live in `noBackupFilesDir/map_packs/`; no terrain packs are bundled.
+- Free pack and pin limits are checked against edition snapshots. Pin creation
+  and bulk import enforce caps inside Room transactions; editing at capacity is
+  allowed. Inactive/expired trial snapshots do not grant unlimited capacity.
+- Room schema v2 adds encrypted breadcrumb storage through a non-destructive v1
+  migration. The SQLCipher factory, Keystore envelope and secret-spot triggers
+  remain unchanged. Android tests verify migration retention and encrypted
+  pin-edit/track round trips.
+- GPX/GeoJSON exchange is not the planned encrypted vault/edition transfer.
+  Standard exports filter private/secret locations; an explicit one-export UI
+  confirmation permits plaintext private spatial files. It never changes the
+  unconditional mesh exclusion. Import assigns fresh IDs/private visibility.
+- Wind cones are pure geodesic estimates using manually entered wind-from
+  bearings, not live weather. Trap indicators fail closed on missing/future check
+  timestamps. Public-land dots represent atlas centers, not legal access polygons.
+- Android CI compares actual raster pixels from generated one-tile MBTiles and
+  PMTiles archives. A background-only map, skipped GL test or loaded style alone
+  cannot satisfy the offline-render gate. Emulator evidence is not WO-004 hardware
+  or StrongBox validation.
+
 ## Planned Free-to-Pro Vault Transfer (Not Implemented or Exposed)
 
 1. The user explicitly requests an export in Free and chooses an external

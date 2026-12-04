@@ -31,6 +31,14 @@ def main() -> None:
     args.report.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     for edition, counts in summary.items():
+        required = {
+            "com.huntingdog.core.map.WindConeGeometryTest",
+            "com.huntingdog.core.map.TrapCheckStatusTest",
+            "com.huntingdog.core.map.OfflineMapPackManagerTest",
+            "com.huntingdog.data.map.SpatialExchangeCodecTest",
+        }
+        if not required.issubset(counts["suites"]):
+            raise RuntimeError(f"{edition}: missing WO-003 test suites")
         if counts["tests"] < 25 or any(counts[key] for key in ("failures", "errors", "skipped")):
             raise RuntimeError(f"{edition}: JVM gate requires >=25 tests with no failures/errors/skips")
 

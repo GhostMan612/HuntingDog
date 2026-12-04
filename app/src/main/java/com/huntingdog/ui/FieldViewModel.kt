@@ -4,6 +4,8 @@
 package com.huntingdog.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.huntingdog.data.atlas.AndroidAtlas
@@ -16,6 +18,15 @@ import com.huntingdog.data.vault.PinType
 import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultRepository
+import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.core.entitlement.EditionEntitlementProvider
+import com.huntingdog.core.map.AndroidMapPackInspector
+import com.huntingdog.core.map.OfflineMapPack
+import com.huntingdog.core.map.OfflineMapPackManager
+import com.huntingdog.core.map.readBytesBounded
+import com.huntingdog.data.map.SpatialExchangeCodec
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +47,10 @@ data class FieldState(
     val lands: List<PublicLand> = emptyList(),
     val guides: List<SurvivalGuide> = emptyList(),
     val pins: List<VaultPin> = emptyList(),
-    val journal: List<JournalEntry> = emptyList()
+    val journal: List<JournalEntry> = emptyList(),
+    val tracks: List<BreadcrumbTrack> = emptyList(),
+    val mapPacks: List<OfflineMapPack> = emptyList(),
+    val notice: String? = null
 )
 
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
@@ -46,8 +60,15 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var database: VaultDatabase? = null
     private var vault: VaultRepository? = null
     private var searchJob: Job? = null
+    private val entitlement = EditionEntitlementProvider()
+    val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
+        { entitlement.snapshot.value }, AndroidMapPackInspector::inspect)
 
     init {
+        viewModelScope.launch {
+            val packs = withContext(Dispatchers.IO) { mapPacks.availablePacks() }
+            mutable.update { it.copy(mapPacks = packs) }
+        }
         viewModelScope.launch {
             try {
                 val repository = withContext(Dispatchers.IO) { AndroidAtlas.open(application) }
@@ -75,11 +96,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 database = opened
-                val repository = VaultRepository(opened.dao())
+                val repository = VaultRepository(opened.dao()) { entitlement.snapshot.value }
                 vault = repository
                 mutable.update { it.copy(vaultLoading = false) }
                 launch { repository.pins.collect { pins -> mutable.update { it.copy(pins = pins) } } }
                 launch { repository.journal.collect { journal -> mutable.update { it.copy(journal = journal) } } }
+                launch { repository.tracks.collect { tracks -> mutable.update { it.copy(tracks = tracks) } } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -120,6 +142,62 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deletePin(id: String) = operation { it.deletePin(id) }
     fun deleteJournal(id: String) = operation { it.deleteJournal(id) }
+
+    fun savePin(pin: VaultPin, editing: Boolean, onSaved: () -> Unit) = operation(onSaved) {
+        if (editing) it.editPin(pin) else it.addPin(pin)
+    }
+
+    fun importPack(uri: Uri) = fileOperation {
+        val resolver = getApplication<Application>().contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: throw IllegalArgumentException("Map pack needs a filename")
+        val pack = mapPacks.register(name, requireNotNull(resolver.openInputStream(uri)))
+        mutable.update { it.copy(mapPacks = mapPacks.availablePacks(), notice = "Offline pack registered: ${pack.name}") }
+    }
+
+    fun importSpatial(uri: Uri) = fileOperation {
+        val repository = checkNotNull(vault) { "Vault unavailable" }
+        val bytes = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)).use {
+            it.readBytesBounded(SpatialExchangeCodec.MAX_BYTES)
+        }
+        val text = bytes.toString(Charsets.UTF_8)
+        val decoded = if (text.trimStart().startsWith("<")) SpatialExchangeCodec.importGpx(text) else SpatialExchangeCodec.importGeoJson(text)
+        val now = System.currentTimeMillis()
+        repository.importSpatial(decoded.pins.map { it.copy(id = UUID.randomUUID().toString(),
+            visibility = PinVisibility.PRIVATE_VAULT, createdAtUtc = now, updatedAtUtc = now) },
+            decoded.tracks.map { it.copy(id = UUID.randomUUID().toString(), visibility = PinVisibility.PRIVATE_VAULT) })
+        mutable.update { it.copy(notice = "Imported ${decoded.pins.size} pins and ${decoded.tracks.size} tracks into the encrypted private vault.") }
+    }
+
+    fun removeMapPack(pack: OfflineMapPack) = fileOperation {
+        mapPacks.remove(pack)
+        mutable.update { it.copy(mapPacks = mapPacks.availablePacks(), notice = "Offline pack removed. Vault locations were not changed.") }
+    }
+
+    fun exportSpatial(uri: Uri, gpx: Boolean, includePrivate: Boolean) = fileOperation {
+        val snapshot = state.value
+        check(!snapshot.vaultLoading && snapshot.vaultError == null)
+        val text = if (gpx) SpatialExchangeCodec.exportGpx(snapshot.pins, includePrivate, snapshot.tracks)
+            else SpatialExchangeCodec.exportGeoJson(snapshot.pins, includePrivate, snapshot.tracks)
+        requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri, "wt")).use {
+            it.write(text.toByteArray(Charsets.UTF_8))
+        }
+        mutable.update { it.copy(notice = if (includePrivate) "Private plaintext export written to the chosen document."
+            else "Standard export written. Secret and private locations were excluded.") }
+    }
+
+    private fun fileOperation(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                mutable.update { it.copy(actionError = null) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                mutable.update { it.copy(actionError = "File operation rejected: ${failure.message?.take(160) ?: "invalid file"}. Vault data was not reset.") }
+            }
+        }
+    }
 
     private fun operation(onSaved: () -> Unit = {}, action: suspend (VaultRepository) -> Unit) {
         val repository = vault ?: return

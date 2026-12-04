@@ -42,11 +42,10 @@ CREATE TABLE IF NOT EXISTS field_journal_entries (
 CREATE TABLE IF NOT EXISTS breadcrumb_tracks (
     track_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    polyline_geojson TEXT NOT NULL,
-    distance_m REAL NOT NULL,
-    elevation_gain_m REAL NOT NULL,
+    points_json TEXT NOT NULL,
     started_at_utc INTEGER NOT NULL,
-    ended_at_utc INTEGER
+    ended_at_utc INTEGER,
+    visibility TEXT NOT NULL DEFAULT 'PRIVATE_VAULT'
 );
 
 CREATE TABLE IF NOT EXISTS drone_missions (
