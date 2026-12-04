@@ -4,13 +4,46 @@
 package com.huntingdog
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
 import com.huntingdog.ui.HuntingDogApp
 
 class MainActivity : ComponentActivity() {
+    private val verification = mutableStateOf<VerificationRequest?>(null)
+    private var sequence = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { HuntingDogApp() }
+        handleVerification(intent)
+        setContent { HuntingDogApp(verification = verification.value) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleVerification(intent)
+    }
+
+    private fun handleVerification(intent: Intent) {
+        if (BuildConfig.DEBUG && intent.action == Intent.ACTION_VIEW) {
+            intent.data?.let { VerificationRequest.parse(it, ++sequence) }?.let { verification.value = it }
+        }
+    }
+}
+
+data class VerificationRequest(val tab: String, val night: Boolean, val sequence: Long) {
+    companion object {
+        private val tabs = mapOf("/map" to "Map", "/atlas" to "Atlas", "/survival" to "Survival", "/vault" to "Vault", "/settings" to "Settings")
+        fun parse(uri: Uri, sequence: Long): VerificationRequest? {
+            if (uri.scheme != "huntingdog" || uri.host != "verify" || uri.port != -1 || uri.userInfo != null || uri.fragment != null) return null
+            val tab = tabs[uri.encodedPath] ?: return null
+            if (uri.queryParameterNames.any { it != "night" }) return null
+            val values = uri.getQueryParameters("night")
+            if (values.size > 1 || values.any { it !in listOf("0", "1") }) return null
+            return VerificationRequest(tab, values.singleOrNull() == "1", sequence)
+        }
     }
 }

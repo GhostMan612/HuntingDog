@@ -2,6 +2,12 @@
 # Session-local settings only; no global environment or SDK/user-cache changes.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $env:GRADLE_USER_HOME = Join-Path $repoRoot '.gradle-home'
+if (Test-Path -LiteralPath $env:GRADLE_USER_HOME) {
+    $gradleHomeItem = Get-Item -LiteralPath $env:GRADLE_USER_HOME -Force
+    if ($gradleHomeItem.LinkType -eq 'Junction') {
+        $env:GRADLE_USER_HOME = $gradleHomeItem.Target[0]
+    }
+}
 $env:ANDROID_USER_HOME = Join-Path $repoRoot '.android-home'
 $env:TEMP = Join-Path $repoRoot '.tmp'
 $env:TMP = $env:TEMP

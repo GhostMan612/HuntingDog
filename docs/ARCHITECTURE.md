@@ -47,6 +47,33 @@
   cannot satisfy the offline-render gate. Emulator evidence is not WO-004 hardware
   or StrongBox validation.
 
+## WO-004 Foreground Field Telemetry
+
+- `FieldSensorRepository` exposes a `StateFlow` backed by `callbackFlow`,
+  `awaitClose`, foreground gating and zero-timeout `WhileSubscribed` sharing.
+  Map/Settings collection is lifecycle-bound. Both `onStop` and unsubscribe must
+  release raw GPS, GNSS-status and sensor registrations; no tracking service is
+  introduced.
+- Rotation-vector orientation is display-remapped; accelerometer/magnetometer
+  rotation matrices provide the fallback. Magnetic heading is distinguished from
+  true heading, which requires fresh coordinates, geomagnetic declination and
+  adequate sensor accuracy.
+- GPS comes from `LocationManager.GPS_PROVIDER`, not a GMS/fused provider or
+  fabricated/default coordinates. Position remains in memory and is not written
+  to saved-instance state or the committed hardware report.
+- Solar events and pressure trend calculations are pure Kotlin. UTC timestamps
+  and the conventional ±30-minute light estimate do not override the fail-closed
+  MN DNR regulation boundary. Pressure warm-up/absence is explicit; a pressure
+  slope is not a reliable weather or animal-behavior prediction.
+- Key security inspection reads the actual AES wrapping key's `KeyInfo` level.
+  StrongBox feature advertising and a separately generated/deleted StrongBox test
+  key are separate observations; neither changes or upgrades the vault's key.
+- Debug deep links can select only five tab names and night mode. The physical
+  gate checks the actual visible tab/night state, app-UID-scoped logs, source/APK
+  hashes, live GNSS/sensor evidence and teardown. PNG/XML/logs stay gitignored;
+  the generated Markdown report may be committed after the tested source commit.
+  WO-005 still requires user audit and explicit acceptance.
+
 ## Planned Free-to-Pro Vault Transfer (Not Implemented or Exposed)
 
 1. The user explicitly requests an export in Free and chooses an external

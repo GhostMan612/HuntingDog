@@ -7,6 +7,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import com.huntingdog.core.sensors.KeySecurityInfo
+import com.huntingdog.core.sensors.KeySecurityProbe
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -22,6 +24,8 @@ class VaultKeyStore(private val context: Context, private val databaseName: Stri
 
     private val alias = "${context.packageName}.vault.$databaseName.v1"
     private val wrapped = AtomicFile(File(context.noBackupFilesDir, "$databaseName.key"))
+
+    fun securityInfo(): KeySecurityInfo = KeySecurityProbe.existingKey(context, alias)
 
     fun loadOrCreate(): ByteArray = synchronized(lock) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

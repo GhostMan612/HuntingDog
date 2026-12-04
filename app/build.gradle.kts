@@ -5,6 +5,11 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val sourceCommit = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "rev-parse", "HEAD")
+}.standardOutput.asText.get().trim()
+
 android {
     namespace = "com.huntingdog"
     compileSdk = 37
@@ -16,6 +21,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
     }
 
     flavorDimensions += "edition"

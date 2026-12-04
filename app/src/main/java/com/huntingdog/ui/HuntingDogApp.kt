@@ -35,23 +35,45 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.huntingdog.BuildConfig
+import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-fun HuntingDogApp(model: FieldViewModel = viewModel()) {
+fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
+    val telemetry by model.telemetry.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
     var dark by rememberSaveable { mutableStateOf(true) }
     var redLight by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(verification) {
+        verification?.let { tab = it.tab; redLight = it.night }
+    }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, model, tab) {
+        fun sync() {
+            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && tab in listOf("Map", "Settings"))
+        }
+        val observer = LifecycleEventObserver { _, _ -> sync() }
+        owner.lifecycle.addObserver(observer)
+        sync()
+        onDispose { owner.lifecycle.removeObserver(observer); model.sensors.setForeground(false) }
+    }
     var search by rememberSaveable { mutableStateOf("") }
     // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
     var entryTitle by remember { mutableStateOf("") }
@@ -65,7 +87,9 @@ fun HuntingDogApp(model: FieldViewModel = viewModel()) {
         "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
-        Scaffold(bottomBar = {
+        Scaffold(modifier = Modifier.semantics {
+            if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
+        }, bottomBar = {
             ShortNavigationBar {
                 tabs.forEach { (label, icon) ->
                     ShortNavigationBarItem(
@@ -75,7 +99,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel()) {
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, Modifier.padding(padding))
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding))
             else LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -183,6 +207,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel()) {
                     }
                     "Settings" -> {
                         item { Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable") }
+                        item { Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}") }
+                        item { Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.") }
+                        item { Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.") }
+                        telemetry.solunar?.let { solar -> item { Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.") } }
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
