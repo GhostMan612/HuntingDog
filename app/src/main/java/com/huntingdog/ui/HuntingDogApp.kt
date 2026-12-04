@@ -21,8 +21,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -42,11 +43,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.huntingdog.BuildConfig
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.ui.theme.HuntingDogTheme
+import com.huntingdog.ui.map.MapScreen
 
 @Composable
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun HuntingDogApp(model: FieldViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf("Atlas") }
+    var tab by rememberSaveable { mutableStateOf("Map") }
     var dark by rememberSaveable { mutableStateOf(true) }
     var redLight by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -58,21 +61,22 @@ fun HuntingDogApp(model: FieldViewModel = viewModel()) {
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
-    val tabs = listOf("Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
+    val tabs = listOf("Map" to Icons.Default.Place, "Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
         "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
         Scaffold(bottomBar = {
-            NavigationBar {
+            ShortNavigationBar {
                 tabs.forEach { (label, icon) ->
-                    NavigationBarItem(
+                    ShortNavigationBarItem(
                         selected = tab == label, onClick = { tab = label },
                         icon = { Icon(icon, contentDescription = null) }, label = { Text(label) }
                     )
                 }
             }
         }) { padding ->
-            LazyColumn(
+            if (tab == "Map") MapScreen(state, model, redLight, Modifier.padding(padding))
+            else LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -182,7 +186,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel()) {
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
-                        item { Text("Offline maps, mesh transport, media imports, and aircraft workflows are not available in this build.") }
+                        item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a weather forecast. Mesh transport, media imports, and aircraft workflows remain unavailable.") }
                         item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }
                     }
                 }

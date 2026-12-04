@@ -35,8 +35,11 @@
 
 ## WO-003: Phase 1 Offline MapLibre Core & Tactical Pin Taxonomy
 - **Prerequisite**: Hold until both editions build, WO-002's Android vault gate passes, **and the user audits and explicitly accepts those results**. Green tests alone do not authorize starting WO-003.
+- **Authorization**: User accepted WO-002 at `6d7f342` / CI `47246500628` and explicitly unlocked WO-003. PR #1 merged into `main` at `72b3bcf`.
 - **Scope**: Integrate MapLibre Native Android with offline `PMTiles`/`MBTiles`, tactical pin CRUD (trail cams, stands/blinds, traps with 24h check timers, blood trails, secret fishing spots), live wind/scent-cone overlay, and GPX/GeoJSON import/export.
 - **Exit Criteria**: Offline tile render test + pin round-trip encryption test green.
+- **Implementation boundary**: Five-tab UI; direct local MapLibre PMTiles/MBTiles sources; no bundled terrain or external glyph/sprite URLs. Manual wind only. Standard spatial exports exclude all private/secret locations; a one-export plaintext confirmation is separate from unconditional mesh privacy. Imports are new private records, committed atomically with entitlement caps. Room v2 migration must preserve v1 vault data and secret guards.
+- **Gate**: Both editions' JVM/build, offline raster pixel-render tests for both archive formats, spatial encryption/migration tests, five-tab UI, and every WO-002 Android/restart test must pass in the draft PR. Physical Moto G (2025)/StrongBox validation remains WO-004, not an emulator claim.
 
 ## WO-004: Phase 2 Physical Hardware Compile & Field Sensor Gate
 - **Scope**: Install `freeDebug` and `proDebug` APKs on Moto G (2025) and BLU B160V via explicit ADB serial. Verify GNSS lock, barometer trend, magnetometer compass, and red-light night mode via deterministic deep links (`huntingdog://verify/<screen>`).

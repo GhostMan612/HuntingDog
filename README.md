@@ -2,13 +2,13 @@
 
 **Your personal outdoors companion** (`GhostMan612/HuntingDog`)
 
-Hunting Dog is an offline-first native Kotlin Android outdoors reference and private field-journal app. WO-002 adds a Minnesota reference atlas, survival search, SQLCipher-encrypted vault, and four-tab shell. Offline MapLibre mapping, mesh communications, and on-device AI are later work orders, not current capabilities. Autonomous hunting/recovery recon is excluded.
+Hunting Dog is an offline-first native Kotlin Android outdoors reference and encrypted field-journal app. WO-003 adds a MapLibre map, local PMTiles/MBTiles, tactical pins, manual-wind scent estimates, trap timers, and GPX/GeoJSON exchange to the Minnesota atlas and private vault. Mesh communications and on-device AI remain later work orders. Autonomous hunting/recovery recon is excluded.
 
 ## Dual-Edition Commercial Flavors
 
 | Edition | Application ID | Model |
 | :--- | :--- | :--- |
-| `free` | `com.huntingdog` | Free core safety/mapping + time-boxed Pro Trial + store-agnostic `BillingAdapter` |
+| `free` | `com.huntingdog` | Core safety/mapping, one offline pack and 25 pins; trial activation and checkout unavailable |
 | `pro` | `com.huntingdog.pro` | Full upfront paid edition (`BuildConfig.IS_PRO_EDITION = true`), zero billing SDKs or upsell UI |
 
 ## Quick Verification
@@ -55,7 +55,9 @@ python tools/verify_android_vault.py --serial emulator-5554
 
 The gate exercises SQLCipher wrong-key rejection and non-destructive recovery,
 Keystore envelope tamper rejection, secret-spot export guards, Android FTS5,
-and four-tab navigation. It then writes an encrypted sentinel, force-stops
+five-tab navigation, encrypted spatial round trips, a non-destructive v1→v2 migration,
+and actual raster-pixel rendering from generated local PMTiles and MBTiles fixtures
+(no downloaded tiles or network required). It then writes an encrypted sentinel, force-stops
 the target app, and reads it in a separate instrumentation process, asserting
 that the process ID changed. It runs in **both** editions. Results (including
 API/ABI/model) go to `artifacts/android-vault-results.json`. A same-process
@@ -87,9 +89,45 @@ or hardware-backed/StrongBox protection; WO-004 remains separate.
   checkout is exposed; restart/expiry/clock-change eligibility gates are still
   required before production entitlements. Pro contains no Play Billing.
 
-See [the work orders](docs/WORK_ORDERS.md) for completion gates. WO-003 remains
-on hold until both builds and both Android vault gates pass **and the user
-audits and accepts the results**.
+WO-002 was explicitly accepted and PR #1 merged at `72b3bcf`. WO-003 was authorized
+from that baseline; its draft PR remains subject to the build/device gates and user audit.
+Physical Moto G (2025) / StrongBox validation remains WO-004.
+
+## Offline Map and Spatial Exchange
+
+- Map is the primary tab, followed by Atlas, Survival, Vault and Settings. The
+  bundled styles contain no remote sources, glyphs, or sprites. Without an imported
+  tile pack the map shows local markers, **not bundled terrain**.
+- Import local `.pmtiles` (v3, uncompressed/GZIP) or `.mbtiles` using the document
+  picker. Files are streamed into no-backup `map_packs/`, checked before registration,
+  and addressed by SHA-256. Raster PNG/JPEG/WebP and vector packs with declared
+  `vector_layers` are supported. Vector layers use generic geometry styling without
+  external fonts or sprites; this is not a cartographic label/style importer.
+- Free supports one registered pack and 25 stored pins. Remove a pack to replace it;
+  this never removes vault data. Pro has unlimited packs/pins. Synthetic active
+  trial snapshots obey the domain contract, but trial activation is still unavailable.
+- Long-press or use **Drop pin**; tap a pin/list entry to edit. All nine tactical
+  types, bearing, visibility and trap intervals are supported. New pins are private.
+  Secret spots cannot be reclassified after storage. All pin/track data stays in
+  SQLCipher; the v1→v2 Room migration adds encrypted breadcrumb storage.
+- Enter wind **from** degrees manually and select a stand for a downwind scent
+  estimate (45° spread, 250 m). No live weather or sensor accuracy is implied.
+  Trap timestamps are UTC milliseconds: default interval 24 h; due-soon begins at
+  the last quarter of the interval, capped at 6 h; missing/future timestamps fail
+  closed. These indicators are not a substitute for legal trap-check requirements.
+- Red-light settings switch local styles automatically. Raster imagery is dimmed
+  and desaturated; vector overlays use red. Failed GL capability checks retain
+  coordinate entry/pack controls rather than constructing a map renderer.
+- Standard GPX/GeoJSON exports exclude **all secret spots and private locations**,
+  including private tracks. A separate explicit confirmation can include private
+  locations in a **plaintext local document**; mesh exclusion is never unlocked.
+  Imports create new IDs and private visibility, never overwrite existing locations,
+  and commit atomically under the pin cap.
+- Exchange is deterministic, bounded to 2 MiB / 10,000 combined points/items, and
+  rejects nonfinite/out-of-range coordinates, XML entities and excessive nesting.
+  GPX 1.1 waypoints/single-segment tracks and GeoJSON Point/LineString features are
+  supported. Unsupported geometry and multi-segment GPX tracks are rejected, not
+  silently flattened. Metadata round trips use namespaced GPX extensions.
 
 ## Target Hardware Baseline
 

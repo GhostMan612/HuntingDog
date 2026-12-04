@@ -1,0 +1,8 @@
+{
+  "version": 8,
+  "name": "Hunting Dog Offline Day",
+  "sources": {},
+  "layers": [
+    { "id": "background", "type": "background", "paint": { "background-color": "#0E1410" } }
+  ]
+}

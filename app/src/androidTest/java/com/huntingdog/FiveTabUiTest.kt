@@ -13,11 +13,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class FourTabUiTest {
+class FiveTabUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    @Test fun allFourOfflineTabsAreReachable() {
-        for (tab in listOf("Atlas", "Survival", "Vault", "Settings")) {
+    @Test fun allFiveOfflineTabsAreReachable() {
+        for (tab in listOf("Map", "Atlas", "Survival", "Vault", "Settings")) {
             compose.onNodeWithText(tab).performClick()
             compose.onNodeWithText("Hunting Dog • $tab").assertIsDisplayed()
         }

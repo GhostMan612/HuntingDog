@@ -1,0 +1,140 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.core.map
+
+import com.huntingdog.core.entitlement.EntitlementSnapshot
+import com.huntingdog.core.entitlement.EntitlementTier
+import java.io.File
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+enum class MapPackFormat { PMTILES, MBTILES }
+
+@Serializable
+data class MapPackDetails(
+    val vector: Boolean = false, val layers: List<String> = emptyList(),
+    val centerLat: Double = 46.0, val centerLon: Double = -94.5, val zoom: Double = 6.0,
+    val attribution: String = ""
+)
+
+@Serializable
+data class OfflineMapPack(val id: String, val name: String, val extension: String, val details: MapPackDetails)
+
+class OfflineMapPackManager(
+    private val directory: File,
+    private val entitlement: () -> EntitlementSnapshot,
+    private val inspect: (File, MapPackFormat) -> MapPackDetails
+) {
+    fun packs(): List<OfflineMapPack> = synchronized(lock) {
+        directory.listFiles().orEmpty().filter { it.name.endsWith(".pack.json") }.sortedBy { it.name }.mapNotNull {
+            runCatching { Json.decodeFromString<OfflineMapPack>(it.readText()) }.getOrNull()?.takeIf { pack ->
+                pack.id.matches(Regex("[a-f0-9]{64}")) && pack.extension in listOf("pmtiles", "mbtiles") &&
+                    File(directory, "${pack.id}.${pack.extension}").isFile
+            }
+        }
+    }
+
+    fun availablePacks(): List<OfflineMapPack> = packs().take(if (unlimited(entitlement())) Int.MAX_VALUE else 1)
+    fun file(pack: OfflineMapPack): File {
+        require(packs().any { it == pack }) { "Pack is not registered" }
+        return File(directory, "${pack.id}.${pack.extension}")
+    }
+
+    fun remove(pack: OfflineMapPack) = synchronized(lock) {
+        val target = file(pack)
+        check(File(directory, "${pack.id}.pack.json").delete()) { "Could not remove pack registration" }
+        check(target.delete()) { "Could not remove pack file" }
+    }
+
+    fun register(name: String, input: InputStream, maxBytes: Long = 4L * 1024 * 1024 * 1024): OfflineMapPack = input.use { source -> synchronized(lock) {
+        require(name.length in 1..160 && maxBytes > 0)
+        val extension = name.substringAfterLast('.').lowercase()
+        require(extension in listOf("pmtiles", "mbtiles")) { "Choose a .pmtiles or .mbtiles file" }
+        check(directory.isDirectory || directory.mkdirs())
+        val pending = File.createTempFile("import-", ".pending", directory)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            pending.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= maxBytes) { "Map pack exceeds the import limit" }
+                    digest.update(buffer, 0, count)
+                    out.write(buffer, 0, count)
+                }
+                out.fd.sync()
+            }
+            val format = validateHeader(extension, pending.inputStream().use { stream ->
+                val buffer = ByteArray(127)
+                var count = 0
+                while (count < buffer.size) {
+                    val n = stream.read(buffer, count, buffer.size - count)
+                    if (n < 0) break
+                    count += n
+                }
+                buffer.copyOf(count)
+            })
+            val id = digest.digest().joinToString("") { "%02x".format(it) }
+            packs().firstOrNull { it.id == id }?.let { return@synchronized it }
+            require(unlimited(entitlement()) || packs().isEmpty()) { "Free edition supports one offline pack" }
+            val details = inspect(pending, format)
+            GeoCoordinate(details.centerLat, details.centerLon)
+            require(details.zoom.isFinite() && details.zoom in 0.0..22.0)
+            require(!details.vector || details.layers.isNotEmpty()) { "Vector pack has no declared source layers" }
+            require(details.layers.size <= 100 && details.layers.all { it.length in 1..128 })
+            val pack = OfflineMapPack(id, name, extension, details)
+            val target = File(directory, "$id.$extension")
+            Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            val metadata = File(directory, "$id.pack.json")
+            val staging = File(directory, "$id.pack.json.pending")
+            try {
+                staging.outputStream().use { out ->
+                    out.write(Json.encodeToString(pack).toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+                Files.move(staging.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (failure: Exception) {
+                target.delete()
+                throw failure
+            } finally { staging.delete() }
+            pack
+        } finally { pending.delete() }
+    } }
+
+    companion object {
+        private val lock = Any()
+        fun unlimited(snapshot: EntitlementSnapshot): Boolean = when (snapshot.tier) {
+            EntitlementTier.FREE -> false
+            EntitlementTier.PRO_TRIAL -> (snapshot.trialExpiresAtEpochMs ?: 0) > System.currentTimeMillis()
+            else -> true
+        }
+        fun pinLimit(snapshot: EntitlementSnapshot): Int = if (unlimited(snapshot)) Int.MAX_VALUE else 25
+        fun requirePinCapacity(snapshot: EntitlementSnapshot, existing: Int, incoming: Int = 1) {
+            require(existing >= 0 && incoming >= 0 && existing.toLong() + incoming <= pinLimit(snapshot)) {
+                "Free edition supports 25 pins"
+            }
+        }
+        fun validateHeader(extension: String, header: ByteArray): MapPackFormat = when (extension.lowercase()) {
+            "mbtiles" -> {
+                require(header.size >= 100 && header.copyOfRange(0, 16).contentEquals("SQLite format 3\u0000".toByteArray()))
+                MapPackFormat.MBTILES
+            }
+            "pmtiles" -> {
+                require(header.size >= 127 && header.copyOfRange(0, 7).contentEquals("PMTiles".toByteArray()) && header[7] == 3.toByte())
+                require(header[97].toInt() in 1..2 && header[98].toInt() in 1..2) { "Unsupported PMTiles compression" }
+                require(header[99].toInt() in 1..4) { "Unsupported PMTiles tile type" }
+                MapPackFormat.PMTILES
+            }
+            else -> throw IllegalArgumentException("Unsupported map pack")
+        }
+    }
+}

@@ -12,6 +12,13 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.Transaction
+import androidx.room.Update
+import androidx.room.migration.Migration
+import com.huntingdog.core.entitlement.EntitlementSnapshot
+import com.huntingdog.core.entitlement.EntitlementTier
+import com.huntingdog.core.map.OfflineMapPackManager
+import com.huntingdog.data.map.SpatialExchangeCodec
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +42,35 @@ interface VaultDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPin(pin: VaultPin)
 
+    @Update
+    suspend fun updatePin(pin: VaultPin): Int
+
+    @Query("SELECT COUNT(*) FROM tactical_pins")
+    suspend fun pinCount(): Int
+
+    @Transaction
+    suspend fun savePin(pin: VaultPin, limit: Int, editing: Boolean) {
+        if (editing) {
+            check(updatePin(pin) == 1) { "Pin no longer exists" }
+        } else {
+            require(pinCount() < limit) { "Pin limit reached" }
+            insertPin(pin)
+        }
+    }
+
+    @Query("SELECT * FROM breadcrumb_tracks ORDER BY track_id")
+    fun observeTracks(): Flow<List<BreadcrumbTrack>>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertTrack(track: BreadcrumbTrack)
+
+    @Transaction
+    suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>, limit: Int) {
+        require(pinCount().toLong() + pins.size <= limit) { "Pin limit reached" }
+        pins.forEach { insertPin(it) }
+        tracks.forEach { insertTrack(it) }
+    }
+
     @Query("DELETE FROM tactical_pins WHERE pin_id = :id")
     suspend fun deletePin(id: String)
 
@@ -51,7 +87,7 @@ interface VaultDao {
     suspend fun deleteJournal(id: String)
 }
 
-@Database(entities = [VaultPin::class, JournalEntry::class], version = 1, exportSchema = true)
+@Database(entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class], version = 2, exportSchema = true)
 @TypeConverters(VaultConverters::class)
 abstract class VaultDatabase : RoomDatabase() {
     abstract fun dao(): VaultDao
@@ -66,6 +102,13 @@ abstract class VaultDatabase : RoomDatabase() {
                 Room.databaseBuilder(context, VaultDatabase::class.java, name)
                     .openHelperFactory(PreservingCipherFactory(password))
                     .setJournalMode(JournalMode.TRUNCATE)
+                    .addMigrations(object : Migration(1, 2) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS breadcrumb_tracks (
+                                track_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, points_json TEXT NOT NULL,
+                                started_at_utc INTEGER NOT NULL, ended_at_utc INTEGER, visibility TEXT NOT NULL)""")
+                        }
+                    })
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             for (operation in listOf("INSERT", "UPDATE")) {
@@ -125,10 +168,19 @@ private class PreservingCipherFactory(private val password: ByteArray) : Support
     }
 }
 
-class VaultRepository(private val dao: VaultDao) {
+class VaultRepository(
+    private val dao: VaultDao,
+    private val entitlement: () -> EntitlementSnapshot = { EntitlementSnapshot(EntitlementTier.FREE) }
+) {
     val pins = dao.observePins()
     val journal = dao.observeJournal()
-    suspend fun addPin(pin: VaultPin) = dao.insertPin(VaultPolicy.forStorage(pin))
+    val tracks = dao.observeTracks()
+    suspend fun addPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), false)
+    suspend fun editPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), true)
+    suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
+        tracks.forEach { SpatialExchangeCodec.validateTrack(it) }
+        dao.importSpatial(pins.map(VaultPolicy::forStorage), tracks, OfflineMapPackManager.pinLimit(entitlement()))
+    }
     suspend fun meshExport(): List<VaultPin> = VaultPolicy.meshExport(dao.meshCandidates())
     suspend fun deletePin(id: String) = dao.deletePin(id)
     suspend fun addJournal(entry: JournalEntry) {

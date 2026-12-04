@@ -32,7 +32,10 @@ data class SurvivalGuide(
     val warnings: String
 )
 
-data class PublicLand(val id: String, val name: String, val agency: String, val notes: String)
+data class PublicLand(
+    val id: String, val name: String, val agency: String, val notes: String,
+    val centerLat: Double, val centerLon: Double
+)
 
 class AtlasRepository(private val query: ReferenceQuery) : Closeable {
     fun regulations(): List<ReferenceRegulation> {
@@ -60,9 +63,10 @@ class AtlasRepository(private val query: ReferenceQuery) : Closeable {
     }
 
     fun publicLands(): List<PublicLand> = query.rows(
-        "SELECT land_id, name, agency, access_notes FROM public_lands ORDER BY name"
+        "SELECT land_id, name, agency, access_notes, center_lat, center_lon FROM public_lands ORDER BY name"
     ).map {
-        PublicLand(it.required("land_id"), it.required("name"), it.required("agency"), it.required("access_notes"))
+        PublicLand(it.required("land_id"), it.required("name"), it.required("agency"), it.required("access_notes"),
+            it.required("center_lat").toDouble(), it.required("center_lon").toDouble())
     }
 
     fun survivalGuides(search: String = ""): List<SurvivalGuide> {
