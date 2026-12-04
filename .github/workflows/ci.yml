@@ -2,7 +2,7 @@ name: Hunting Dog CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "wo-002-*" ]
   pull_request:
     branches: [ main ]
 
@@ -11,15 +11,15 @@ permissions:
 
 jobs:
   etl-and-android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Build and verify Minnesota DNR seed database
-        run: python3 etl/build_mn_seed.py
+          python-version: "3.12.16"
+      - name: Build and verify two byte-identical Minnesota seeds
+        run: python3 etl/build_mn_seed.py --verify-reproducible
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,7 +33,17 @@ jobs:
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
-        run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug
+        run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest
+      - name: Require at least 25 passing JVM cases in each edition
+        run: python3 tools/verify_jvm_results.py
+      - name: Reject Play Billing in Pro
+        shell: bash
+        run: |
+          ./gradlew :app:dependencies --configuration proDebugRuntimeClasspath > pro-dependencies.txt
+          if grep -q 'com.android.billingclient' pro-dependencies.txt; then
+            cat pro-dependencies.txt
+            exit 1
+          fi
       - name: Retain JVM test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -42,10 +52,52 @@ jobs:
           path: |
             app/build/test-results/
             app/build/reports/tests/
+            artifacts/jvm-results.json
           if-no-files-found: warn
       - name: Retain both debug APKs
         uses: actions/upload-artifact@v4
         with:
           name: dual-edition-debug-apks
-          path: app/build/outputs/apk/*/debug/*.apk
+          path: app/build/outputs/apk/
           if-no-files-found: error
+
+  android-vault:
+    needs: etl-and-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dual-edition-debug-apks
+          path: app/build/outputs/apk/
+      - name: Enable KVM on the isolated runner
+        run: sudo chmod a+rw /dev/kvm
+      - name: Android vault and fresh-process gates in both editions
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: python3 tools/verify_android_vault.py --serial emulator-5554
+      - name: Retain device/API/ABI and instrumentation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-vault-gate
+          path: artifacts/android-vault-results.json
+          if-no-files-found: warn

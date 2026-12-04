@@ -6,6 +6,7 @@ package com.huntingdog.ui.theme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
@@ -27,13 +28,25 @@ private val RedLightNightColors = darkColorScheme(
     onSurface = Color(0xFFFF6B63)
 )
 
+private val FieldLightColors = lightColorScheme(
+    primary = Color(0xFF236B30),
+    secondary = Color(0xFF8A4B00),
+    background = Color(0xFFF4F8F3),
+    surface = Color(0xFFF4F8F3)
+)
+
 @Composable
 fun HuntingDogTheme(
     nightVisionMode: Boolean = false,
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialExpressiveTheme(
-        colorScheme = if (nightVisionMode) RedLightNightColors else FieldDarkColors,
+        colorScheme = when {
+            nightVisionMode -> RedLightNightColors
+            darkTheme -> FieldDarkColors
+            else -> FieldLightColors
+        },
         motionScheme = MotionScheme.expressive(),
         content = content
     )

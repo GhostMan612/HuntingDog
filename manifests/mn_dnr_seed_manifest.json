@@ -1,12 +1,16 @@
 {
   "pack_id": "mn-dnr-seed-2026",
   "state_code": "MN",
-  "version": "0.1.0-seed",
+  "version": "0.2.0-seed",
+  "built_at_utc": "2026-12-03T00:00:00Z",
   "effective_year": 2026,
   "source_url": "https://www.dnr.state.mn.us/regulations/hunting/index.html",
   "hunting_seasons": [
     {
       "season_id": "mn-2026-deer-archery",
+      "effective_from": "2026-09-19",
+      "effective_to": "2026-12-31",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "species": "White-tailed Deer",
       "weapon_type": "Archery",
@@ -20,6 +24,9 @@
     },
     {
       "season_id": "mn-2026-deer-firearms-a",
+      "effective_from": "2026-11-07",
+      "effective_to": "2026-11-22",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "species": "White-tailed Deer",
       "weapon_type": "Firearms",
@@ -33,6 +40,9 @@
     },
     {
       "season_id": "mn-2026-deer-muzzleloader",
+      "effective_from": "2026-11-28",
+      "effective_to": "2026-12-13",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "species": "White-tailed Deer",
       "weapon_type": "Muzzleloader",
@@ -46,6 +56,9 @@
     },
     {
       "season_id": "mn-2026-pheasant",
+      "effective_from": "2026-10-10",
+      "effective_to": "2027-01-03",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "species": "Ring-necked Pheasant",
       "weapon_type": "Shotgun",
@@ -61,6 +74,9 @@
   "fishing_regs": [
     {
       "reg_id": "mn-2026-inland-walleye",
+      "effective_from": "2026-05-09",
+      "effective_to": "2027-02-28",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "waterbody_id": "STATEWIDE-INLAND",
       "waterbody_name": "Minnesota Inland Waters (General)",
@@ -75,6 +91,9 @@
     },
     {
       "reg_id": "mn-2026-mille-lacs-walleye",
+      "effective_from": "2026-05-09",
+      "effective_to": "2027-02-28",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "waterbody_id": "48000200",
       "waterbody_name": "Mille Lacs Lake",
@@ -89,6 +108,9 @@
     },
     {
       "reg_id": "mn-2026-inland-pike-northcentral",
+      "effective_from": "2026-05-09",
+      "effective_to": "2027-02-28",
+      "verification_status": "UNVERIFIED",
       "state_code": "MN",
       "waterbody_id": "ZONE-NORTH-CENTRAL",
       "waterbody_name": "North-Central Pike Zone",

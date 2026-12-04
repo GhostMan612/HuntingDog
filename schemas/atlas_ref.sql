@@ -20,7 +20,10 @@ CREATE TABLE IF NOT EXISTS dnr_hunting_seasons (
     bag_limit TEXT NOT NULL,
     shooting_hours_rule TEXT NOT NULL,
     drone_restriction_note TEXT NOT NULL,
-    source_url TEXT NOT NULL
+    source_url TEXT NOT NULL,
+    effective_from TEXT NOT NULL,
+    effective_to TEXT NOT NULL,
+    verification_status TEXT NOT NULL CHECK(verification_status IN ('UNVERIFIED', 'VERIFIED'))
 );
 
 CREATE TABLE IF NOT EXISTS dnr_fishing_regs (
@@ -35,7 +38,10 @@ CREATE TABLE IF NOT EXISTS dnr_fishing_regs (
     possession_limit TEXT NOT NULL,
     slot_limit TEXT NOT NULL,
     special_notes TEXT NOT NULL,
-    source_url TEXT NOT NULL
+    source_url TEXT NOT NULL,
+    effective_from TEXT NOT NULL,
+    effective_to TEXT NOT NULL,
+    verification_status TEXT NOT NULL CHECK(verification_status IN ('UNVERIFIED', 'VERIFIED'))
 );
 
 CREATE TABLE IF NOT EXISTS public_lands (

@@ -3,13 +3,38 @@
 ## WO-001: Phase 0 Dual-Edition Scaffold & Toolchain Gate
 - **Scope**: Initialize Gradle wrapper, dual-edition `free`/`pro` flavors (`com.huntingdog` / `com.huntingdog.pro`), Compose Material 3 `1.5.0`, Navigation 3 `1.2.0`, `HuntingDogTheme` (day/dark/red-light), and narrow core interfaces.
 - **Do-Not Boundaries**: Do not add billing UI to `src/pro`. Do not hardcode mock data into ViewModels.
-- **Exit Criteria**: `./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug` exits 0.
+- **Exit Criteria**: `./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug` exits 0 locally **and in GitHub Actions on the pushed commit**. SDK setup alone, a queued workflow, or local success does not close this gate. Retain JVM results and both APKs as CI artifacts.
 
-## WO-002: Phase 1 Minnesota DNR & Survival Seed ETL + Encrypted Vault
-- **Scope**: Run `etl/build_mn_seed.py` to generate deterministic `atlas_ref_seed.db` bundled in `app/src/main/assets/db/`. Implement Room/SQLCipher repositories for `atlas_ref.db` and `field_vault.db` with JVM schema and FTS5 query tests.
-- **Exit Criteria**: `python3 etl/build_mn_seed.py` passes assertions; >= 25 JVM repository/query tests green.
+## WO-002: Phase 1 Offline Reference Atlas, Encrypted Vault & Four-Tab UI
+- **Prerequisite**: WO-001's GitHub Android build gate is green. Do not begin the implementation while SDK setup or either edition's build is failing.
+- **Reference atlas**:
+  - Keep lowercase application IDs (`com.huntingdog`, `com.huntingdog.pro`) and the Minnesota-first pack.
+  - Replace the ETL wall-clock timestamp with fixed, versioned pack metadata. Build twice from identical inputs with the same pinned SQLite toolchain and require byte-identical SHA-256 hashes in CI.
+  - Preserve the 4 hunting seasons, 3 fishing records, 2 public lands, and 4 survival guides; exercise multiple FTS5 queries.
+  - Each regulation must carry an official source URL, explicit effective date/range, verification status, and applicable geographic scope. A pack build date is not a regulation's effective date or evidence that it was verified.
+  - Show the source and effective date in the UI. Unverified, stale, ambiguous, geographically unresolved, or in-season-variable rules must say **"Verify with MN DNR"**, never infer **"Open"** from a broad date range. Link lake-specific checks to official MN DNR LakeFinder/regulations, without treating LakeFinder as clearance to harvest.
+- **Encrypted vault**:
+  - Implement Room/SQLCipher repositories for `field_vault.db`, isolated from the read-only `atlas_ref.db`. Keep user data out of the reference pack.
+  - Generate a random vault key and protect it with Android Keystore; never hardcode it, store it in plaintext, or silently recreate the vault/key on an authentication failure. Disable backup of vault data and key material.
+  - Enforce secret-spot privacy at the repository/export boundary: `SECRET_FISHING_SPOT` must never enter mesh exports, including when a caller supplies `TRUSTED_MESH` or `EXPORTABLE`. Test the bypass attempt rather than relying on a UI default.
+  - Use a real Android SQLCipher/Keystore instrumentation gate: persist a sentinel, terminate the app process, reopen in a fresh process, and verify the sentinel. A wrong key must fail to read the existing database without destroying it; the correct key must still reopen it afterward.
+  - Plain SQLite/JVM schema tests are useful but are **not** proof of Android encryption, Keystore operation, or process-restart persistence.
+- **UI**: Four offline tabs covering reference regulations/public lands, survival search, private vault/journal, and settings. Provide loading, empty, error, and verification-required states; no map-rendering or autonomous-aircraft work in this order.
+- **Entitlement/store boundaries**:
+  - Do not expose or market the current in-memory, wall-clock trial as a real entitlement. Trial activation remains unavailable until durable-state tests cover restart, expiry, forward/backward clock changes, and one-time eligibility.
+  - Keep Play Billing out of Pro. Galaxy Store billing is a separate Free integration; Amazon is a Fire-device target, not a general Android-store fallback. Store integrations are not WO-002 deliverables.
+  - Plan explicit, user-initiated **encrypted Free-to-Pro vault transfer** with authenticated encryption, a separately conveyed transfer secret, integrity/version validation, wrong-secret rejection, and non-destructive import. Neither app can assume access to the other's sandbox or Keystore key. Implementation must have its own acceptance tests before being exposed.
+- **Excluded**: DJI, MAVLink, autonomous hunting/recovery recon, aircraft adapters and their tests, mesh transport implementation, billing checkout, and offline map rendering. A season warning, VLOS checkbox, or acknowledgment is not legal clearance; MN DNR's drone-assisted taking prohibition includes recovery of dead or wounded game.
+- **Exit Criteria**:
+  1. CI proves two identical seed builds, expected row counts, schema integrity, and FTS5 queries.
+  2. At least 25 meaningful JVM repository/query/privacy tests pass, with reports retained.
+  3. Both editions' JVM tests and APK builds pass on the pushed commit.
+  4. Android instrumentation passes the SQLCipher wrong-key and **actual process-restart** tests in both editions, with device/API/ABI and results recorded. A close/reopen inside one process is not a substitute.
+  5. Sources/effective dates and fail-closed regulation labels are visible in the four-tab UI; trial activation and drone workflows are not exposed.
+  6. No WO-002 completion claim until the Android gate passes. If no device/emulator is available, mark it **blocked**, not verified.
 
 ## WO-003: Phase 1 Offline MapLibre Core & Tactical Pin Taxonomy
+- **Prerequisite**: Hold until both editions build, WO-002's Android vault gate passes, **and the user audits and explicitly accepts those results**. Green tests alone do not authorize starting WO-003.
 - **Scope**: Integrate MapLibre Native Android with offline `PMTiles`/`MBTiles`, tactical pin CRUD (trail cams, stands/blinds, traps with 24h check timers, blood trails, secret fishing spots), live wind/scent-cone overlay, and GPX/GeoJSON import/export.
 - **Exit Criteria**: Offline tile render test + pin round-trip encryption test green.
 
@@ -21,9 +46,10 @@
 - **Scope**: Port LexiForge `llama.cpp` native engine with static KV-prefix caching, RAM/storage tiering, `filesDir/persona/` Markdown stack, offline STT/TTS Hound Voice Orb, and deterministic tool-calling (`drop_pin`, `check_dnr`, `wind_check`, `survival_lookup`, `log_journal`).
 - **Exit Criteria**: Warm follow-up prefill <= 500 ms on Moto G (2025); buffered Settings Apply prevents reload-on-keystroke.
 
-## WO-006: Phase 3 Sovereign Mantle Mesh & DJI Drone Recon Controller
-- **Scope**: Implement Ed25519/X25519 CBOR pin/message sharing over BLE, Wi-Fi Direct, and QR packs. Wire `DjiDroneAdapter` (DJI Mobile SDK) behind `DroneController` with mandatory pre-flight VLOS checklist, battery RTH guard, and MN DNR active-season legal warning interlock.
-- **Exit Criteria**: `SimulatedDroneAdapter` mission-abort-RTH tests green; DJI adapter compiles cleanly in both editions (entitlement-gated in `free`).
+## WO-006: Phase 3 Sovereign Mantle Mesh (Aircraft Work Deferred)
+- **Scope**: Implement Ed25519/X25519 CBOR pin/message sharing over BLE, Wi-Fi Direct, and QR packs, preserving the unconditional secret-spot mesh exclusion.
+- **Excluded**: Autonomous hunting/recovery recon and DJI/MAVLink integration. Existing aircraft scaffold types are not a shipping capability or legal clearance. Any future lawful non-hunting aircraft feature requires a separate reviewed work order; user acknowledgment alone is not a compliance mechanism.
+- **Exit Criteria**: Authenticated mesh round-trip and tamper/replay rejection tests green; secret spots excluded even under caller-controlled visibility.
 
 ## WO-007: Phase 4 UX Restraint & Manifest Asset Pass
 - **Scope**: Inspect device screenshots, move secondary toggles to Settings, replace procedural vector placeholders with final manifest icons/micro-SFX, strip all dead assets.
