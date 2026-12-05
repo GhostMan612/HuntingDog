@@ -3,12 +3,16 @@
 
 package com.huntingdog.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -37,8 +41,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -48,10 +55,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.huntingdog.BuildConfig
+import com.huntingdog.R
 import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
+import com.huntingdog.ui.map.PinIconCatalog
 import com.huntingdog.ui.ai.HoundMindSoulSettings
 import com.huntingdog.ui.mesh.MeshSheet
 
@@ -115,12 +124,24 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item { Text("Hunting Dog • $tab", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp)) }
+                item {
+                    BackdropHeader(
+                        title = "Hunting Dog • $tab",
+                        drawableRes = when (tab) {
+                            "Atlas" -> R.drawable.bg_fishing_bathymetry
+                            "Survival" -> R.drawable.bg_survival_journal
+                            "Vault" -> R.drawable.bg_menu_topo
+                            "Settings" -> if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
+                            else -> R.drawable.bg_menu_topo
+                        },
+                        night = redLight
+                    )
+                }
                 state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 when (tab) {
                     "Atlas" -> {
                         item { Text("Minnesota reference seed — not harvest clearance. Applicability dates below are unverified seed metadata.") }
-                        if (state.referenceLoading) item { CircularProgressIndicator() }
+                        if (state.referenceLoading) item { LoadingRadar() }
                         state.referenceError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                         if (!state.referenceLoading && state.referenceError == null && state.regulations.isEmpty()) {
                             item { Text("No regulations in this pack. Verify with MN DNR.") }
@@ -170,7 +191,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         item {
                             Button(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
                         }
-                        if (state.vaultLoading) item { CircularProgressIndicator() }
+                        if (state.vaultLoading) item { LoadingRadar() }
                         state.vaultError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                         if (!state.vaultLoading && state.vaultError == null) {
                             item {
@@ -211,9 +232,18 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             if (state.pins.isEmpty()) item { Text("No private pins yet.") }
                             items(state.pins, key = { "pin-${it.id}" }) { pin ->
                                 FieldCard {
-                                    Text(pin.title, style = MaterialTheme.typography.titleMedium)
-                                    Text("${pin.type} • ${pin.visibility}")
-                                    Text("${pin.lat}, ${pin.lon}")
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Image(
+                                            painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
+                                            contentDescription = pin.type.name,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column {
+                                            Text(pin.title, style = MaterialTheme.typography.titleMedium)
+                                            Text("${pin.type} • ${pin.visibility}")
+                                            Text("${pin.lat}, ${pin.lon}")
+                                        }
+                                    }
                                     TextButton(onClick = { model.deletePin(pin.id) }) { Text("Delete pin") }
                                 }
                             }
@@ -237,6 +267,38 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             }
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
+    }
+}
+
+@Composable
+private fun BackdropHeader(title: String, drawableRes: Int, night: Boolean) {
+    Box(Modifier.fillMaxWidth().height(108.dp)) {
+        Image(
+            painter = painterResource(drawableRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = if (night) 0.55f else 0.32f,
+            modifier = Modifier.fillMaxSize()
+        )
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun LoadingRadar() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Image(
+            painter = painterResource(R.drawable.bg_loading_radar),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.7f,
+            modifier = Modifier.size(72.dp)
+        )
+        CircularProgressIndicator()
     }
 }
 

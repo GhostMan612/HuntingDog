@@ -221,11 +221,11 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
             val seeds = identity.seedBytesForStorage()
             try {
                 val stored = StoredMeshIdentity(
-                    version = 1,
+                    version = 2,
                     displayName = identity.displayName,
                     ed25519PublicKey = encode(identity.ed25519PublicKey),
                     x25519PublicKey = encode(identity.x25519PublicKey),
-                    sealedSeeds = encode(encrypt(seeds))
+                    sealedSeeds = encode(encrypt(seeds, useAad = true))
                 )
                 writeStored(stored)
             } finally {
@@ -234,8 +234,8 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
             return identity
         }
         val stored = Json.decodeFromString<StoredMeshIdentity>(readStored().decodeToString())
-        require(stored.version == 1) { "Unsupported mesh identity version" }
-        val seeds = decrypt(decode(stored.sealedSeeds))
+        require(stored.version == 1 || stored.version == 2) { "Unsupported mesh identity version" }
+        val seeds = decrypt(decode(stored.sealedSeeds), useAad = stored.version == 2)
         try {
             require(seeds.size == 64) { "Corrupt mesh identity" }
             val identity = MeshIdentity.fromSeeds(
@@ -245,6 +245,14 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
             )
             require(encode(identity.ed25519PublicKey) == stored.ed25519PublicKey)
             require(encode(identity.x25519PublicKey) == stored.x25519PublicKey)
+            if (stored.version == 1) {
+                writeStored(
+                    stored.copy(
+                        version = 2,
+                        sealedSeeds = encode(encrypt(seeds, useAad = true))
+                    )
+                )
+            }
             return identity
         } finally {
             seeds.fill(0)
@@ -266,15 +274,19 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
         }
     }
 
-    private fun encrypt(plaintext: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+    private fun encrypt(plaintext: ByteArray, useAad: Boolean): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, key())
+            if (useAad) updateAAD(ALIAS.toByteArray(Charsets.UTF_8))
+        }
         return cipher.iv + cipher.doFinal(plaintext)
     }
 
-    private fun decrypt(sealed: ByteArray): ByteArray {
+    private fun decrypt(sealed: ByteArray, useAad: Boolean): ByteArray {
         require(sealed.size > 12) { "Corrupt mesh identity" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed.copyOf(12)))
+            if (useAad) updateAAD(ALIAS.toByteArray(Charsets.UTF_8))
         }
         return cipher.doFinal(sealed.copyOfRange(12, sealed.size))
     }

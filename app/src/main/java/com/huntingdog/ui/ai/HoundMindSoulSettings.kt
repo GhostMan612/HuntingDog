@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.ai.HoundToolRouter
 import com.huntingdog.core.ai.GgufModelSpec
@@ -19,6 +21,7 @@ import com.huntingdog.ui.HoundMindState
 @Composable
 fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
     var removal by remember { mutableStateOf<GgufModelSpec?>(null) }
+    val haptics = LocalHapticFeedback.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hound Mind & Soul", style = MaterialTheme.typography.titleLarge)
@@ -34,7 +37,10 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 OutlinedTextField(soul, { soul = it.take(65_536) }, label = { Text("soul.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(intent, { intent = it.take(65_536) }, label = { Text("intent.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(memory, { memory = it.take(65_536) }, label = { Text("memory.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
-                Button(enabled = state.ready && !state.busy, onClick = { model.applyHoundPersona(PersonaStack(soul, intent, memory)) }) {
+                Button(enabled = state.ready && !state.busy, onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    model.applyHoundPersona(PersonaStack(soul, intent, memory))
+                }) {
                     Text("Apply")
                 }
                 Text("Prefix: ${state.prefixTokens} tokens • ${if (state.shortened) "shortened" else "not shortened"}. " +

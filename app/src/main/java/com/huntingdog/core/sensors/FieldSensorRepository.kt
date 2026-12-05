@@ -227,7 +227,7 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                 ticker.cancel()
                 sensors.unregisterListener(listener)
                 if (locationRegistered) runCatching { locations.removeUpdates(locationListener) }
-                if (gnssRegistered) locations.unregisterGnssStatusCallback(gnss)
+                if (gnssRegistered) runCatching { locations.unregisterGnssStatusCallback(gnss) }
                 registrationsMutable.value = SensorRegistrations()
             }
         } finally {

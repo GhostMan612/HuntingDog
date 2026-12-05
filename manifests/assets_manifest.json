@@ -15,7 +15,7 @@
     "app/src/main/res/drawable-nodpi/bg_loading_radar.jpg",
     "app/src/main/res/drawable-nodpi/bg_menu_topo.jpg",
     "app/src/main/res/drawable-nodpi/bg_fishing_bathymetry.jpg",
-    "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg",
+    {"path": "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg", "status": "deferred_wo006b"},
     "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg",
     "app/src/main/res/drawable-nodpi/ic_hound_voice_orb.jpg",
     "app/src/main/res/drawable-nodpi/ic_hound_voice_orb_night.jpg"
@@ -29,6 +29,6 @@
     "app/src/main/res/drawable-nodpi/ic_pin_camp.png",
     "app/src/main/res/drawable-nodpi/ic_pin_water.png",
     "app/src/main/res/drawable-nodpi/ic_pin_scout.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_drone.png"
+    {"path": "app/src/main/res/drawable-nodpi/ic_pin_drone.png", "status": "deferred_wo006b"}
   ]
 }
