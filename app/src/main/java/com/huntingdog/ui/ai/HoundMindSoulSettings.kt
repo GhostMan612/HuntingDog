@@ -26,7 +26,13 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hound Mind & Soul", style = MaterialTheme.typography.titleLarge)
             Text(state.advice)
-            Text("No GGUF weights or native llama.cpp runtime are bundled. No native performance claim has been verified.")
+            Text(
+                if (state.loadedModel != null) {
+                    "Native llama.cpp model loaded • GGUF native tokenizer."
+                } else {
+                    "Native llama.cpp inference is bundled. No weights are bundled; load a verified GGUF explicitly."
+                }
+            )
             if (!state.access) {
                 Text(HoundToolRouter.CAPABILITY_SUMMARY)
                 if (state.models.isNotEmpty()) {
@@ -70,7 +76,13 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 state.transfer?.let { Text("Received ${it.receivedBytes} / ${it.contentLength ?: "unknown Content-Length"} bytes") }
                 state.models.forEach { spec ->
                     Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
-                    Text("Stored and hash-verifiable. Native loading unavailable until the llama.cpp adapter is integrated.")
+                    if (state.loadedModel == spec.filename) {
+                        Text("Loaded • GGUF native tokenizer")
+                        TextButton(enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                    } else {
+                        Text("Not loaded • Offline UTF-8 byte tokenizer")
+                        TextButton(enabled = !state.busy, onClick = { model.loadHoundModel(spec) }) { Text("Load model") }
+                    }
                     TextButton(enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
                 }
                 Text(state.message)

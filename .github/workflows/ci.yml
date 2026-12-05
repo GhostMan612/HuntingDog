@@ -2,7 +2,7 @@ name: Hunting Dog CI
 
 on:
   push:
-    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*", "wo-006-*", "wo-007-*", "wo-008-*", "wo-009-*" ]
+    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*", "wo-006-*", "wo-007-*", "wo-008-*", "wo-009-*", "wo-010-*" ]
   pull_request:
     branches: [ main ]
 
@@ -34,7 +34,7 @@ jobs:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
         run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease

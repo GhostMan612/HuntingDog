@@ -37,6 +37,10 @@
 -keep class org.maplibre.android.snapshotter.** { *; }
 -dontwarn org.maplibre.**
 
+# Native llama.cpp JNI bridge: entry points are resolved by name at runtime.
+-keep class com.huntingdog.core.ai.NativeLlamaJni { native <methods>; }
+-keep class com.huntingdog.core.ai.NativeReply { *; }
+
 # Kotlin metadata and the generated build identity.
 -keep class kotlin.Metadata { *; }
 -keep class com.huntingdog.BuildConfig { *; }
