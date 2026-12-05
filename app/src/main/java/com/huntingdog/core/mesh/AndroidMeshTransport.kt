@@ -281,7 +281,7 @@ class AndroidMeshTransport(
         } catch (_: Exception) {
             messageMutable.value = "BLE advertising could not start. QR packs remain available."
         }
-        if (ensureGattServer(adapter)) started = true
+        if (started && ensureGattServer(adapter)) started = true
         if (!started) stopBleQuietly()
     }
 

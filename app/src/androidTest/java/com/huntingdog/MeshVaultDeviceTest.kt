@@ -3,6 +3,7 @@
 
 package com.huntingdog
 
+import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -151,9 +152,12 @@ class MeshVaultDeviceTest {
         }
         val model = reference.get()
         val transport = model.meshTransport
+        val isEmulator = Build.FINGERPRINT.startsWith("generic") || Build.PRODUCT.startsWith("sdk")
         runBlocking {
             transport.setForeground(true)
-            transport.startDiscovery(setOf(MeshBearer.BLE, MeshBearer.WIFI_DIRECT))
+            if (!isEmulator) {
+                transport.startDiscovery(setOf(MeshBearer.BLE, MeshBearer.WIFI_DIRECT))
+            }
         }
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         runBlocking {
