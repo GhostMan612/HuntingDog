@@ -15,11 +15,14 @@ object AndroidMapPackInspector {
     fun inspect(file: File, format: MapPackFormat): MapPackDetails = when (format) {
         MapPackFormat.MBTILES -> SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             val metadata = mutableMapOf<String, String>()
+            var metadataBytes = 0
             db.rawQuery("SELECT name, value FROM metadata LIMIT 101", null).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val value = cursor.getString(1)
-                    require(value.length <= 2 * 1024 * 1024)
-                    metadata[cursor.getString(0)] = value
+                    val name = cursor.getString(0) ?: continue
+                    val value = cursor.getString(1).orEmpty()
+                    metadataBytes += value.length
+                    require(metadataBytes <= 1024 * 1024) { "MBTiles metadata exceeds 1 MiB" }
+                    metadata[name] = value
                 }
             }
             require(metadata.size <= 100)
@@ -53,12 +56,12 @@ object AndroidMapPackInspector {
             }
             val start = buffer.getLong(24)
             val length = buffer.getLong(32)
-            require(length <= 2 * 1024 * 1024)
+            require(length <= 1024 * 1024)
             source.seek(start)
             val bytes = ByteArray(length.toInt()).also { source.readFully(it) }
             val metadata = if (bytes.isEmpty()) JsonObject(emptyMap()) else {
                 val text = if (header[97] == 2.toByte()) GZIPInputStream(bytes.inputStream()).use {
-                    val expanded = it.readBytesBounded(2 * 1024 * 1024)
+                    val expanded = it.readBytesBounded(1024 * 1024)
                     expanded.toString(Charsets.UTF_8)
                 } else bytes.toString(Charsets.UTF_8)
                 Json.parseToJsonElement(text).jsonObject

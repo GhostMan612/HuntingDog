@@ -25,7 +25,6 @@ data class HoundResponse(
 
 interface HoundAiEngine {
     suspend fun loadModel(modelPath: String, maxContextTokens: Int): Result<Unit>
-    suspend fun refreshPersonaPrefix(soulMd: String, intentMd: String, memoryMd: String)
     fun ask(prompt: String): Flow<HoundResponse>
     suspend fun unload()
 }

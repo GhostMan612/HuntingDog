@@ -52,6 +52,21 @@ class OfflineMapPackManager(
         check(target.delete()) { "Could not remove pack file" }
     }
 
+    fun orphanedPackFiles(): List<File> = synchronized(lock) {
+        val registered = packs().map { it.id }.toSet()
+        directory.listFiles().orEmpty().filter { file ->
+            file.isFile &&
+                (file.name.endsWith(".pmtiles") || file.name.endsWith(".mbtiles")) &&
+                file.name.substringBeforeLast('.') !in registered
+        }.sortedBy { it.name }
+    }
+
+    fun removeOrphanedPackFile(name: String): Boolean = synchronized(lock) {
+        require(name.matches(Regex("[a-f0-9]{64}\\.(pmtiles|mbtiles)"))) { "Invalid pack file name" }
+        val file = File(directory, name)
+        name in orphanedPackFiles().map { it.name } && file.delete()
+    }
+
     fun register(name: String, input: InputStream, maxBytes: Long = 4L * 1024 * 1024 * 1024): OfflineMapPack = input.use { source -> synchronized(lock) {
         require(name.length in 1..160 && maxBytes > 0)
         val extension = name.substringAfterLast('.').lowercase()
@@ -118,11 +133,6 @@ class OfflineMapPackManager(
             else -> true
         }
         fun pinLimit(snapshot: EntitlementSnapshot): Int = if (unlimited(snapshot)) Int.MAX_VALUE else 25
-        fun requirePinCapacity(snapshot: EntitlementSnapshot, existing: Int, incoming: Int = 1) {
-            require(existing >= 0 && incoming >= 0 && existing.toLong() + incoming <= pinLimit(snapshot)) {
-                "Free edition supports 25 pins"
-            }
-        }
         fun validateHeader(extension: String, header: ByteArray): MapPackFormat = when (extension.lowercase()) {
             "mbtiles" -> {
                 require(header.size >= 100 && header.copyOfRange(0, 16).contentEquals("SQLite format 3\u0000".toByteArray()))

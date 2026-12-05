@@ -38,6 +38,23 @@ data class FieldTelemetry(
 
 data class SensorRegistrations(val activeSession: Boolean = false, val sensors: Int = 0, val location: Boolean = false, val gnss: Boolean = false)
 
+internal fun deriveGnssState(
+    fine: Boolean,
+    coarse: Boolean,
+    hasGps: Boolean,
+    gpsEnabled: Boolean,
+    hasLocation: Boolean,
+    fresh: Boolean
+): String = when {
+    !fine && !coarse -> "PERMISSION_REQUIRED"
+    !fine -> "COARSE_ONLY"
+    !hasGps -> "NO_GPS_PROVIDER"
+    !gpsEnabled -> "DISABLED"
+    !hasLocation -> "SEARCHING"
+    !fresh -> "STALE"
+    else -> "FIX"
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FieldSensorRepository(context: Context, scope: CoroutineScope) {
     private val application = context.applicationContext
@@ -83,6 +100,7 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                 .getOrDefault(KeySecurityInfo("UNAVAILABLE", null, strongBoxAdvertised))
         }
         val fine = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasGps = locations.allProviders.contains(LocationManager.GPS_PROVIDER)
 
         fun publish(force: Boolean = false) {
@@ -93,14 +111,14 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             val location = fix
             val age = location?.let { ((elapsed - it.elapsedRealtimeNanos) / 1_000_000).coerceAtLeast(0) }
             val fresh = age != null && age <= 120_000
-            val gnssState = when {
-                !fine -> "PERMISSION_REQUIRED"
-                !hasGps -> "NO_GPS_PROVIDER"
-                !runCatching { locations.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) -> "DISABLED"
-                location == null -> "SEARCHING"
-                !fresh -> "STALE"
-                else -> "FIX"
-            }
+            val gnssState = deriveGnssState(
+                fine = fine,
+                coarse = coarse,
+                hasGps = hasGps,
+                gpsEnabled = runCatching { locations.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false),
+                hasLocation = location != null,
+                fresh = fresh
+            )
             val declination = if (location != null && fresh) GeomagneticField(location.latitude.toFloat(), location.longitude.toFloat(),
                 (if (location.hasAltitude() && location.altitude.isFinite()) location.altitude else 0.0).toFloat(), now).declination.toDouble() else null
             if (location != null && fresh) {

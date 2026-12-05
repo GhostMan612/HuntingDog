@@ -41,8 +41,8 @@ def main() -> None:
         }
         if not required.issubset(counts["suites"]):
             raise RuntimeError(f"{edition}: missing WO-003 test suites")
-        if counts["tests"] < 25 or any(counts[key] for key in ("failures", "errors", "skipped")):
-            raise RuntimeError(f"{edition}: JVM gate requires >=25 tests with no failures/errors/skips")
+        if counts["tests"] < 200 or any(counts[key] for key in ("failures", "errors", "skipped")):
+            raise RuntimeError(f"{edition}: JVM gate requires >=200 tests with no failures/errors/skips")
 
 
 if __name__ == "__main__":

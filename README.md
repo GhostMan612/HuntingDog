@@ -118,7 +118,7 @@ WO-008 final audit/release work proceeds from that baseline.
   span and ±1 hPa/hour fast thresholds. Missing hardware, warm-up, stale readings
   and backwards clock changes are explicit unavailable states, not fabricated
   weather/feeding predictions. History is in memory only.
-- Sensor/GNSS listeners exist only while Map/Settings has a foreground subscriber.
+- Sensor/GNSS listeners exist only while Map/Settings has a foreground subscriber or the mesh sheet is open (so SOS packs can attach a live fix).
   Both lifecycle stop and unsubscribe teardown are tested; no foreground tracking
   service or background-location permission is added.
 - Debug builds alone register `huntingdog://verify/<tab>?night=0|1`. The five tab
@@ -199,6 +199,6 @@ Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
 
 - Primary field target: Motorola Moto G (2025)
 - Secondary budget check: BLU B160V
-- UI stack: Jetpack Compose 1.13.0 (BOM `2026.11.01`), Material 3 `1.5.0`, Navigation 3 `1.2.0`
+- UI stack: Jetpack Compose 1.13.0 (BOM `2026.11.01`), Material 3 `1.5.0`, manual state-based tab navigation
 - Build stack: AGP `9.1.1`, Gradle `9.3.1`, Kotlin `2.2.10` (AGP built-in), JDK 17
 - Android: compile SDK 37, target SDK 36, minimum SDK 26

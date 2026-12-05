@@ -72,6 +72,28 @@ class SpatialVaultTest {
         }
     }
 
+    @Test fun reopenedVaultWithoutTriggersRegainsSecretGuards() = runBlocking {
+        val name = "trigger_restore_${UUID.randomUUID()}.db"
+        val secret = pin("guarded").copy(type = PinType.SECRET_FISHING_SPOT)
+        VaultDatabase.open(context, name).useVault { db ->
+            db.dao().insertPin(secret)
+            listOf("secret_spot_insert_guard", "secret_spot_update_guard", "secret_spot_retype_guard").forEach { trigger ->
+                db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $trigger")
+            }
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            try {
+                db.dao().insertPin(secret.copy(id = "smuggled", visibility = PinVisibility.EXPORTABLE))
+                fail("Insert guard was not restored on open")
+            } catch (_: Exception) { }
+            try {
+                db.dao().updatePin(secret.copy(type = PinType.CAMP, visibility = PinVisibility.EXPORTABLE))
+                fail("Retype guard was not restored on open")
+            } catch (_: Exception) { }
+            assertEquals(listOf(secret), db.dao().pins())
+        }
+    }
+
     @Test fun versionOneMigrationRetainsPinsJournalAndSecretGuards() = runBlocking {
         val name = "migration_${UUID.randomUUID()}.db"
         VaultDatabase.open(context, name).useVault { db ->

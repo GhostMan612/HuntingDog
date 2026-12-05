@@ -216,7 +216,8 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
     @Synchronized
     override fun loadOrCreate(displayName: String): MeshIdentity {
         val clean = MeshIdentity.cleanDisplayName(displayName)
-        if (!file.baseFile.exists()) {
+        val backup = file.baseFile.parentFile?.let { File(it, file.baseFile.name + ".bak") }
+        if (!file.baseFile.exists() && backup?.exists() != true) {
             val identity = MeshIdentity.generate(clean)
             val seeds = identity.seedBytesForStorage()
             try {

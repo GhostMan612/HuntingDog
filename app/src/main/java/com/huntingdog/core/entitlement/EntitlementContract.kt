@@ -13,24 +13,25 @@ enum class EntitlementTier {
 }
 
 enum class ProFeature {
-    UNLIMITED_OFFLINE_REGIONS,
-    LIDAR_AND_BATHYMETRY,
-    COMMERCIAL_PARCEL_LINES,
     HOUND_AI_AND_VOICE_ORB,
-    SOVEREIGN_MANTLE_MESH_SYNC,
-    DJI_DRONE_RECON,
-    UNLIMITED_ENCRYPTED_MEDIA
+    SOVEREIGN_MANTLE_MESH_SYNC
 }
 
 data class EntitlementSnapshot(
     val tier: EntitlementTier,
     val trialExpiresAtEpochMs: Long? = null
 ) {
-    fun hasAccess(feature: ProFeature, nowEpochMs: Long = System.currentTimeMillis()): Boolean = when (tier) {
-        EntitlementTier.PRO_TRIAL -> trialExpiresAtEpochMs?.let { it > nowEpochMs } == true
-        EntitlementTier.PRO_UNLOCKED,
-        EntitlementTier.LIFETIME_PRO -> true
-        EntitlementTier.FREE -> false
+    fun hasAccess(feature: ProFeature, nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        val allowed = when (tier) {
+            EntitlementTier.PRO_TRIAL -> trialExpiresAtEpochMs?.let { it > nowEpochMs } == true
+            EntitlementTier.PRO_UNLOCKED,
+            EntitlementTier.LIFETIME_PRO -> true
+            EntitlementTier.FREE -> false
+        }
+        return when (feature) {
+            ProFeature.HOUND_AI_AND_VOICE_ORB -> allowed
+            ProFeature.SOVEREIGN_MANTLE_MESH_SYNC -> allowed
+        }
     }
 }
 

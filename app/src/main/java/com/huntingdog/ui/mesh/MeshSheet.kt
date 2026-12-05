@@ -29,6 +29,7 @@ import java.time.Instant
 @Composable
 fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val state by model.mesh.collectAsStateWithLifecycle()
+    val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var peerCard by remember { mutableStateOf("") }
@@ -38,6 +39,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     var standStatus by remember { mutableStateOf("OCCUPIED") }
     var standExpiry by remember { mutableStateOf("120") }
     var selectedRadioKey by remember { mutableStateOf("") }
+    var confirmWifiRecipient by remember { mutableStateOf(false) }
     var permissionTick by remember { mutableIntStateOf(0) }
     val radioPermissions = remember {
         buildList {
@@ -150,6 +152,11 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = state.canSend && !state.busy
                 )
+                if (telemetry.gnssState == "FIX" && telemetry.latitude != null && telemetry.longitude != null) {
+                    Text("GNSS fix ${telemetry.latitude}, ${telemetry.longitude} (age ${telemetry.fixAgeMs ?: 0} ms) — SOS will include coordinates.")
+                } else {
+                    Text("NO GNSS FIX (${telemetry.gnssState.lowercase()}) — an SOS created now would have no coordinates.")
+                }
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -211,7 +218,14 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     )
                     Button(
                         enabled = state.canSend && selectedRadio != null && !state.busy,
-                        onClick = { selectedRadio?.let(model::sendPendingMeshViaRadio) }
+                        onClick = {
+                            val radio = selectedRadio
+                            if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
+                                confirmWifiRecipient = true
+                            } else {
+                                radio?.let { model.sendPendingMeshViaRadio(it) }
+                            }
+                        }
                     ) { Text("Send generated pack by selected radio") }
                 }
                 OutlinedTextField(
@@ -231,14 +245,41 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     Text("No verified packets recorded yet.")
                 } else {
                     state.ledger.take(20).forEach { entry ->
+                        val decoded = state.decodedLedger[entry.packetId]?.take(200).orEmpty()
                         Text(
                             "${entry.packetType} • ${entry.senderPeerId.take(8)} • ${entry.packetId.take(8)} • " +
-                                Instant.ofEpochMilli(entry.receivedAtUtc)
+                                Instant.ofEpochMilli(entry.receivedAtUtc) +
+                                if (decoded.isNotBlank()) " • $decoded" else ""
                         )
                     }
                 }
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+    if (confirmWifiRecipient) {
+        val radio = selectedRadio
+        AlertDialog(
+            onDismissRequest = { confirmWifiRecipient = false },
+            title = { Text("Confirm Wi-Fi Direct recipient") },
+            text = {
+                Text(
+                    "Send this encrypted pack via Wi-Fi Direct device ${radio?.label ?: "selected device"} (${radio?.key ?: ""})? " +
+                        "The pack is encrypted for peer ${state.generatedForPeerId.take(8)}, but Wi-Fi Direct cannot cryptographically verify the device identity before connecting."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = radio != null,
+                    onClick = {
+                        radio?.let { model.sendPendingMeshViaRadio(it, recipientConfirmed = true) }
+                        confirmWifiRecipient = false
+                    }
+                ) { Text("Send") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
+            }
+        )
     }
 }

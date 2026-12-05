@@ -57,14 +57,25 @@ class OfflineMapPackManagerTest {
         assertEquals(1, manager().availablePacks().size)
         assertEquals(2, manager().packs().size)
     }
-    @Test fun freePinBoundaries() {
-        OfflineMapPackManager.requirePinCapacity(entitlement, 24)
-        assertThrows(IllegalArgumentException::class.java) { OfflineMapPackManager.requirePinCapacity(entitlement, 25) }
-        assertThrows(IllegalArgumentException::class.java) { OfflineMapPackManager.requirePinCapacity(entitlement, 24, 2) }
+    @Test fun pinLimitBoundaries() {
+        assertEquals(25, OfflineMapPackManager.pinLimit(entitlement))
+        assertEquals(Int.MAX_VALUE, OfflineMapPackManager.pinLimit(EntitlementSnapshot(EntitlementTier.LIFETIME_PRO)))
+        assertEquals(
+            Int.MAX_VALUE,
+            OfflineMapPackManager.pinLimit(EntitlementSnapshot(EntitlementTier.PRO_TRIAL, Long.MAX_VALUE))
+        )
+        assertEquals(25, OfflineMapPackManager.pinLimit(EntitlementSnapshot(EntitlementTier.PRO_TRIAL, 1)))
     }
-    @Test fun proPinsAreUnlimited() {
-        OfflineMapPackManager.requirePinCapacity(EntitlementSnapshot(EntitlementTier.LIFETIME_PRO), 100_000)
-        OfflineMapPackManager.requirePinCapacity(EntitlementSnapshot(EntitlementTier.PRO_TRIAL, Long.MAX_VALUE), 100_000)
+    @Test fun orphanedPackFileIsListedAndRemovable() {
+        val pack = manager().register("first.pmtiles", pm().inputStream())
+        val data = File(directory, "${pack.id}.pmtiles")
+        assertTrue(manager().orphanedPackFiles().isEmpty())
+        assertTrue(File(directory, "${pack.id}.pack.json").delete())
+        assertEquals(listOf(data.name), manager().orphanedPackFiles().map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { manager().removeOrphanedPackFile("../${pack.id}.pmtiles") }
+        assertTrue(manager().removeOrphanedPackFile(data.name))
+        assertFalse(data.exists())
+        assertTrue(manager().orphanedPackFiles().isEmpty())
     }
     @Test fun oversizedAndBadPacksLeaveNoRegistration() {
         assertThrows(IllegalArgumentException::class.java) { manager().register("bad.pmtiles", pm().inputStream(), 126) }

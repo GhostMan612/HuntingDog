@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,11 @@ import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
 import com.huntingdog.ui.ai.HoundMindSoulSettings
 import com.huntingdog.ui.mesh.MeshSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
+    tab == "Map" || tab == "Settings" || meshSheetOpen
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -71,15 +77,25 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
-    var dark by rememberSaveable { mutableStateOf(true) }
-    var redLight by rememberSaveable { mutableStateOf(false) }
+    var meshSheet by remember { mutableStateOf(false) }
+    val uiContext = LocalContext.current
+    val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
+    var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
+    var redLight by rememberSaveable { mutableStateOf(initialUiSettings.redLight) }
+    LaunchedEffect(dark, redLight) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight))
+            }
+        }
+    }
     LaunchedEffect(verification) {
         verification?.let { tab = it.tab; redLight = it.night }
     }
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner, model, tab) {
+    DisposableEffect(owner, model, tab, meshSheet) {
         fun sync() {
-            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && tab in listOf("Map", "Settings"))
+            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
             model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
@@ -101,7 +117,6 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
-    var meshSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val tabs = listOf("Map" to Icons.Default.Place, "Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
         "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
@@ -225,7 +240,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                     }
                                     Button(
                                         enabled = pinTitle.isNotBlank() && lat.isNotBlank() && lon.isNotBlank(),
-                                        onClick = { model.addPin(pinTitle, lat, lon, secret) { pinTitle = ""; lat = ""; lon = "" } }
+                                        onClick = { model.addPin(pinTitle, lat, lon, secret) { pinTitle = ""; lat = ""; lon = ""; secret = false } }
                                     ) { Text("Save private pin") }
                                 }
                             }

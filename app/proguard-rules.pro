@@ -11,7 +11,7 @@
 -dontwarn androidx.room.**
 
 # SQLCipher: JNI class and native method names are part of the native contract.
--keep class net.zetetic.** { *; }
+-keep class net.zetetic.database.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 -dontwarn net.zetetic.**
 
@@ -19,16 +19,22 @@
 -if @kotlinx.serialization.Serializable class * { *; }
 -keep @kotlinx.serialization.Serializable class * { *; }
 -keepclassmembers class * { @kotlinx.serialization.Serializable <fields>; }
--keep class *.Companion { *; }
--keep class kotlinx.serialization.** { *; }
+-if @kotlinx.serialization.Serializable class * { *; }
+-keepclassmembers class *$$Companion { *; }
 -dontwarn kotlinx.serialization.**
 
 # BouncyCastle lightweight Ed25519/X25519 API used directly by the mesh codec.
--keep class org.bouncycastle.** { *; }
+-keep class org.bouncycastle.crypto.** { *; }
 -dontwarn org.bouncycastle.**
 
 # MapLibre Native Android: style/model classes cross the JNI boundary.
--keep class org.maplibre.** { *; }
+-keep class org.maplibre.android.MapLibre { *; }
+-keep class org.maplibre.android.maps.** { *; }
+-keep class org.maplibre.android.style.** { *; }
+-keep class org.maplibre.android.storage.** { *; }
+-keep class org.maplibre.android.geometry.** { *; }
+-keep class org.maplibre.android.camera.** { *; }
+-keep class org.maplibre.android.snapshotter.** { *; }
 -dontwarn org.maplibre.**
 
 # Kotlin metadata and the generated build identity.

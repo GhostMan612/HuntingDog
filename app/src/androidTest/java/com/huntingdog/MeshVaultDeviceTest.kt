@@ -15,9 +15,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.huntingdog.core.mesh.MantlePacketCodec
+import com.huntingdog.core.mesh.MantlePayload
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshIdentity
 import com.huntingdog.core.mesh.PinSharePayload
+import com.huntingdog.core.mesh.SosBeaconPayload
+import com.huntingdog.core.mesh.StandStatusPayload
+import com.huntingdog.core.mesh.TextMessagePayload
 import com.huntingdog.data.vault.JournalEntry
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
@@ -128,10 +132,42 @@ class MeshVaultDeviceTest {
         }
     }
 
+    @Test fun receivedTextSosAndStandPayloadsPersistAndDecodeAfterReopen() = runBlocking {
+        val name = "ledger_persist_${UUID.randomUUID()}.db"
+        val payloads = listOf<MantlePayload>(
+            TextMessagePayload("Meet at the landing"),
+            SosBeaconPayload(latitude = 46.1, longitude = -94.6, message = "Need help at camp", atUtc = 1000),
+            StandStatusPayload("OCCUPIED", 999999)
+        )
+        val entries = payloads.map { payload ->
+            val encoded = MantlePacketCodec.encode(payload, sender, recipient.trust)
+            ledgerFor(sharedPin, encoded)
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.pairMeshPeer(sender.trust.toEntity())
+            entries.forEach { entry ->
+                assertTrue(repository.recordReceivedMeshPacket(entry, emptyList()))
+            }
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            val stored = VaultRepository(db.dao()).ledgerEntries()
+            assertEquals(3, stored.size)
+            val decoded = stored.map { entry ->
+                MantlePacketCodec.decode(entry.cborPayload, recipient, mapOf(sender.peerId to sender.trust)) { false }.payload
+            }
+            assertEquals(payloads.toSet(), decoded.toSet())
+        }
+    }
+
     @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
         compose.onNodeWithText("Vault").performClick()
         compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithText("NO GNSS FIX", substring = true).fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText("SOS will include coordinates", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         if (BuildConfig.IS_PRO_EDITION) {
             compose.waitUntil(5000) {
                 compose.onAllNodesWithText("Create text pack").fetchSemanticsNodes().isNotEmpty()

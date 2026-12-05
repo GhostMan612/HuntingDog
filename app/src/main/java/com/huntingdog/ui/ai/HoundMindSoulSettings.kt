@@ -29,6 +29,13 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
             Text("No GGUF weights or native llama.cpp runtime are bundled. No native performance claim has been verified.")
             if (!state.access) {
                 Text(HoundToolRouter.CAPABILITY_SUMMARY)
+                if (state.models.isNotEmpty()) {
+                    Text("Stored GGUF models (removal is always available)", style = MaterialTheme.typography.titleMedium)
+                    state.models.forEach { spec ->
+                        Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
+                        TextButton(enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
+                    }
+                }
             } else {
                 var soul by remember(state.persona) { mutableStateOf(state.persona.soul) }
                 var intent by remember(state.persona) { mutableStateOf(state.persona.intent) }

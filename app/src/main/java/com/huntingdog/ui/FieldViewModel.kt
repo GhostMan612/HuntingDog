@@ -30,6 +30,8 @@ import com.huntingdog.core.mesh.AndroidMeshIdentityStore
 import com.huntingdog.core.mesh.AndroidMeshTransport
 import com.huntingdog.core.mesh.DiscoveredMeshPeer
 import com.huntingdog.core.mesh.MantleMeshService
+import com.huntingdog.core.mesh.MantlePacketCodec
+import com.huntingdog.core.mesh.RadioRecipientBinding
 import com.huntingdog.core.mesh.MantlePayload
 import com.huntingdog.core.mesh.MantleTrustCardCodec
 import com.huntingdog.core.mesh.MeshBearer
@@ -53,8 +55,11 @@ import com.huntingdog.core.sensors.FieldSensorRepository
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -76,8 +81,44 @@ data class FieldState(
     val journal: List<JournalEntry> = emptyList(),
     val tracks: List<BreadcrumbTrack> = emptyList(),
     val mapPacks: List<OfflineMapPack> = emptyList(),
+    val orphanedMapFiles: List<String> = emptyList(),
     val notice: String? = null
 )
+
+internal class SerialPacketProcessor(
+    capacity: Int = 64,
+    private val process: suspend (String) -> Unit
+) {
+    private val channel = Channel<String>(capacity, BufferOverflow.SUSPEND)
+    private var job: Job? = null
+
+    fun start(scope: CoroutineScope) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            for (text in channel) {
+                try {
+                    process(text)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Unit
+                }
+            }
+        }
+    }
+
+    suspend fun offer(text: String) {
+        channel.send(text)
+    }
+
+    fun tryOffer(text: String): Boolean = channel.trySend(text).isSuccess
+
+    fun stop() {
+        channel.close()
+        job?.cancel()
+        job = null
+    }
+}
 
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
@@ -113,6 +154,17 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var meshIdentity: MeshIdentity? = null
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
     private var pendingMeshBytes: ByteArray? = null
+    private val incomingQueue = SerialPacketProcessor { text ->
+        try {
+            withContext(Dispatchers.IO) { processIncomingPacket(text) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            meshMutable.update {
+                it.copy(message = "Incoming mesh packet rejected: ${failure.message?.take(300) ?: "unavailable"}. Vault data was not reset.")
+            }
+        }
+    }
     private val meshService = MantleMeshService(
         { checkNotNull(meshIdentity) { "Mesh identity unavailable" } },
         { entitlement.snapshot.value },
@@ -176,10 +228,17 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 meshMutable.update { it.copy(transportMessage = message) }
             }
         }
+        incomingQueue.start(viewModelScope)
         viewModelScope.launch {
             meshTransport.incomingPackets.collect { packet ->
-                runCatching { QrPinPackCodec.encodeText(packet.cborPayload) }
-                    .onSuccess { receiveMeshPacket(it) }
+                val encoded = runCatching { QrPinPackCodec.encodeText(packet.cborPayload) }
+                if (encoded.isFailure) {
+                    meshMutable.update {
+                        it.copy(message = "Incoming mesh packet could not be decoded for processing and was dropped.")
+                    }
+                } else {
+                    incomingQueue.offer(encoded.getOrThrow())
+                }
             }
         }
         viewModelScope.launch {
@@ -193,8 +252,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            val packs = withContext(Dispatchers.IO) { mapPacks.availablePacks() }
-            mutable.update { it.copy(mapPacks = packs) }
+            val packState = withContext(Dispatchers.IO) {
+                mapPacks.availablePacks() to mapPacks.orphanedPackFiles().map { it.name }
+            }
+            mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second) }
         }
         viewModelScope.launch {
             try {
@@ -318,10 +379,29 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update { it.copy(message = "Native model loaded with context ${spec.tier.contextTokens}.") }
     }
 
-    fun removeHoundModel(spec: GgufModelSpec) = houndAction {
-        hound.unload()
-        modelStore.remove(spec)
-        mindMutable.update { it.copy(models = modelStore.installed(), message = "Model removed. Persona and encrypted vault were retained.") }
+    fun removeHoundModel(spec: GgufModelSpec) {
+        if (mindMutable.value.busy) return
+        mindMutable.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val models = withContext(Dispatchers.IO) {
+                    hound.unload()
+                    modelStore.remove(spec)
+                    modelStore.installed()
+                }
+                mindMutable.update {
+                    it.copy(models = models, message = "Model removed. Persona and encrypted vault were retained.")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mindMutable.update {
+                    it.copy(message = "Model removal rejected: ${failure.message?.take(300) ?: "unavailable"}. No vault reset.")
+                }
+            } finally {
+                mindMutable.update { it.copy(busy = false, transfer = null) }
+            }
+        }
     }
 
     fun setMeshForeground(active: Boolean) {
@@ -349,6 +429,47 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        if (identity != null && vault != null) refreshDecodedLedger()
+    }
+
+    private fun refreshDecodedLedger() {
+        val identity = meshIdentity ?: return
+        val repository = vault ?: return
+        viewModelScope.launch {
+            try {
+                val entries = withContext(Dispatchers.IO) { repository.ledgerEntries() }
+                val peers = withContext(Dispatchers.IO) { repository.meshPeers.first() }
+                    .associateBy({ it.peerId }, { it.toTrust() })
+                val decoded = mutableMapOf<String, String>()
+                for (entry in entries.take(20)) {
+                    try {
+                        val payload = MantlePacketCodec.decode(entry.cborPayload, identity, peers) { false }.payload
+                        decoded[entry.packetId] = meshPayloadSummary(payload)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Unit
+                    }
+                }
+                meshMutable.update { it.copy(decodedLedger = decoded) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                meshMutable.update { it.copy(message = "Mesh history is unavailable; the encrypted ledger was not changed.") }
+            }
+        }
+    }
+
+    private suspend fun processIncomingPacket(text: String) {
+        val bytes = QrPinPackCodec.decodeText(text)
+        val decoded = meshService.receive(bytes)
+        meshMutable.update {
+            it.copy(
+                lastDecoded = meshPayloadSummary(decoded.payload),
+                message = "Verified packet recorded in encrypted mesh ledger. Replay is rejected."
+            )
+        }
+        refreshDecodedLedger()
     }
 
     fun pairMeshPeer(card: String) = meshAction {
@@ -417,14 +538,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun receiveMeshPacket(text: String) = meshAction {
-        val bytes = QrPinPackCodec.decodeText(text)
-        val decoded = meshService.receive(bytes)
-        meshMutable.update {
-            it.copy(
-                lastDecoded = meshPayloadSummary(decoded.payload),
-                message = "Verified packet recorded in encrypted mesh ledger. Replay is rejected."
-            )
-        }
+        processIncomingPacket(text)
     }
 
     fun startMeshDiscovery(bearers: Set<MeshBearer>) {
@@ -447,10 +561,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { meshTransport.stopDiscovery() }
     }
 
-    fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer) = meshAction {
+    fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
         val bytes = pendingMeshBytes ?: throw IllegalStateException("Create a mesh packet first")
+        val header = MantlePacketCodec.decodeHeader(bytes).header
+        require(RadioRecipientBinding.canSendViaRadio(peer.bearer, peer.key, header.recipientPeerId, recipientConfirmed)) {
+            if (peer.bearer == MeshBearer.WIFI_DIRECT) {
+                "Confirm the Wi-Fi Direct recipient before sending"
+            } else {
+                "Selected Bluetooth peer does not match the packet recipient"
+            }
+        }
         val packet = QrPinPackCodec.encode(bytes, peer.bearer)
-        val target = if (peer.bearer == MeshBearer.WIFI_DIRECT) peer.key else meshMutable.value.generatedForPeerId
+        val target = if (peer.bearer == MeshBearer.WIFI_DIRECT) peer.key else header.recipientPeerId
         require(target.isNotBlank()) { "No recipient is selected for radio sending" }
         meshTransport.sendEncrypted(target, packet).getOrThrow()
         meshMutable.update { it.copy(message = "Packet handed to ${peer.bearer} for ${peer.label}.") }
@@ -560,7 +682,13 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: throw IllegalArgumentException("Map pack needs a filename")
         val pack = mapPacks.register(name, requireNotNull(resolver.openInputStream(uri)))
-        mutable.update { it.copy(mapPacks = mapPacks.availablePacks(), notice = "Offline pack registered: ${pack.name}") }
+        mutable.update {
+            it.copy(
+                mapPacks = mapPacks.availablePacks(),
+                orphanedMapFiles = mapPacks.orphanedPackFiles().map { file -> file.name },
+                notice = "Offline pack registered: ${pack.name}"
+            )
+        }
     }
 
     fun importSpatial(uri: Uri) = fileOperation {
@@ -579,7 +707,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeMapPack(pack: OfflineMapPack) = fileOperation {
         mapPacks.remove(pack)
-        mutable.update { it.copy(mapPacks = mapPacks.availablePacks(), notice = "Offline pack removed. Vault locations were not changed.") }
+        mutable.update {
+            it.copy(
+                mapPacks = mapPacks.availablePacks(),
+                orphanedMapFiles = mapPacks.orphanedPackFiles().map { file -> file.name },
+                notice = "Offline pack removed. Vault locations were not changed."
+            )
+        }
+    }
+
+    fun removeOrphanedMapFile(name: String) = fileOperation {
+        check(mapPacks.removeOrphanedPackFile(name)) { "Orphaned pack file could not be removed" }
+        mutable.update {
+            it.copy(
+                mapPacks = mapPacks.availablePacks(),
+                orphanedMapFiles = mapPacks.orphanedPackFiles().map { file -> file.name },
+                notice = "Orphaned offline pack file removed."
+            )
+        }
     }
 
     fun exportSpatial(uri: Uri, gpx: Boolean, includePrivate: Boolean) = fileOperation {
@@ -624,6 +769,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         voice.setForeground(false)
         meshTransport.setForeground(false)
+        incomingQueue.stop()
         database?.close()
         atlas?.close()
     }

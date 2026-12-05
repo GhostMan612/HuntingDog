@@ -28,6 +28,21 @@ import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 
 const val MESH_CANDIDATES_SQL = "SELECT * FROM tactical_pins WHERE pin_type != 'SECRET_FISHING_SPOT' AND visibility IN ('TRUSTED_MESH', 'EXPORTABLE') ORDER BY pin_id"
 
+private val SECRET_GUARD_SQL = listOf(
+    """CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
+        BEFORE INSERT ON tactical_pins
+        WHEN NEW.pin_type = 'SECRET_FISHING_SPOT' AND NEW.visibility != 'PRIVATE_VAULT'
+        BEGIN SELECT RAISE(ABORT, 'Secret fishing spots must remain private'); END""",
+    """CREATE TRIGGER IF NOT EXISTS secret_spot_update_guard
+        BEFORE UPDATE ON tactical_pins
+        WHEN NEW.pin_type = 'SECRET_FISHING_SPOT' AND NEW.visibility != 'PRIVATE_VAULT'
+        BEGIN SELECT RAISE(ABORT, 'Secret fishing spots must remain private'); END""",
+    """CREATE TRIGGER IF NOT EXISTS secret_spot_retype_guard
+        BEFORE UPDATE OF pin_type ON tactical_pins
+        WHEN OLD.pin_type = 'SECRET_FISHING_SPOT' AND NEW.pin_type != 'SECRET_FISHING_SPOT'
+        BEGIN SELECT RAISE(ABORT, 'Secret fishing spots cannot be reclassified'); END"""
+)
+
 @Dao
 interface VaultDao {
     @Query("SELECT * FROM tactical_pins ORDER BY updated_at_utc DESC, pin_id")
@@ -110,9 +125,6 @@ interface VaultDao {
     @Query("SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id")
     suspend fun ledger(): List<MeshLedgerEntity>
 
-    @Query("SELECT * FROM mesh_ledger WHERE packet_id = :packetId")
-    suspend fun ledgerById(packetId: String): MeshLedgerEntity?
-
     @Query("SELECT COUNT(*) FROM mesh_ledger WHERE packet_id = :packetId")
     suspend fun ledgerCount(packetId: String): Int
 
@@ -158,6 +170,7 @@ abstract class VaultDatabase : RoomDatabase() {
                             db.execSQL("""CREATE TABLE IF NOT EXISTS breadcrumb_tracks (
                                 track_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, points_json TEXT NOT NULL,
                                 started_at_utc INTEGER NOT NULL, ended_at_utc INTEGER, visibility TEXT NOT NULL)""")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     }, object : Migration(2, 3) {
                         override fun migrate(db: SupportSQLiteDatabase) {
@@ -172,25 +185,16 @@ abstract class VaultDatabase : RoomDatabase() {
                                 packet_type TEXT NOT NULL CHECK(packet_type IN ('PIN_SHARE', 'TEXT_MSG', 'SOS_BEACON', 'STAND_STATUS')),
                                 cbor_payload BLOB NOT NULL, signature_hex TEXT NOT NULL, received_at_utc INTEGER NOT NULL)""")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_mesh_received ON mesh_ledger(received_at_utc)")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
-                            for (operation in listOf("INSERT", "UPDATE")) {
-                                db.execSQL(
-                                    """CREATE TRIGGER secret_spot_${operation.lowercase()}_guard
-                                        BEFORE $operation ON tactical_pins
-                                        WHEN NEW.pin_type = 'SECRET_FISHING_SPOT' AND NEW.visibility != 'PRIVATE_VAULT'
-                                        BEGIN SELECT RAISE(ABORT, 'Secret fishing spots must remain private'); END"""
-                                )
-                            }
-                            // A combined type+visibility UPDATE must not launder a secret into a shareable pin.
-                            db.execSQL(
-                                """CREATE TRIGGER secret_spot_retype_guard
-                                    BEFORE UPDATE OF pin_type ON tactical_pins
-                                    WHEN OLD.pin_type = 'SECRET_FISHING_SPOT' AND NEW.pin_type != 'SECRET_FISHING_SPOT'
-                                    BEGIN SELECT RAISE(ABORT, 'Secret fishing spots cannot be reclassified'); END"""
-                            )
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
                     // No destructive migrations or automatic recovery/reset on key failure.
@@ -249,8 +253,8 @@ class VaultRepository(
     suspend fun meshExport(): List<VaultPin> = VaultPolicy.meshExport(dao.meshCandidates())
     val meshPeers = dao.observePeers()
     val meshLedger = dao.observeLedger()
-    suspend fun meshPeerById(peerId: String): MeshPeerEntity? = dao.peerById(peerId)
     suspend fun meshLedgerContains(packetId: String): Boolean = dao.ledgerCount(packetId) > 0
+    suspend fun ledgerEntries(): List<MeshLedgerEntity> = dao.ledger()
     suspend fun pairMeshPeer(peer: MeshPeerEntity) {
         require(peer.peerId.isNotBlank() && peer.displayName.isNotBlank())
         require(peer.ed25519PubkeyHex.matches(Regex("[0-9a-f]{64}")))

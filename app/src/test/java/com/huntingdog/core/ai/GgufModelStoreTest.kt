@@ -115,13 +115,10 @@ class GgufModelStoreTest {
         assertThrows(IllegalArgumentException::class.java) { GgufModelSpec(HoundModelTier.LITE_1B_Q4, 64, "../model") }
         assertThrows(IllegalArgumentException::class.java) { GgufModelSpec(HoundModelTier.LITE_1B_Q4, 0, "0".repeat(64)) }
     }
-    @Test fun explicitModelRemovalIsGatedAndDoesNotTouchOtherFiles() {
+    @Test fun explicitModelRemovalWorksWithoutAccessAndDoesNotTouchOtherFiles() {
         store().importLocal(spec(), bytes.inputStream())
         val keep = File(root, "keep.md").apply { writeText("keep") }
         allowed = false
-        assertThrows(IllegalStateException::class.java) { store().remove(spec()) }
-        assertEquals(1, store().installed().size)
-        allowed = true
         store().remove(spec())
         assertTrue(store().installed().isEmpty())
         assertEquals("keep", keep.readText())

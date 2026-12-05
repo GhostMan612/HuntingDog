@@ -18,7 +18,7 @@ REQUIRED_PROGUARD_TOKENS = (
     "org.maplibre",
 )
 BILLING_NEEDLES = (b"com/android/billingclient", b"com.android.vending.BILLING")
-KEYSTORE_SUFFIXES = {".jks", ".keystore", ".p12"}
+KEYSTORE_SUFFIXES = {".jks", ".keystore", ".p12", ".pem", ".key"}
 
 
 def edition_manifests(root, edition):
@@ -73,16 +73,18 @@ def check_proguard(root):
 
 def check_tracked_keystores(root):
     if not (root / ".git").exists():
-        return []
+        return ["could not verify tracked keystores: .git not found (fail closed)"]
     result = subprocess.run(
         ["git", "ls-files"], cwd=root, capture_output=True, text=True, timeout=60, check=False
     )
     if result.returncode != 0:
-        return []
+        detail = (result.stderr or result.stdout or "git ls-files failed").strip().splitlines()[-1]
+        return [f"could not verify tracked keystores: {detail} (fail closed)"]
     return [
         f"tracked release keystore must never be committed: {line.strip()}"
         for line in result.stdout.splitlines()
         if Path(line.strip()).suffix.lower() in KEYSTORE_SUFFIXES
+        or Path(line.strip()).name == "key.properties"
     ]
 
 

@@ -109,6 +109,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             vaultReady = !state.vaultLoading && state.vaultError == null,
             onImportPack = { importPack.launch(arrayOf("*/*")) },
             onRemovePack = { toolsSheet = false; removePack = true },
+            orphanedFiles = state.orphanedMapFiles,
+            onRemoveOrphanedFile = model::removeOrphanedMapFile,
             onSelectPack = { packId = it },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
@@ -150,6 +152,8 @@ private fun MapToolsSheet(
     vaultReady: Boolean,
     onImportPack: () -> Unit,
     onRemovePack: () -> Unit,
+    orphanedFiles: List<String>,
+    onRemoveOrphanedFile: (String) -> Unit,
     onSelectPack: (String) -> Unit,
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
@@ -183,6 +187,15 @@ private fun MapToolsSheet(
             TextButton(enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
             TextButton(enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
             TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
+        }
+        if (orphanedFiles.isNotEmpty()) {
+            Text("Orphaned pack files (not registered)", style = MaterialTheme.typography.titleMedium)
+            orphanedFiles.forEach { name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { onRemoveOrphanedFile(name) }) { Text("Remove") }
+                }
+            }
         }
         OutlinedTextField(
             wind, onWindChange,
