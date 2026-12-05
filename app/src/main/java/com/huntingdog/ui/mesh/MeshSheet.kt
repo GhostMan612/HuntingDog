@@ -15,7 +15,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,6 +30,7 @@ import java.time.Instant
 fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val state by model.mesh.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var peerCard by remember { mutableStateOf("") }
     var selectedPeerId by remember(state.peers) { mutableStateOf(state.peers.firstOrNull()?.peerId.orEmpty()) }
     var message by remember { mutableStateOf("") }
@@ -153,15 +156,24 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 ) {
                     Button(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && message.isNotBlank() && !state.busy,
-                        onClick = { model.createMeshText(selectedPeerId, message) }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            model.createMeshText(selectedPeerId, message)
+                        }
                     ) { Text("Create text pack") }
                     Button(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
-                        onClick = { model.createMeshPinShare(selectedPeerId) }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            model.createMeshPinShare(selectedPeerId)
+                        }
                     ) { Text("Share mesh pins") }
                     Button(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
-                        onClick = { model.createMeshSos(selectedPeerId, message.ifBlank { "SOS" }) }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            model.createMeshSos(selectedPeerId, message.ifBlank { "SOS" })
+                        }
                     ) { Text("Create SOS pack") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,7 +196,10 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 )
                 Button(
                     enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
-                    onClick = { model.createMeshStandStatus(selectedPeerId, standStatus, standExpiry) }
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        model.createMeshStandStatus(selectedPeerId, standStatus, standExpiry)
+                    }
                 ) { Text("Create stand-status pack") }
                 if (state.generatedPack.isNotBlank()) {
                     OutlinedTextField(

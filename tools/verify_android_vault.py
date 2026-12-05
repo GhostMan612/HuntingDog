@@ -60,7 +60,7 @@ def main() -> None:
             record = {"edition": edition, "application_id": app_id, "status": "running"}
             results["editions"].append(record)
             record["device_tests"] = instrumentation(
-                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest", minimum_tests=34
+                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest", minimum_tests=35
             )
             for required in (
                 "localMbtilesActuallyRendersRasterPixelsWithoutNetwork",
@@ -83,6 +83,7 @@ def main() -> None:
                 "meshSecretOutboundRejectedAndReceivedPinsStayEncrypted",
                 "meshSheetReachableAndFreeIsReceiveOnly",
                 "meshDiscoveryCleanupOnActivityStop",
+                "mapToolsSheetHoldsSecondaryControls",
             ):
                 if f"test={required}" not in record["device_tests"]:
                     raise RuntimeError(f"Required spatial gate did not run: {required}")

@@ -66,6 +66,16 @@ data class DiscoveredMeshPeer(
     val detail: String
 )
 
+internal object BleAdvertisedKey {
+    fun bytesForPeer(peerId: String): ByteArray {
+        if (peerId.isBlank()) return ByteArray(0)
+        return MessageDigest.getInstance("SHA-256")
+            .digest(peerId.toByteArray(Charsets.UTF_8)).copyOf(6)
+    }
+
+    fun hexForPeer(peerId: String): String = MeshKeyMaterial.hex(bytesForPeer(peerId))
+}
+
 class AndroidMeshTransport(
     context: Context,
     private val localPeerIdProvider: () -> String = { "" }
@@ -467,10 +477,10 @@ class AndroidMeshTransport(
     private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> {
         if (!hasBlePermissions()) return Result.failure(IllegalStateException("Bluetooth permission is required"))
         val adapter = bluetoothAdapter() ?: return Result.failure(IllegalStateException("Bluetooth adapter unavailable"))
+        val advertisedKey = BleAdvertisedKey.hexForPeer(peerId)
         val address = synchronized(this) {
-            bleAddressByAdvertisedKey[advertisedKeyForPeer(peerId).let { key ->
-                if (key.isEmpty()) peerId else key
-            }] ?: bleAddressByAdvertisedKey[peerId]
+            bleAddressByAdvertisedKey[advertisedKey.ifBlank { peerId }]
+                ?: bleAddressByAdvertisedKey[peerId]
         } ?: return Result.failure(IllegalStateException("BLE partner has not been discovered in this foreground session"))
         val device = adapter.getRemoteDevice(address)
         return withTimeoutOrNull(20_000) {
@@ -714,11 +724,7 @@ class AndroidMeshTransport(
         return MeshKeyMaterial.hex(data.copyOf(minOf(data.size, 6)))
     }
 
-    private fun advertisedKeyForPeer(peerId: String): ByteArray {
-        if (peerId.isBlank()) return ByteArray(0)
-        return MessageDigest.getInstance("SHA-256")
-            .digest(peerId.toByteArray(Charsets.UTF_8)).copyOf(6)
-    }
+    private fun advertisedKeyForPeer(peerId: String): ByteArray = BleAdvertisedKey.bytesForPeer(peerId)
 
     private fun hasBlePermissions(): Boolean {
         if (Build.VERSION.SDK_INT < 31) return true

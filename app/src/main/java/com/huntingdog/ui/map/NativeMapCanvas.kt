@@ -5,6 +5,7 @@ package com.huntingdog.ui.map
 
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.opengl.EGL14
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,6 +119,10 @@ fun NativeMapCanvas(
     LaunchedEffect(map, styleJson) {
         loaded = null
         map?.setStyle(Style.Builder().fromJson(styleJson)) { style ->
+            PinType.entries.forEach { type ->
+                val bitmap = BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))
+                if (bitmap != null) style.addImage(PinIconCatalog.symbolImageId(type), bitmap)
+            }
             style.addSource(GeoJsonSource("vault-pins"))
             style.addSource(GeoJsonSource("public-lands"))
             style.addSource(GeoJsonSource("scent-cone"))
@@ -131,6 +136,8 @@ fun NativeMapCanvas(
             style.addLayer(CircleLayer("tactical-pins", "vault-pins").withProperties(
                 circleColor(Expression.get("color")), circleRadius(8f),
                 circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
+            style.addLayer(SymbolLayer("tactical-pin-symbols", "vault-pins").withProperties(
+                iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             loaded = style
             failure = null
         }
@@ -148,7 +155,9 @@ fun NativeMapCanvas(
             val color = if (night) "#FF3B30" else if (pin.type == PinType.TRAP) when (TrapCheckStatus.evaluate(pin, now).state) {
                 TrapState.OK -> "#66BB6A"; TrapState.DUE_SOON -> "#FFB300"; TrapState.OVERDUE -> "#EF5350"
             } else "#90CAF9"
-            feature(point(pin.lat, pin.lon), buildJsonObject { put("id", pin.id); put("color", color) })
+            feature(point(pin.lat, pin.lon), buildJsonObject {
+                put("id", pin.id); put("color", color); put("icon", PinIconCatalog.symbolImageId(pin.type))
+            })
         }))
         style.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(collection(lands.map {
             feature(point(it.centerLat, it.centerLon), buildJsonObject { put("name", it.name) })

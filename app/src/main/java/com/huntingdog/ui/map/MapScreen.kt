@@ -16,9 +16,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.sensors.FieldTelemetry
 import com.huntingdog.ui.sensors.FieldStatusStrip
@@ -43,6 +47,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     }
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
+    var toolsSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
@@ -82,41 +87,39 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 contentDescription = "Open Hound Voice Orb", modifier = Modifier.size(56.dp))
         }
         }
-        Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
+        Text(if (pack == null) "No tile pack installed. Local markers only."
             else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
-        Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
-        pack?.details?.attribution?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !state.vaultLoading && state.vaultError == null, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
-            TextButton(onClick = { importPack.launch(arrayOf("*/*")) }) { Text("Import offline pack") }
-            if (pack != null) TextButton(onClick = { removePack = true }) { Text("Remove offline pack") }
-            TextButton(enabled = !state.vaultLoading && state.vaultError == null,
-                onClick = { importSpatial.launch(arrayOf("*/*")) }) { Text("Import GPX / GeoJSON") }
-            TextButton(enabled = !state.vaultLoading && state.vaultError == null, onClick = { exportGpx = false }) { Text("Export GeoJSON") }
-            TextButton(enabled = !state.vaultLoading && state.vaultError == null, onClick = { exportGpx = true }) { Text("Export GPX") }
+            TextButton(onClick = { toolsSheet = true }) { Text("Map tools") }
         }
-        if (state.mapPacks.size > 1) Row(Modifier.horizontalScroll(rememberScrollState())) {
-            state.mapPacks.forEach { candidate ->
-                FilterChip(selected = pack?.id == candidate.id, onClick = { packId = candidate.id }, label = { Text(candidate.name) })
-            }
-        }
-        OutlinedTextField(wind, { wind = it; model.setHoundWind(it) }, label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth())
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (state.pins.isEmpty()) Text("Long-press the map or use Drop pin. New pins are private.")
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 128.dp)) {
-            items(state.pins, key = { it.id }) { pin ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { editing = pin; activeStandId = pin.id; sheet = true }) { Text("${pin.type} • ${pin.title}") }
-                    if (pin.type == PinType.TRAP) {
-                        val status = TrapCheckStatus.evaluate(pin, now)
-                        Text("${status.state} • ${String.format(Locale.ROOT, "%.1f", status.remainingHours)}h")
-                    }
-                }
-            }
-        }
+        if (state.pins.isEmpty()) Text("Long-press the map or use Drop pin. New pins are private.", style = MaterialTheme.typography.bodySmall)
     }
     if (houndSheet) HoundOrbSheet(model) { houndSheet = false }
+    if (toolsSheet) ModalBottomSheet(onDismissRequest = { toolsSheet = false }) {
+        MapToolsSheet(
+            pack = pack,
+            packs = state.mapPacks,
+            nightVisionMode = nightVisionMode,
+            wind = wind,
+            onWindChange = { wind = it; model.setHoundWind(it) },
+            pins = state.pins,
+            now = now,
+            vaultReady = !state.vaultLoading && state.vaultError == null,
+            onImportPack = { importPack.launch(arrayOf("*/*")) },
+            onRemovePack = { toolsSheet = false; removePack = true },
+            onSelectPack = { packId = it },
+            onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
+            onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
+            onSelectPin = { id ->
+                toolsSheet = false
+                editing = state.pins.firstOrNull { it.id == id }
+                activeStandId = id
+                sheet = true
+            }
+        )
+    }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
@@ -136,6 +139,88 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 }
 
 @Composable
+private fun MapToolsSheet(
+    pack: OfflineMapPack?,
+    packs: List<OfflineMapPack>,
+    nightVisionMode: Boolean,
+    wind: String,
+    onWindChange: (String) -> Unit,
+    pins: List<VaultPin>,
+    now: Long,
+    vaultReady: Boolean,
+    onImportPack: () -> Unit,
+    onRemovePack: () -> Unit,
+    onSelectPack: (String) -> Unit,
+    onImportSpatial: () -> Unit,
+    onExport: (Boolean) -> Unit,
+    onSelectPin: (String) -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Image(
+            painter = painterResource(if (pack == null) R.drawable.bg_loading_radar else R.drawable.bg_menu_topo),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = if (nightVisionMode) 0.55f else 0.4f,
+            modifier = Modifier.fillMaxWidth().height(96.dp)
+        )
+        Text("Map tools", style = MaterialTheme.typography.titleLarge)
+        Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
+            else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
+        pack?.details?.attribution?.takeIf { it.isNotBlank() }
+            ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (packs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            packs.forEach { candidate ->
+                FilterChip(selected = pack?.id == candidate.id, onClick = { onSelectPack(candidate.id) }, label = { Text(candidate.name) })
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onImportPack) { Text("Import offline pack") }
+            if (pack != null) TextButton(onClick = onRemovePack) { Text("Remove offline pack") }
+            TextButton(enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
+            TextButton(enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
+            TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
+        }
+        OutlinedTextField(
+            wind, onWindChange,
+            label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Text("Saved pins", style = MaterialTheme.typography.titleMedium)
+        if (pins.isEmpty()) {
+            Text("No pins yet. Long-press the map or use Drop pin. New pins are private.")
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                items(pins, key = { it.id }) { pin ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
+                            contentDescription = pin.type.name,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        TextButton(onClick = { onSelectPin(pin.id) }, modifier = Modifier.weight(1f)) {
+                            Text("${pin.type} • ${pin.title}")
+                        }
+                        if (pin.type == PinType.TRAP) {
+                            val status = TrapCheckStatus.evaluate(pin, now)
+                            Text("${status.state} • ${String.format(Locale.ROOT, "%.1f", status.remainingHours)}h")
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
 private fun PinDropSheet(
     existing: VaultPin?, lat: Double, lon: Double, onSave: (VaultPin) -> Unit, onDelete: (() -> Unit)?, error: String?
 ) {
@@ -149,9 +234,15 @@ private fun PinDropSheet(
     var checked by remember { mutableStateOf(existing?.lastCheckedUtc) }
     var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (existing == null) "Drop tactical pin" else "Edit tactical pin", style = MaterialTheme.typography.titleLarge)
+        Image(
+            painter = painterResource(PinIconCatalog.drawableFor(type)),
+            contentDescription = type.name,
+            modifier = Modifier.size(44.dp)
+        )
         OutlinedTextField(title, { title = it }, label = { Text("Pin title") })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             PinType.entries.forEach { candidate ->
@@ -175,6 +266,7 @@ private fun PinDropSheet(
         OutlinedTextField(notes, { notes = it }, label = { Text("Pin notes") })
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             try {
                 val now = System.currentTimeMillis()
                 val pin = VaultPolicy.forStorage(VaultPin(

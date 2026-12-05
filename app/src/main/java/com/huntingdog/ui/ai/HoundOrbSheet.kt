@@ -14,8 +14,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -30,6 +32,7 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val state by model.mind.collectAsStateWithLifecycle()
     val voice by model.voice.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     var permission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -47,7 +50,10 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 Text("Offline deterministic tools • no native GGUF inference. Explicit commands can write private pins, journal notes or preferences.")
                 Text(HoundToolRouter.HELP)
                 OutlinedTextField(prompt, { prompt = it.take(16_384) }, label = { Text("Ask Hound / review transcript") }, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
-                Button(enabled = prompt.isNotBlank() && !state.busy, onClick = { model.askHound(prompt) }) { Text("Send") }
+                Button(enabled = prompt.isNotBlank() && !state.busy, onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    model.askHound(prompt)
+                }) { Text("Send") }
                 if (!permission) {
                     TextButton(onClick = { request.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Enable microphone (optional)") }
                 } else {
