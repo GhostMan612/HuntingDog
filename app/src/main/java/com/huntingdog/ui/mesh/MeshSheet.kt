@@ -1,0 +1,229 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.ui.mesh
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.ui.FieldViewModel
+import java.time.Instant
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
+    val state by model.mesh.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var peerCard by remember { mutableStateOf("") }
+    var selectedPeerId by remember(state.peers) { mutableStateOf(state.peers.firstOrNull()?.peerId.orEmpty()) }
+    var message by remember { mutableStateOf("") }
+    var incoming by remember { mutableStateOf("") }
+    var standStatus by remember { mutableStateOf("OCCUPIED") }
+    var standExpiry by remember { mutableStateOf("120") }
+    var selectedRadioKey by remember { mutableStateOf("") }
+    var permissionTick by remember { mutableIntStateOf(0) }
+    val radioPermissions = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= 31) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            }
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            if (Build.VERSION.SDK_INT < 33) add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+    val missingPermissions = radioPermissions.filter {
+        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissionTick++ }
+    val selectedRadio = state.discoveredPeers.firstOrNull { it.key == selectedRadioKey }
+    DisposableEffect(model) { onDispose { model.stopMeshDiscovery() } }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Sovereign Mantle Mesh", style = MaterialTheme.typography.titleLarge)
+            Text("Offline signed/encrypted partner packets. Secret fishing spots and private pins can never be encoded for mesh sharing.")
+            Text(state.message)
+            Text(state.transportMessage)
+            if (!state.ready) {
+                Text("Mesh identity or encrypted vault is still opening. Receive remains unavailable until both are ready.")
+            } else {
+                Text("Local peer: ${state.peerId}")
+                Text("Fingerprint: ${state.fingerprint}")
+                OutlinedTextField(
+                    value = state.localTrustCard,
+                    onValueChange = {},
+                    label = { Text("My trust card") },
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!state.canSend) {
+                    Text("Free receive-only: pairing and verifying/recording incoming packets are available. Sending, pin packs, SOS and stand broadcasts require Pro or an active eligible trial.")
+                }
+                OutlinedTextField(
+                    value = peerCard,
+                    onValueChange = { peerCard = it.take(4096) },
+                    label = { Text("Partner trust card") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.busy
+                )
+                Button(
+                    enabled = peerCard.isNotBlank() && !state.busy,
+                    onClick = { model.pairMeshPeer(peerCard) }
+                ) { Text("Pair peer") }
+                if (state.peers.isEmpty()) {
+                    Text("No partners paired yet. Exchange trust cards in person first.")
+                } else {
+                    Text("Paired partners", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.peers.forEach { peer ->
+                            FilterChip(
+                                selected = selectedPeerId == peer.peerId,
+                                onClick = { selectedPeerId = peer.peerId },
+                                label = { Text(peer.displayName) }
+                            )
+                        }
+                    }
+                }
+                if (missingPermissions.isNotEmpty()) {
+                    Text("Radio permissions are optional for QR packs. They are needed only for BLE/Wi-Fi Direct discovery.")
+                    TextButton(onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
+                        Text("Enable nearby radio permissions (${missingPermissions.size})")
+                    }
+                    Text("Permission state ${permissionTick + 1}.")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
+                        Text("Discover BLE")
+                    }
+                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
+                        Text("Discover Wi-Fi")
+                    }
+                    TextButton(enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
+                        Text("Stop radios")
+                    }
+                }
+                Text("Active bearers: ${state.activeBearers.joinToString { it.name }.ifBlank { "none" }}. One-device validation does not claim radio range.")
+                if (state.discoveredPeers.isEmpty()) {
+                    Text("No radio partners discovered in this foreground session.")
+                } else {
+                    state.discoveredPeers.forEach { peer ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${peer.bearer} • ${peer.label} • ${peer.detail}")
+                            FilterChip(
+                                selected = selectedRadioKey == peer.key,
+                                onClick = { selectedRadioKey = peer.key },
+                                label = { Text("Select") }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it.take(8192) },
+                    label = { Text("Field message") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = state.canSend && !state.busy
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = state.canSend && selectedPeerId.isNotBlank() && message.isNotBlank() && !state.busy,
+                        onClick = { model.createMeshText(selectedPeerId, message) }
+                    ) { Text("Create text pack") }
+                    Button(
+                        enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
+                        onClick = { model.createMeshPinShare(selectedPeerId) }
+                    ) { Text("Share mesh pins") }
+                    Button(
+                        enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
+                        onClick = { model.createMeshSos(selectedPeerId, message.ifBlank { "SOS" }) }
+                    ) { Text("Create SOS pack") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("OCCUPIED", "VACANT", "EN_ROUTE", "LEFT_STAND").forEach { status ->
+                        FilterChip(
+                            selected = standStatus == status,
+                            onClick = { standStatus = status },
+                            label = { Text(status) },
+                            enabled = state.canSend
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = standExpiry,
+                    onValueChange = { standExpiry = it.take(4) },
+                    label = { Text("Stand status minutes") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = state.canSend && !state.busy
+                )
+                Button(
+                    enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
+                    onClick = { model.createMeshStandStatus(selectedPeerId, standStatus, standExpiry) }
+                ) { Text("Create stand-status pack") }
+                if (state.generatedPack.isNotBlank()) {
+                    OutlinedTextField(
+                        value = state.generatedPack,
+                        onValueChange = {},
+                        label = { Text("QR pack text") },
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = state.canSend && selectedRadio != null && !state.busy,
+                        onClick = { selectedRadio?.let(model::sendPendingMeshViaRadio) }
+                    ) { Text("Send generated pack by selected radio") }
+                }
+                OutlinedTextField(
+                    value = incoming,
+                    onValueChange = { incoming = it.take(90_000) },
+                    label = { Text("Received QR pack") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.busy
+                )
+                Button(
+                    enabled = incoming.isNotBlank() && !state.busy,
+                    onClick = { model.receiveMeshPacket(incoming) }
+                ) { Text("Verify & record packet") }
+                if (state.lastDecoded.isNotBlank()) Text(state.lastDecoded)
+                Text("Mesh ledger", style = MaterialTheme.typography.titleMedium)
+                if (state.ledger.isEmpty()) {
+                    Text("No verified packets recorded yet.")
+                } else {
+                    state.ledger.take(20).forEach { entry ->
+                        Text(
+                            "${entry.packetType} • ${entry.senderPeerId.take(8)} • ${entry.packetId.take(8)} • " +
+                                Instant.ofEpochMilli(entry.receivedAtUtc)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

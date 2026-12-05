@@ -66,6 +66,49 @@ data class JournalEntry(
 @Serializable
 data class TrackPoint(val lat: Double, val lon: Double, val altitudeM: Double? = null, val atUtc: Long? = null)
 
+@Entity(
+    tableName = "mesh_peers",
+    indices = [Index(value = ["ed25519_pubkey_hex"], name = "idx_mesh_peers_ed25519", unique = true)]
+)
+data class MeshPeerEntity(
+    @PrimaryKey @ColumnInfo(name = "peer_id") val peerId: String,
+    @ColumnInfo(name = "display_name") val displayName: String,
+    @ColumnInfo(name = "ed25519_pubkey_hex") val ed25519PubkeyHex: String,
+    @ColumnInfo(name = "x25519_pubkey_hex") val x25519PubkeyHex: String,
+    @ColumnInfo(name = "last_seen_utc") val lastSeenUtc: Long? = null,
+    @ColumnInfo(name = "trust_level") val trustLevel: String = "VERIFIED"
+)
+
+@Entity(
+    tableName = "mesh_ledger",
+    indices = [Index(value = ["received_at_utc"], name = "idx_mesh_received")]
+)
+data class MeshLedgerEntity(
+    @PrimaryKey @ColumnInfo(name = "packet_id") val packetId: String,
+    @ColumnInfo(name = "sender_peer_id") val senderPeerId: String,
+    @ColumnInfo(name = "packet_type") val packetType: String,
+    @ColumnInfo(name = "cbor_payload") val cborPayload: ByteArray,
+    @ColumnInfo(name = "signature_hex") val signatureHex: String,
+    @ColumnInfo(name = "received_at_utc") val receivedAtUtc: Long
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MeshLedgerEntity) return false
+        return packetId == other.packetId && senderPeerId == other.senderPeerId &&
+            packetType == other.packetType && cborPayload.contentEquals(other.cborPayload) &&
+            signatureHex == other.signatureHex && receivedAtUtc == other.receivedAtUtc
+    }
+    override fun hashCode(): Int {
+        var result = packetId.hashCode()
+        result = 31 * result + senderPeerId.hashCode()
+        result = 31 * result + packetType.hashCode()
+        result = 31 * result + cborPayload.contentHashCode()
+        result = 31 * result + signatureHex.hashCode()
+        result = 31 * result + receivedAtUtc.hashCode()
+        return result
+    }
+}
+
 @Serializable
 @Entity(tableName = "breadcrumb_tracks")
 data class BreadcrumbTrack(

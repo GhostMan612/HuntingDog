@@ -66,11 +66,13 @@ CREATE TABLE IF NOT EXISTS drone_missions (
 CREATE TABLE IF NOT EXISTS mesh_peers (
     peer_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
-    ed25519_pubkey_hex TEXT NOT NULL UNIQUE,
+    ed25519_pubkey_hex TEXT NOT NULL,
     x25519_pubkey_hex TEXT NOT NULL,
     last_seen_utc INTEGER,
     trust_level TEXT NOT NULL DEFAULT 'VERIFIED'
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mesh_peers_ed25519 ON mesh_peers(ed25519_pubkey_hex);
 
 CREATE TABLE IF NOT EXISTS mesh_ledger (
     packet_id TEXT PRIMARY KEY,

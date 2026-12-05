@@ -81,6 +81,7 @@ dependencies {
     implementation("androidx.room:room-ktx:2.7.2")
     ksp("androidx.room:room-compiler:2.7.2")
     implementation("net.zetetic:sqlcipher-android:4.21.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
     implementation("org.maplibre.gl:android-sdk:11.8.0")
 
     "freeImplementation"("com.android.billingclient:billing-ktx:7.1.1")

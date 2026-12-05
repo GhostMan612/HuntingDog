@@ -53,6 +53,7 @@ import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.ai.HoundMindSoulSettings
+import com.huntingdog.ui.mesh.MeshSheet
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -71,11 +72,17 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         fun sync() {
             model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && tab in listOf("Map", "Settings"))
             model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         owner.lifecycle.addObserver(observer)
         sync()
-        onDispose { owner.lifecycle.removeObserver(observer); model.sensors.setForeground(false); model.setHoundForeground(false) }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            model.sensors.setForeground(false)
+            model.setHoundForeground(false)
+            model.setMeshForeground(false)
+        }
     }
     var search by rememberSaveable { mutableStateOf("") }
     // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
@@ -85,6 +92,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
+    var meshSheet by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val tabs = listOf("Map" to Icons.Default.Place, "Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
         "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
@@ -159,6 +167,9 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                     }
                     "Vault" -> {
                         item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
+                        item {
+                            Button(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
+                        }
                         if (state.vaultLoading) item { CircularProgressIndicator() }
                         state.vaultError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                         if (!state.vaultLoading && state.vaultError == null) {
@@ -218,13 +229,14 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
-                        item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a weather forecast. Mesh transport, media imports, and aircraft workflows remain unavailable.") }
+                        item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
                         item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }
                     }
                 }
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
             }
         }
+        if (meshSheet) MeshSheet(model) { meshSheet = false }
     }
 }
 

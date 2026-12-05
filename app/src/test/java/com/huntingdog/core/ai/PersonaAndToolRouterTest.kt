@@ -210,6 +210,8 @@ private class MemoryVaultDao : VaultDao {
     private val pinFlow = MutableStateFlow<List<VaultPin>>(emptyList())
     private val journalFlow = MutableStateFlow<List<JournalEntry>>(emptyList())
     private val trackFlow = MutableStateFlow<List<BreadcrumbTrack>>(emptyList())
+    private val peerFlow = MutableStateFlow<List<MeshPeerEntity>>(emptyList())
+    private val ledgerList = mutableListOf<MeshLedgerEntity>()
     override fun observePins() = pinFlow
     override suspend fun pins() = pinFlow.value
     override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
@@ -230,4 +232,26 @@ private class MemoryVaultDao : VaultDao {
     override suspend fun journal() = journalFlow.value
     override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
     override suspend fun deleteJournal(id: String) { journalFlow.value = journal().filterNot { it.id == id } }
+    override fun observePeers() = peerFlow
+    override suspend fun peers() = peerFlow.value
+    override suspend fun peerById(peerId: String) = peerFlow.value.firstOrNull { it.peerId == peerId }
+    override suspend fun peerByEd25519PublicKey(publicKeyHex: String) =
+        peerFlow.value.firstOrNull { it.ed25519PubkeyHex == publicKeyHex }
+    override suspend fun insertPeer(peer: MeshPeerEntity) {
+        check(peers().none { it.peerId == peer.peerId || it.ed25519PubkeyHex == peer.ed25519PubkeyHex })
+        peerFlow.value += peer
+    }
+    override suspend fun updatePeerLastSeen(peerId: String, seenAtUtc: Long): Int {
+        if (peers().none { it.peerId == peerId }) return 0
+        peerFlow.value = peers().map { if (it.peerId == peerId) it.copy(lastSeenUtc = seenAtUtc) else it }
+        return 1
+    }
+    override fun observeLedger() = MutableStateFlow(ledgerList.toList())
+    override suspend fun ledger() = ledgerList.toList()
+    override suspend fun ledgerById(packetId: String) = ledgerList.firstOrNull { it.packetId == packetId }
+    override suspend fun ledgerCount(packetId: String) = ledgerList.count { it.packetId == packetId }
+    override suspend fun insertLedger(entry: MeshLedgerEntity) {
+        check(ledgerList.none { it.packetId == entry.packetId })
+        ledgerList += entry
+    }
 }
