@@ -10,6 +10,19 @@ import org.junit.Test
 
 class EntitlementSnapshotTest {
     @Test
+    fun trialExpiryIsFailClosedIncludingTheExactBoundary() {
+        val trial = EntitlementSnapshot(EntitlementTier.PRO_TRIAL, 100)
+        assertTrue(trial.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB, 99))
+        assertFalse(trial.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB, 100))
+        assertFalse(trial.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB, 101))
+    }
+
+    @Test
+    fun trialWithoutAnExpiryNeverGrantsAccess() {
+        assertFalse(EntitlementSnapshot(EntitlementTier.PRO_TRIAL).hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB))
+    }
+
+    @Test
     fun freeTierDeniesAllProFeatures() {
         val snapshot = EntitlementSnapshot(EntitlementTier.FREE)
 
@@ -28,7 +41,7 @@ class EntitlementSnapshotTest {
 
         tiers.forEach { tier ->
             ProFeature.entries.forEach { feature ->
-                assertTrue("$tier: $feature", EntitlementSnapshot(tier).hasAccess(feature))
+                assertTrue("$tier: $feature", EntitlementSnapshot(tier, Long.MAX_VALUE).hasAccess(feature))
             }
         }
     }

@@ -4,7 +4,11 @@
 package com.huntingdog.ui
 
 import android.app.Application
+import android.app.ActivityManager
+import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,6 +25,9 @@ import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
 import com.huntingdog.data.vault.PinVisibility
 import com.huntingdog.core.entitlement.EditionEntitlementProvider
+import com.huntingdog.core.entitlement.ProFeature
+import com.huntingdog.core.ai.*
+import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.AndroidMapPackInspector
 import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.OfflineMapPackManager
@@ -36,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 data class FieldState(
@@ -66,8 +74,42 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val entitlement = EditionEntitlementProvider()
     val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
         { entitlement.snapshot.value }, AndroidMapPackInspector::inspect)
+    private val mindMutable = MutableStateFlow(HoundMindState())
+    val mind = mindMutable.asStateFlow()
+    private val personas = PersonaStore(File(application.noBackupFilesDir, "persona"))
+    private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess)
+    private var manualWind: Double? = null
+    private val tools = HoundToolRouter(
+        { checkNotNull(atlas) { "Reference pack unavailable. Verify with MN DNR." } },
+        { checkNotNull(vault) { "Encrypted vault unavailable" } },
+        { entitlement.snapshot.value }, ::houndToolContext, ::rememberHoundPreference
+    )
+    private val hound = LocalHoundAiEngine(UnavailableLlamaRuntime(), tools, personas, { path ->
+        val spec = modelStore.installed().single { File(path).name == it.filename }
+        require(modelStore.verifiedFile(spec).canonicalPath == File(path).canonicalPath)
+        require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
+        spec
+    })
+    val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
 
     init {
+        viewModelScope.launch {
+            entitlement.snapshot.collect { snapshot ->
+                val access = snapshot.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)
+                if (!access) voice.stop()
+                mindMutable.update { it.copy(access = access) }
+            }
+        }
+        viewModelScope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { personas.read() }
+                val models = withContext(Dispatchers.IO) { modelStore.installed() }
+                mindMutable.update { it.copy(ready = true, persona = saved, models = models,
+                    advice = HardwareTierAdvisor.advise(houndHardware()).reason) }
+            } catch (_: Exception) {
+                mindMutable.update { it.copy(message = "Persona storage unavailable; no files were reset.") }
+            }
+        }
         viewModelScope.launch {
             val packs = withContext(Dispatchers.IO) { mapPacks.availablePacks() }
             mutable.update { it.copy(mapPacks = packs) }
@@ -110,6 +152,103 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 mutable.update { it.copy(vaultLoading = false, vaultError = "Vault unavailable. No data or key has been reset. Keep this app installed and seek recovery support.") }
             }
+        }
+    }
+
+    private fun requireHoundAccess() {
+        check(entitlement.snapshot.value.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)) { HoundToolRouter.CAPABILITY_SUMMARY }
+    }
+
+    private fun houndHardware(): HoundHardware {
+        val application = getApplication<Application>()
+        val memory = ActivityManager.MemoryInfo()
+        (application.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        return HoundHardware(memory.totalMem, StatFs(application.noBackupFilesDir.absolutePath).availableBytes, Build.SUPPORTED_ABIS.toList())
+    }
+
+    private fun houndToolContext(): HoundToolContext {
+        val current = telemetry.value
+        val position = if (current.gnssState == "FIX" && (current.fixAgeMs ?: Long.MAX_VALUE) <= 120_000 &&
+            current.latitude != null && current.longitude != null) GeoCoordinate(current.latitude, current.longitude) else null
+        return HoundToolContext(position, manualWind)
+    }
+
+    fun setHoundWind(value: String) { manualWind = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..<360.0 } }
+
+    fun setHoundForeground(active: Boolean) {
+        voice.setForeground(active)
+        if (active) viewModelScope.launch { entitlement.refreshEntitlements() }
+        mindMutable.update { it.copy(access = entitlement.snapshot.value.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)) }
+    }
+
+    private suspend fun rememberHoundPreference(text: String): String {
+        val result = hound.rememberPreference(text)
+        mindMutable.update { it.copy(persona = result.stack, shortened = result.shortened, prefixTokens = result.tokens.size) }
+        return if (result.shortened) "Preference stack saved with token-budget shortening. Review memory.md in Hound Mind & Soul."
+            else "Preference saved in app-private no-backup memory.md; static prefix refreshed without reloading a model."
+    }
+
+    fun applyHoundPersona(draft: PersonaStack) = houndAction {
+        val result = hound.applyPersona(draft)
+        mindMutable.update { it.copy(persona = result.stack, shortened = result.shortened, prefixTokens = result.tokens.size,
+            message = if (result.shortened) "Applied • shortened to the exact tokenizer budget." else "Applied • static prefix refreshed. Model was not reloaded.") }
+    }
+
+    fun askHound(prompt: String) = houndAction {
+        hound.ask(prompt).collect { response -> mindMutable.update { it.copy(response = response) } }
+    }
+
+    fun importHoundModel(uri: Uri, sha256: String, expectedSize: String) = houndAction {
+        val spec = houndModelSpec(sha256, expectedSize)
+        runInterruptible {
+            modelStore.importLocal(spec, requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri))) { progress ->
+                mindMutable.update { it.copy(transfer = progress) }
+            }
+        }
+        refreshHoundModels()
+    }
+
+    fun downloadHoundModel(address: String, sha256: String, expectedSize: String) = houndAction {
+        val spec = houndModelSpec(sha256, expectedSize)
+        runInterruptible {
+            modelStore.download(spec, address) { progress -> mindMutable.update { it.copy(transfer = progress) } }
+        }
+        refreshHoundModels()
+    }
+
+    private fun houndModelSpec(sha256: String, size: String): GgufModelSpec {
+        val bytes = size.toLong()
+        val advice = HardwareTierAdvisor.advise(houndHardware(), bytes)
+        return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim())
+    }
+
+    private fun refreshHoundModels() {
+        mindMutable.update { it.copy(models = modelStore.installed(), transfer = null,
+            message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Native inference is not bundled.") }
+    }
+
+    fun loadHoundModel(spec: GgufModelSpec) = houndAction {
+        val file = modelStore.verifiedFile(spec)
+        hound.loadModel(file.absolutePath, spec.tier.contextTokens).getOrThrow()
+        mindMutable.update { it.copy(message = "Native model loaded with context ${spec.tier.contextTokens}.") }
+    }
+
+    fun removeHoundModel(spec: GgufModelSpec) = houndAction {
+        hound.unload()
+        modelStore.remove(spec)
+        mindMutable.update { it.copy(models = modelStore.installed(), message = "Model removed. Persona and encrypted vault were retained.") }
+    }
+
+    private fun houndAction(action: suspend () -> Unit) {
+        if (mindMutable.value.busy) return
+        mindMutable.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { requireHoundAccess(); action() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                mindMutable.update { it.copy(message = "Hound operation rejected: ${failure.message?.take(300) ?: "unavailable"}. No vault reset.") }
+            } finally { mindMutable.update { it.copy(busy = false, transfer = null) } }
         }
     }
 
@@ -218,6 +357,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        voice.setForeground(false)
         database?.close()
         atlas?.close()
     }

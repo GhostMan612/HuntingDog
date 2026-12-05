@@ -26,8 +26,8 @@ data class EntitlementSnapshot(
     val tier: EntitlementTier,
     val trialExpiresAtEpochMs: Long? = null
 ) {
-    fun hasAccess(feature: ProFeature): Boolean = when (tier) {
-        EntitlementTier.PRO_TRIAL,
+    fun hasAccess(feature: ProFeature, nowEpochMs: Long = System.currentTimeMillis()): Boolean = when (tier) {
+        EntitlementTier.PRO_TRIAL -> trialExpiresAtEpochMs?.let { it > nowEpochMs } == true
         EntitlementTier.PRO_UNLOCKED,
         EntitlementTier.LIFETIME_PRO -> true
         EntitlementTier.FREE -> false

@@ -52,12 +52,14 @@ import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
+import com.huntingdog.ui.ai.HoundMindSoulSettings
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
+    val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
     var dark by rememberSaveable { mutableStateOf(true) }
     var redLight by rememberSaveable { mutableStateOf(false) }
@@ -68,11 +70,12 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     DisposableEffect(owner, model, tab) {
         fun sync() {
             model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && tab in listOf("Map", "Settings"))
+            model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         owner.lifecycle.addObserver(observer)
         sync()
-        onDispose { owner.lifecycle.removeObserver(observer); model.sensors.setForeground(false) }
+        onDispose { owner.lifecycle.removeObserver(observer); model.sensors.setForeground(false); model.setHoundForeground(false) }
     }
     var search by rememberSaveable { mutableStateOf("") }
     // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
@@ -207,6 +210,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                     }
                     "Settings" -> {
                         item { Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable") }
+                        item { HoundMindSoulSettings(model, mind) }
                         item { Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}") }
                         item { Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.") }
                         item { Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.") }

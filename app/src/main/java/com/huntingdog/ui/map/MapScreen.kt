@@ -6,6 +6,7 @@ package com.huntingdog.ui.map
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,7 +15,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.sensors.FieldTelemetry
@@ -22,6 +25,8 @@ import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
+import com.huntingdog.ui.ai.HoundOrbSheet
+import com.huntingdog.R
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -37,6 +42,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             .getOrElse { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }
     }
     var sheet by remember { mutableStateOf(false) }
+    var houndSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
@@ -65,11 +71,17 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         FieldStatusStrip(telemetry) { model.sensors.refreshPermissions() }
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
             wind.toDoubleOrNull(), activeStandId, now, pack,
             onDrop = { lat, lon -> editing = null; dropLat = lat; dropLon = lon; sheet = true },
             onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
-            modifier = Modifier.fillMaxWidth().weight(1f))
+            modifier = Modifier.fillMaxSize())
+        FloatingActionButton(onClick = { houndSheet = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
+            Image(painterResource(if (nightVisionMode) R.drawable.ic_hound_voice_orb_night else R.drawable.ic_hound_voice_orb),
+                contentDescription = "Open Hound Voice Orb", modifier = Modifier.size(56.dp))
+        }
+        }
         Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
             else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
         Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
@@ -88,7 +100,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 FilterChip(selected = pack?.id == candidate.id, onClick = { packId = candidate.id }, label = { Text(candidate.name) })
             }
         }
-        OutlinedTextField(wind, { wind = it }, label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
+        OutlinedTextField(wind, { wind = it; model.setHoundWind(it) }, label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
             singleLine = true, modifier = Modifier.fillMaxWidth())
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (state.pins.isEmpty()) Text("Long-press the map or use Drop pin. New pins are private.")
@@ -104,6 +116,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         }
     }
+    if (houndSheet) HoundOrbSheet(model) { houndSheet = false }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
