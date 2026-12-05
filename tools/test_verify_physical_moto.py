@@ -5,10 +5,12 @@
 
 import contextlib
 import io
+import tempfile
+from pathlib import Path
 from unittest import TestCase, main as unittest_main
 from unittest.mock import patch
 
-from verify_physical_moto import main, markdown, require_instrumentation, statuses
+from verify_physical_moto import main, markdown, require_instrumentation, statuses, validate_qa_paths
 
 
 class PhysicalEvidenceTest(TestCase):
@@ -32,6 +34,13 @@ class PhysicalEvidenceTest(TestCase):
 
     def test_positive_test_output_is_required(self):
         require_instrumentation("INSTRUMENTATION_STATUS_CODE: 0\nOK (1 test)\nINSTRUMENTATION_CODE: -1")
+
+    def test_qa_paths_must_stay_inside_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            validate_qa_paths(root / "artifacts" / "qa", root / "docs" / "report.md", root)
+            with self.assertRaises(RuntimeError):
+                validate_qa_paths(root / "artifacts" / "qa", Path(temporary).parent / "outside.md", root)
 
     def test_report_never_turns_a_tee_observation_into_strongbox(self):
         report = markdown({"status": "PASSED", "source_commit": "a" * 40, "timestamp_utc": "fixture",

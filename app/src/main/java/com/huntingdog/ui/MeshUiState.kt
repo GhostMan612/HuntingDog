@@ -17,6 +17,7 @@ data class MeshUiState(
     val localTrustCard: String = "",
     val peers: List<MeshPeerEntity> = emptyList(),
     val ledger: List<MeshLedgerEntity> = emptyList(),
+    val decodedLedger: Map<String, String> = emptyMap(),
     val discoveredPeers: List<DiscoveredMeshPeer> = emptyList(),
     val activeBearers: Set<MeshBearer> = emptySet(),
     val transportMessage: String = "Mesh radios are stopped.",
@@ -24,6 +25,4 @@ data class MeshUiState(
     val generatedForPeerId: String = "",
     val lastDecoded: String = "",
     val message: String = "Sovereign Mantle identity/trust initialization is pending."
-) {
-    val canReceive: Boolean get() = ready
-}
+)

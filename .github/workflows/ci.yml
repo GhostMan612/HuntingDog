@@ -2,7 +2,7 @@ name: Hunting Dog CI
 
 on:
   push:
-    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*", "wo-006-*", "wo-007-*" ]
+    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*", "wo-006-*", "wo-007-*", "wo-008-*", "wo-009-*" ]
   pull_request:
     branches: [ main ]
 
@@ -38,7 +38,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
         run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease
-      - name: Require at least 25 passing JVM cases in each edition
+      - name: Require at least 200 passing JVM cases in each edition
         run: python3 tools/verify_jvm_results.py
       - name: Verify release hygiene in both editions
         run: python3 tools/verify_release_hygiene.py
@@ -90,6 +90,28 @@ jobs:
           path: app/build/outputs/apk/
       - name: Enable KVM on the isolated runner
         run: sudo chmod a+rw /dev/kvm
+      - name: Sign release and test APKs with an ephemeral CI-only keystore
+        shell: bash
+        run: |
+          sdkmanager "build-tools;36.0.0"
+          KEYSTORE="$RUNNER_TEMP/ephemeral-release.keystore"
+          keytool -genkeypair -keystore "$KEYSTORE" -alias ci -storepass ci-ephemeral-only -keypass ci-ephemeral-only -keyalg RSA -keysize 2048 -validity 1 -dname "CN=CI Ephemeral"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          mkdir -p "$RUNNER_TEMP/signed-release"
+          for edition in free pro; do
+            "$BT/zipalign" -f 4 "app/build/outputs/apk/$edition/release/app-$edition-release-unsigned.apk" "$RUNNER_TEMP/$edition-release-aligned.apk"
+            "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:ci-ephemeral-only --key-pass pass:ci-ephemeral-only --out "$RUNNER_TEMP/signed-release/$edition-release-signed.apk" "$RUNNER_TEMP/$edition-release-aligned.apk"
+          done
+      - name: Minified release runtime gate in both editions
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: python3 tools/smoke_release_apks.py --serial emulator-5554 --signed-dir "$RUNNER_TEMP/signed-release" --uninstall-first
       - name: Android vault and fresh-process gates in both editions
         uses: reactivecircus/android-emulator-runner@v2
         with:

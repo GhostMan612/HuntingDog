@@ -22,9 +22,27 @@ PERMISSIONS = ("android.permission.ACCESS_COARSE_LOCATION", "android.permission.
 APPS = {"free": "com.huntingdog", "pro": "com.huntingdog.pro"}
 
 
+def validate_qa_paths(artifact_dir: Path, report: Path, root: Path = ROOT) -> None:
+    for path in (Path(artifact_dir).resolve(), Path(report).resolve()):
+        if not path.is_relative_to(root):
+            raise RuntimeError("QA outputs must stay inside the repository checkout")
+
+
+def default_adb() -> Path | None:
+    candidates: list[Path] = []
+    env_home = os.environ.get("ANDROID_HOME")
+    if env_home:
+        candidates.append(Path(env_home) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb"))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Android" / "Sdk" / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def pin_environment() -> None:
-    if os.name == "nt" and ROOT.drive.upper() != "D:":
-        raise RuntimeError("Run this physical gate from the D: checkout")
     for key, folder in (("GRADLE_USER_HOME", ".gradle-home"), ("ANDROID_USER_HOME", ".android-home"),
                         ("TEMP", ".tmp"), ("TMP", ".tmp")):
         directory = ROOT / folder
@@ -130,13 +148,11 @@ def main() -> None:
     parser.add_argument("--report", type=Path, default=ROOT / "docs/DEVICE_QA_MOTO_G_2025.md")
     args = parser.parse_args()
     pin_environment()
-    sdk_adb = Path(os.environ.get("ANDROID_HOME", r"C:\android\sdk")) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
-    args.adb = args.adb or (str(sdk_adb) if sdk_adb.is_file() else shutil.which("adb"))
+    sdk_adb = default_adb()
+    args.adb = args.adb or (str(sdk_adb) if sdk_adb is not None else shutil.which("adb"))
     if not args.adb:
         raise RuntimeError("Supply --adb or ANDROID_HOME")
-    for path in (args.artifact_dir.resolve(), args.report.resolve()):
-        if os.name == "nt" and path.drive.upper() != "D:":
-            raise RuntimeError("QA outputs must stay on D:")
+    validate_qa_paths(args.artifact_dir, args.report)
     args.artifact_dir.mkdir(parents=True, exist_ok=True)
     args.artifact_dir = args.artifact_dir / (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4))
     args.artifact_dir.mkdir()

@@ -1,6 +1,7 @@
 # As Above, So Below. As Within, So Without.
 # The Future Dictates the Past and the Past is Always Present.
 
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -19,15 +20,16 @@ MANIFEST_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 PROGUARD = "\n".join(
     [
         "-keep class * extends androidx.room.RoomDatabase { *; }",
-        "-keep class net.zetetic.** { *; }",
-        "-keep class kotlinx.serialization.** { *; }",
-        "-keep class org.bouncycastle.** { *; }",
-        "-keep class org.maplibre.** { *; }",
+        "-keep class net.zetetic.database.** { *; }",
+        "-keep class org.bouncycastle.crypto.** { *; }",
+        "-keep class org.maplibre.android.maps.** { *; }",
+        "# kotlinx.serialization serializers are kept via generated Companions",
     ]
 )
 
 
 def build_fixture(root, pro_extra="", pro_apk=b"clean dex", free_manifest=None, pro_manifest=None):
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
     rules = root / "app" / "proguard-rules.pro"
     rules.parent.mkdir(parents=True, exist_ok=True)
     rules.write_text(PROGUARD, encoding="utf-8")
@@ -75,6 +77,29 @@ class VerifyReleaseHygieneTest(unittest.TestCase):
             build_fixture(root, pro_apk=b"dex com/android/billingclient marker")
             errors = verify(root)
             self.assertTrue(any("billing marker" in error for error in errors))
+
+    def test_missing_git_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build_fixture(root)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            renamed = root / ".git"
+            renamed.rename(root / "gitdir-hidden")
+            try:
+                errors = verify(root)
+            finally:
+                (root / "gitdir-hidden").rename(renamed)
+            self.assertTrue(any("fail closed" in error for error in errors))
+
+    def test_tracked_keystore_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build_fixture(root)
+            keystore = root / "release.jks"
+            keystore.write_bytes(b"not a real keystore")
+            subprocess.run(["git", "add", "release.jks"], cwd=root, check=True, capture_output=True)
+            errors = verify(root)
+            self.assertTrue(any("tracked release keystore" in error for error in errors))
 
     def test_missing_release_artifacts_fail(self):
         with tempfile.TemporaryDirectory() as temporary:

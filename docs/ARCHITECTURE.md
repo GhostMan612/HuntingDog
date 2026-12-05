@@ -3,8 +3,8 @@
 ## 1. Hard Invariants
 
 1. **Two-Database Isolation**
-   - `atlas_ref.db` (Read-Only): Offline survival manual (FTS5), first-aid protocols, edible/poisonous flora, Minnesota DNR hunting seasons, WMAs, and lake catch/slot limits. Replaced atomically on pack update; never stores user data.
-   - `field_vault.db` (SQLCipher AES-256, `allowBackup="false"`): Tactical pins (trail cams, stands/blinds, traps, blood trails, secret fishing spots), encrypted field journal, local media pointers (media import and EXIF processing are not implemented), offline GPX breadcrumb tracks, drone mission logs, and Sovereign Mantle E2EE mesh state.
+   - `atlas_ref.db` (Read-Only): Offline survival manual (FTS5), first-aid protocols, Minnesota DNR hunting seasons, WMAs, and lake catch/slot limits. Replaced atomically on pack update; never stores user data.
+   - `field_vault.db` (SQLCipher AES-256, `allowBackup="false"`): Tactical pins (trail cams, stands/blinds, traps, blood trails, secret fishing spots), encrypted field journal (media import unavailable), imported GPX breadcrumb tracks (no recorder), and Sovereign Mantle E2EE mesh state.
 2. **Commercial Dual-Edition Boundary (`flavorDimensions += "edition"`)**
    - Shared UI and domain code read only `StateFlow<EntitlementSnapshot>` from `EntitlementRepository`.
    - `app/src/free/` currently contains an in-memory trial scaffold, not production entitlements. Do not expose activation until durable eligibility, restart, expiry, and clock-change tests pass. Play and Galaxy Store billing require separate integrations; Amazon is a Fire-device target.
@@ -13,8 +13,8 @@
 3. **Narrow Hardware & External Interfaces**
    - `HoundAiEngine`: Narrow `LlamaRuntimeBridge` boundary for an optional native `llama.cpp` adapter (not bundled; native GGUF inference and ≤500 ms prefill remain unverified) plus deterministic offline rule/FTS tools and the Hound Voice Orb. Persona Markdown lives in app-private `noBackupFilesDir/persona/{soul,intent,memory}.md` (not SQLCipher-encrypted).
    - `MantleMeshTransport`: Sovereign Mantle canonical-CBOR Ed25519/X25519 packets over QR text packs, BLE GATT/advertising, and Wi-Fi Direct discovery/transfer behind a foreground-only Android boundary. Meshtastic LoRa is not implemented, and two-device radio range/interoperability remain unverified.
-   - Existing `DroneController`/DJI/simulator types are scaffold only, not a shipping aircraft capability. Aircraft work is excluded from WO-002; autonomous hunting/recovery recon is deferred. Season warnings and acknowledgments do not confer legal clearance.
-   - `ParcelLayerProvider`: Serves free PAD-US / MN DNR WMA public-land vector tiles plus pluggable commercial parcel/owner providers for Pro users.
+   - Aircraft work remains deferred (WO-006B). The former `DroneController`/DJI/simulator scaffold types were removed in WO-009 as dead code; `bg_drone_recon.jpg` and `ic_pin_drone.png` remain bundled only as `deferred_wo006b` assets. Season warnings and acknowledgments do not confer legal clearance.
+   - Parcel layers are not implemented. The former `ParcelLayerProvider` interface scaffold was removed in WO-009; no parcel tiles or owner lookup are wired.
 4. **Field UX Restraint**
    - Red-Light Night Mode (`HuntingDogTheme(nightVisionMode = true)`) preserves dark adaptation in pre-dawn stands.
    - Secret Fishing Spots must be excluded from mesh exports unconditionally, including when callers request a shareable visibility. This requires repository/export tests, not just a private UI default.

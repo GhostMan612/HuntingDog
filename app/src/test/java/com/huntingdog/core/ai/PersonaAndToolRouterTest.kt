@@ -248,7 +248,6 @@ private class MemoryVaultDao : VaultDao {
     }
     override fun observeLedger() = MutableStateFlow(ledgerList.toList())
     override suspend fun ledger() = ledgerList.toList()
-    override suspend fun ledgerById(packetId: String) = ledgerList.firstOrNull { it.packetId == packetId }
     override suspend fun ledgerCount(packetId: String) = ledgerList.count { it.packetId == packetId }
     override suspend fun insertLedger(entry: MeshLedgerEntity) {
         check(ledgerList.none { it.packetId == entry.packetId })

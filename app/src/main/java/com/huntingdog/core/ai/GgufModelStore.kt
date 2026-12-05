@@ -106,7 +106,6 @@ class GgufModelStore(
 
     @Synchronized
     fun remove(spec: GgufModelSpec) {
-        requireAccess()
         val file = File(directory, spec.filename)
         check(!file.exists() || file.delete()) { "Model could not be removed" }
     }

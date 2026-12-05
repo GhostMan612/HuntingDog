@@ -20,8 +20,6 @@ class LocalHoundAiEngine(
     private var loadedPath: String? = null
     private var contextTokens = fallbackContextTokens
     private var stack = PersonaStack.DEFAULT
-    val nativeAvailable: Boolean get() = runtime.available
-    val nativeLoaded: Boolean get() = runtime.loaded
 
     private fun tokenizer(): HoundTokenizer = if (runtime.loaded) runtime else OfflineByteTokenizer
     private fun prefixBudget(): Int = contextTokens / 2
@@ -68,10 +66,6 @@ class LocalHoundAiEngine(
     suspend fun rememberPreference(text: String): BudgetedPersona {
         require(text.isNotBlank() && text.length <= 2048)
         return applyPersona(personas.read().let { it.copy(memory = "- ${text.trim()}\n${it.memory}") })
-    }
-
-    override suspend fun refreshPersonaPrefix(soulMd: String, intentMd: String, memoryMd: String) {
-        applyPersona(PersonaStack(soulMd, intentMd, memoryMd))
     }
 
     override fun ask(prompt: String): Flow<HoundResponse> = flow {

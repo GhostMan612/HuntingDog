@@ -18,6 +18,7 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
@@ -33,7 +34,9 @@ import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
 import android.os.Build
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
@@ -41,6 +44,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +58,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -74,6 +79,78 @@ internal object BleAdvertisedKey {
     }
 
     fun hexForPeer(peerId: String): String = MeshKeyMaterial.hex(bytesForPeer(peerId))
+}
+
+internal object RadioRecipientBinding {
+    fun bleTargetMatches(selectedKey: String, recipientPeerId: String): Boolean =
+        recipientPeerId.isNotBlank() && selectedKey == BleAdvertisedKey.hexForPeer(recipientPeerId)
+
+    fun canSendViaRadio(
+        bearer: MeshBearer,
+        selectedKey: String,
+        recipientPeerId: String,
+        recipientConfirmed: Boolean
+    ): Boolean = when (bearer) {
+        MeshBearer.BLE -> bleTargetMatches(selectedKey, recipientPeerId)
+        MeshBearer.WIFI_DIRECT -> recipientConfirmed && selectedKey.isNotBlank() && recipientPeerId.isNotBlank()
+        MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> false
+    }
+}
+
+internal class BleReassemblyBuffer(
+    private val maxAssemblies: Int = 4,
+    private val maxBytes: Int = MantlePacketCodec.MAX_PACKET_BYTES,
+    private val ttlNanos: Long = 30_000_000_000L
+) {
+    private class Assembly(var total: Int, val startedNanos: Long) {
+        val chunks = mutableMapOf<Int, ByteArray>()
+        var storedBytes: Int = 0
+    }
+
+    private val assemblies = mutableMapOf<String, Assembly>()
+
+    @Synchronized
+    fun clear() {
+        assemblies.clear()
+    }
+
+    @Synchronized
+    fun remove(address: String?) {
+        if (address != null) assemblies.remove(address)
+    }
+
+    @Synchronized
+    fun offer(address: String, sequence: Int, total: Int, chunk: ByteArray, nowNanos: Long): ByteArray? {
+        dropStale(nowNanos)
+        if (total !in 1..4096 || sequence !in 0 until total || chunk.isEmpty()) return null
+        val existing = assemblies[address]
+        if (existing == null && assemblies.size >= maxAssemblies) return null
+        val assembly = existing ?: Assembly(total, nowNanos).also { assemblies[address] = it }
+        if (assembly.total != total) {
+            assembly.total = total
+            assembly.chunks.clear()
+            assembly.storedBytes = 0
+        }
+        val previous = assembly.chunks[sequence]
+        val delta = chunk.size - (previous?.size ?: 0)
+        if (assembly.storedBytes + delta > maxBytes) return null
+        assembly.chunks[sequence] = chunk.copyOf()
+        assembly.storedBytes += delta
+        if (assembly.chunks.size == total && (0 until total).all(assembly.chunks::containsKey)) {
+            assemblies.remove(address)
+            val output = ByteArrayOutputStream(assembly.storedBytes)
+            for (index in 0 until total) output.write(assembly.chunks.getValue(index))
+            return output.toByteArray().takeIf { it.isNotEmpty() && it.size <= maxBytes }
+        }
+        return null
+    }
+
+    private fun dropStale(nowNanos: Long) {
+        val iterator = assemblies.entries.iterator()
+        while (iterator.hasNext()) {
+            if (nowNanos - iterator.next().value.startedNanos > ttlNanos) iterator.remove()
+        }
+    }
 }
 
 class AndroidMeshTransport(
@@ -104,15 +181,11 @@ class AndroidMeshTransport(
     private var wifiServerSocket: ServerSocket? = null
     private var wifiServerJob: Job? = null
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
-    private val bleReassemblies = mutableMapOf<String, BleReassembly>()
+    private val bleReassemblyBuffer = BleReassemblyBuffer()
 
     fun setForeground(active: Boolean) {
         foreground = active
         if (!active) scope.launch { stopDiscovery() }
-    }
-
-    fun close() {
-        scope.launch { stopDiscovery() }
     }
 
     override suspend fun startDiscovery(bearers: Set<MeshBearer>) {
@@ -136,16 +209,7 @@ class AndroidMeshTransport(
     override suspend fun stopDiscovery() {
         withContext(Dispatchers.Main.immediate) {
             generation++
-            if (scannerCallback != null || advertiserCallback != null || gattServer != null) {
-                val adapter = bluetoothAdapter()
-                scannerCallback?.let { callback ->
-                    runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) }
-                }
-                advertiserCallback?.let { callback ->
-                    runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
-                }
-                runCatching { gattServer?.close() }
-            }
+            stopBle()
             runCatching { gattClient?.disconnect() }
             runCatching { gattClient?.close() }
             wifiServerJob?.cancel()
@@ -177,8 +241,8 @@ class AndroidMeshTransport(
                 wifiServerSocket = null
                 wifiServerJob = null
                 bleAddressByAdvertisedKey.clear()
-                bleReassemblies.clear()
             }
+            bleReassemblyBuffer.clear()
             discoveredMutable.value = emptyList()
             activeMutable.value = emptySet()
             messageMutable.value = "Mesh discovery stopped. No Bluetooth or Wi-Fi Direct radio work continues in the background."
@@ -187,8 +251,21 @@ class AndroidMeshTransport(
 
     override suspend fun sendEncrypted(peerId: String, packet: SignedMeshPacket): Result<Unit> {
         if (!foreground) return Result.failure(IllegalStateException("Mesh sending requires foreground use"))
+        val header = try {
+            MantlePacketCodec.decodeHeader(packet.cborPayload).header
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return Result.failure(IllegalStateException("Mesh packet header is invalid"))
+        }
         return when (packet.bearer) {
-            MeshBearer.BLE -> sendBle(peerId, packet.cborPayload)
+            MeshBearer.BLE -> {
+                if (peerId.isNotBlank() && peerId != header.recipientPeerId) {
+                    Result.failure(IllegalStateException("BLE recipient mismatch"))
+                } else {
+                    sendBle(header.recipientPeerId, packet.cborPayload)
+                }
+            }
             MeshBearer.WIFI_DIRECT -> sendWifiDirect(peerId, packet.cborPayload)
             MeshBearer.QR_OFFLINE -> Result.failure(
                 IllegalStateException("QR_OFFLINE packets are shown/imported as text, not sent by a radio")
@@ -200,6 +277,7 @@ class AndroidMeshTransport(
     }
 
     private fun startBle() {
+        if (scannerCallback != null || advertiserCallback != null || gattServer != null) stopBle()
         if (!hasBlePermissions()) {
             messageMutable.value = "Bluetooth permission is required for BLE mesh discovery. Grant nearby-device permission or use QR packs."
             return
@@ -245,7 +323,7 @@ class AndroidMeshTransport(
             }
             this.scannerCallback = scannerCallback
             adapter.bluetoothLeScanner?.startScan(
-                emptyList(),
+                listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scannerCallback
             )
@@ -291,8 +369,8 @@ class AndroidMeshTransport(
         } catch (_: Exception) {
             messageMutable.value = "BLE advertising could not start. QR packs remain available."
         }
-        if (started && ensureGattServer(adapter)) started = true
-        if (!started) stopBleQuietly()
+        if (started) ensureGattServer(adapter)
+        if (!started) stopBle()
     }
 
     private fun startWifiDirect() {
@@ -312,7 +390,9 @@ class AndroidMeshTransport(
             return
         }
         val currentGeneration = generation
-        if (wifiReceiver == null) {
+        wifiReceiver?.let { runCatching { application.unregisterReceiver(it) } }
+        wifiReceiver = null
+        run {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     if (generation != currentGeneration) return
@@ -374,9 +454,7 @@ class AndroidMeshTransport(
         val callback = object : BluetoothGattServerCallback() {
             override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    synchronized(this@AndroidMeshTransport) {
-                        bleReassemblies.remove(device?.address)
-                    }
+                    bleReassemblyBuffer.remove(device?.address)
                 }
             }
 
@@ -450,28 +528,15 @@ class AndroidMeshTransport(
         if (value.size < 4) return
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
-        if (total <= 0 || total > 4096) return
-        val complete = synchronized(this) {
-            val reassembly = bleReassemblies.getOrPut(address) {
-                BleReassembly(total, mutableMapOf())
-            }
-            if (reassembly.total != total) {
-                reassembly.total = total
-                reassembly.chunks.clear()
-            }
-            reassembly.chunks[sequence] = value.copyOfRange(4, value.size)
-            if (reassembly.chunks.size == total && (0 until total).all(reassembly.chunks::containsKey)) {
-                val bytes = (0 until total).fold(ByteArray(0)) { acc, index ->
-                    acc + reassembly.chunks.getValue(index)
-                }
-                bleReassemblies.remove(address)
-                bytes.takeIf { it.size in 1..MantlePacketCodec.MAX_PACKET_BYTES }
-            } else {
-                null
-            }
-        } ?: return
+        val complete = bleReassemblyBuffer.offer(
+            address, sequence, total, value.copyOfRange(4, value.size), SystemClock.elapsedRealtimeNanos()
+        ) ?: return
         runCatching { QrPinPackCodec.encode(complete, MeshBearer.BLE) }
-            .onSuccess { incomingMutable.tryEmit(it) }
+            .onSuccess { packet ->
+                if (!incomingMutable.tryEmit(packet)) {
+                    messageMutable.value = "Incoming mesh packet dropped: receive queue is full."
+                }
+            }
     }
 
     private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> {
@@ -617,16 +682,32 @@ class AndroidMeshTransport(
 
     private fun startWifiServer() {
         wifiServerJob?.cancel()
+        runCatching { wifiServerSocket?.close() }
+        wifiServerSocket = null
         wifiServerJob = scope.launch {
             val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull() ?: return@launch
             wifiServerSocket = server
+            val permits = Semaphore(WIFI_MAX_HANDLERS)
             try {
                 while (currentCoroutineContext().isActive) {
-                    val socket = server.accept()
-                    launch { handleWifiSocket(socket) }
+                    permits.acquire()
+                    val socket = try {
+                        server.accept()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        break
+                    }
+                    launch {
+                        try {
+                            handleWifiSocket(socket)
+                        } finally {
+                            permits.release()
+                        }
+                    }
                 }
-            } catch (_: Exception) {
-                Unit
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } finally {
                 runCatching { server.close() }
                 if (wifiServerSocket === server) wifiServerSocket = null
@@ -635,17 +716,27 @@ class AndroidMeshTransport(
     }
 
     private suspend fun handleWifiSocket(socket: Socket) {
-        withContext(Dispatchers.IO) {
-            socket.use {
-                it.soTimeout = 15_000
-                val input = DataInputStream(it.getInputStream().buffered())
-                val length = input.readInt()
-                require(length in 1..MantlePacketCodec.MAX_PACKET_BYTES)
-                val bytes = ByteArray(length)
-                input.readFully(bytes)
-                runCatching { QrPinPackCodec.encode(bytes, MeshBearer.WIFI_DIRECT) }
-                    .onSuccess { packet -> incomingMutable.tryEmit(packet) }
+        try {
+            withContext(Dispatchers.IO) {
+                socket.use {
+                    it.soTimeout = 10_000
+                    val input = DataInputStream(it.getInputStream().buffered())
+                    val length = input.readInt()
+                    if (length !in 1..MantlePacketCodec.MAX_PACKET_BYTES) return@withContext
+                    val bytes = ByteArray(length)
+                    input.readFully(bytes)
+                    runCatching { QrPinPackCodec.encode(bytes, MeshBearer.WIFI_DIRECT) }
+                        .onSuccess { packet ->
+                            if (!incomingMutable.tryEmit(packet)) {
+                                messageMutable.value = "Incoming mesh packet dropped: receive queue is full."
+                            }
+                        }
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Unit
         }
     }
 
@@ -700,11 +791,17 @@ class AndroidMeshTransport(
         }
     }
 
-    private fun stopBleQuietly() {
-        runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(scannerCallback) }
-        runCatching { advertiserCallback?.let { bluetoothAdapter()?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
+    private fun stopBle() {
+        val adapter = bluetoothAdapter()
+        scannerCallback?.let { runCatching { adapter?.bluetoothLeScanner?.stopScan(it) } }
+        advertiserCallback?.let { runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
         runCatching { gattServer?.close() }
-        gattServer = null
+        synchronized(this) {
+            scannerCallback = null
+            advertiserCallback = null
+            gattServerCallback = null
+            gattServer = null
+        }
     }
 
     private fun upsertDiscovered(peer: DiscoveredMeshPeer) {
@@ -712,7 +809,7 @@ class AndroidMeshTransport(
         synchronized(this) {
             val current = discoveredMutable.value
             val updated = current.filterNot {
-                it.bearer == peer.bearer && (it.key == peer.key || it.label == peer.label)
+                it.bearer == peer.bearer && it.key == peer.key
             } + peer
             discoveredMutable.value = updated.sortedBy { it.label.lowercase() }
         }
@@ -752,11 +849,10 @@ class AndroidMeshTransport(
     private fun wifiManager(): WifiP2pManager? =
         application.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
 
-    private data class BleReassembly(var total: Int, val chunks: MutableMap<Int, ByteArray>)
-
     private companion object {
         const val COMPANY_ID = 0x4844
         const val WIFI_PORT = 19006
+        const val WIFI_MAX_HANDLERS = 4
         val SERVICE_UUID: UUID = UUID.fromString("b7e2d4a0-4d6f-47a5-9c2b-3f7a1c9e5b10")
         val PACKET_CHARACTERISTIC_UUID: UUID = UUID.fromString("b7e2d4a0-4d6f-47a5-9c2b-3f7a1c9e5b11")
     }
