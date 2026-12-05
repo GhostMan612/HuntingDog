@@ -685,6 +685,10 @@ class AndroidMeshTransport(
         runCatching { wifiServerSocket?.close() }
         wifiServerSocket = null
         wifiServerJob = scope.launch {
+            // The Wi-Fi Direct group address is assigned dynamically by the platform, so the
+            // listener binds all local interfaces for the foreground discovery window only and
+            // is closed by stopDiscovery(). Every connection is length-capped, handler-capped,
+            // and signature-checked downstream before anything is recorded.
             val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull() ?: return@launch
             wifiServerSocket = server
             val permits = Semaphore(WIFI_MAX_HANDLERS)

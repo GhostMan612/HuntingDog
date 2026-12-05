@@ -92,3 +92,33 @@ Local Moto evidence (gitignored): `artifacts/wo008/moto-android-results-1ec2afc.
 - Production store publication: blocked only on the maintainer's private signing key and store listing steps outside this repo.
 
 **Sign-off recommendation:** merge WO-008 as the v0.1.0-alpha release-readiness baseline once final-head CI is green. No WO-009 is defined; further work needs a new reviewed work order.
+
+## 9. WO-009 remediation cross-reference (2026-12-05)
+
+The adversarial deep audit (`ADVERSARIAL_AUDIT_2026-12-05.md`, commit `e78434d`) withdrew the sign-off recommendation above. WO-009 (branch `wo-009-adversarial-remediation`, tested source `af0b3eff8200264f73d6c23fdedf1396ac6e3fa3`, stacked on PR #8) closes it as follows. Every claim below names its evidence.
+
+| Deep-audit item | WO-009 fix | Evidence |
+| --- | --- | --- |
+| P1-1 SOS packs never carry GPS | Sensors foreground while mesh sheet open (`sensorsActiveForTab`); live FIX/NO FIX readout beside the SOS button | `SensorsForegroundTest`; mesh-sheet device assertion; Moto gate |
+| P1-2 Identity `.bak` silently discarded | Existence check includes AtomicFile `.bak`; `openRead()` recovers it | `MeshIdentityDeviceTest.backupOnlyIdentityIsRecoveredWithoutRotation` (Moto + emulator) |
+| P1-3 Wi-Fi listener fragile/over-exposed | Per-connection isolation, `Semaphore(4)`, 10 s timeout, pre-read length reject, old socket closed on restart, clean close on stop; bind scope documented in code (foreground window only, dynamic P2P address) | Code + Moto/emulator discovery cleanup tests |
+| P1-4 Packets dropped while VM busy | `SerialPacketProcessor` queue (64, SUSPEND) serializes inbound processing independent of UI busy state; decode/queue failures surface in mesh status | `SerialPacketProcessorTest` (serial order + overflow) |
+| P1-5 Discovery double-start leaks | Teardown-before-restart for BLE and Wi-Fi (receiver recreated per start, old server socket closed) | Code + physical start/stop cleanup test |
+| P1-6 Unscoped BLE scan + unbound radio sends | Service-UUID scan filter; dedupe by `(bearer, key)` only; BLE advertised-key recipient match and Wi-Fi explicit confirmation required (`RadioRecipientBinding`) | `RadioRecipientBindingTest`; MeshSheet confirmation dialog |
+| P1-7 Received payloads ephemeral | `refreshDecodedLedger()` decodes stored ledger entries on ready/receive; MeshSheet shows decoded summaries | `MeshVaultDeviceTest.receivedTextSosAndStandPayloadsPersistAndDecodeAfterReopen` |
+| P1-8 R8 release runtime unproven | ProGuard wholesale keeps replaced with targeted keeps; CI signs minified release APKs with a runner-ephemeral keystore and runs `tools/smoke_release_apks.py` (launch + all-tab UIAutomator navigation + pid-scoped logcat scan) on the API 35 emulator; same script passed locally on Moto | CI run `47521295956` attempt 2 (both jobs PASS, incl. "Minified release runtime gate"); Moto smoke both editions |
+| P2 dead drone/parcel + orphaned methods | Deleted (`core/drone/*`, `ParcelLayerProvider`, `refreshPersonaPrefix`, `canReceive`, `meshPeerById`, `ledgerById`, `requirePinCapacity`, `nativeAvailable/Loaded`, `AndroidMeshTransport.close()`) | Grep zero-ref; JVM/device suites green; asset verifier still passes (drone assets remain `deferred_wo006b`) |
+| P2 dead deps/permissions | Navigation3, Free billing-ktx, `ui-tooling-preview`, `FOREGROUND_SERVICE[_LOCATION]` removed; Free merged release manifest measurably BILLING/ProxyBilling/FG-free | Hygiene verifier + manifest inspection |
+| P2 phantom `ProFeature` values | Enum trimmed to the two enforced features; `hasAccess(feature)` exhaustive over them | `EntitlementSnapshotTest` + provider tests green |
+| P2 unpersisted settings | `UiPreferences` in `noBackupFilesDir` (AtomicFile, `.bak`-aware load) | `UiPreferencesTest` |
+| P2 GGUF removal trapped by entitlement | `GgufModelStore.remove()` ungated; VM removal bypasses Hound access gate; Free UI lists stored models with Remove | `GgufModelStoreTest.explicitModelRemovalWorksWithoutAccess…` |
+| P2 map-pack metadata OOM + orphans | MBTiles cumulative metadata cap 1 MiB, PMTiles cap 1 MiB; orphaned pack files listed in Map Tools and removable | `OfflineMapPackManagerTest.orphanedPackFileIsListedAndRemovable` |
+| P2 coarse-only location loop | `deriveGnssState` reports `COARSE_ONLY` distinct from `PERMISSION_REQUIRED` | `GnssStateTest` |
+| P3 BLE reassembly O(n²)/unbounded | `BleReassemblyBuffer`: ≤4 assemblies, ≤64 KiB total, 30 s TTL, linear `ByteArrayOutputStream` assembly | `BleReassemblyBufferTest` (6 tests) |
+| P3 triggers missing on migrated DBs | Guards installed `IF NOT EXISTS` in `onCreate`, `onOpen`, and both migrations | `SpatialVaultTest.reopenedVaultWithoutTriggersRegainsSecretGuards` |
+| P3 weak gates/tooling | JVM floor 200; hygiene keystore check fail-closed incl. `.pem`/`.key`/`key.properties`; CI push branches `wo-008-*`/`wo-009-*`; physical harness C:-compatible (`validate_qa_paths`, LOCALAPPDATA adb fallback) | Python suites 22 passed incl. new fail-closed/path tests; CI |
+| P3 doc overclaims | README/ARCHITECTURE/WORK_ORDERS corrected (flora, drone logs/scaffold, parcel provider, Navigation 3, sensor foreground scope, WO-005 hold superseded); this cross-reference added | Doc inspection |
+
+WO-009 evidence at tested source `af0b3ef`: seed `62afeb57…ae749ae`; Python **22 passed**; JVM **Free 256 / Pro 255** (CI artifacts re-verified: 0 fail/err/skip); unsigned release SHA-256 Free `9b0fa07b…39c62`, Pro `2925698c…658808` (locally debug-key-signed copies `ceff1787…9358` / `c8fc4fd0…53cc` used only for the Moto smoke); Moto G 2025 gate **38 Android tests/edition PASS** + distinct-PID restarts (Free `28336 → 28385`, Pro `29536 → 29580`) with embedded `SOURCE_COMMIT=af0b3ef…`; Moto minified-release smoke passed both editions; CI [`47521295956`](https://github.com/GhostMan612/HuntingDog/actions/runs/47521295956) attempt 2 PASS both jobs including the new ephemeral-signed release runtime gate (attempt 1: emulator `Process crashed` in the mesh tests, unchanged rerun passed — the recurring emulator instability, not a code assertion).
+
+Accepted residuals explicitly **out of WO-009 scope** (from the deep audit, still open for a future work order): atlas installed-DB body re-hash, `FLAG_SECURE`, deeper key-zeroing (encode-path `finally`, shared-secret zeroing), persona multi-file atomicity/TOCTOU, XXE factory feature-hardening beyond the current regex+resolver defense, `onCleared`-under-IO races, and the generic ±30-minute solunar window labelling. Native GGUF inference, two-device radio interoperability, StrongBox, live DJI control, billing checkout, and Free→Pro transfer remain unverified/deferred exactly as in §8.
