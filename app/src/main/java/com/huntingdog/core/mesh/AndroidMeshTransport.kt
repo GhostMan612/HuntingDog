@@ -126,9 +126,16 @@ class AndroidMeshTransport(
     override suspend fun stopDiscovery() {
         withContext(Dispatchers.Main.immediate) {
             generation++
-            runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(scannerCallback) }
-            runCatching { advertiserCallback?.let { bluetoothAdapter()?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
-            runCatching { gattServer?.close() }
+            if (scannerCallback != null || advertiserCallback != null || gattServer != null) {
+                val adapter = bluetoothAdapter()
+                scannerCallback?.let { callback ->
+                    runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) }
+                }
+                advertiserCallback?.let { callback ->
+                    runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
+                }
+                runCatching { gattServer?.close() }
+            }
             runCatching { gattClient?.disconnect() }
             runCatching { gattClient?.close() }
             wifiServerJob?.cancel()

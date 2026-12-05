@@ -13,7 +13,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.huntingdog.core.mesh.AndroidMeshTransport
 import com.huntingdog.core.mesh.MantlePacketCodec
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshIdentity
@@ -151,17 +150,15 @@ class MeshVaultDeviceTest {
             reference.set(ViewModelProvider(activity)[FieldViewModel::class.java])
         }
         val model = reference.get()
-        val transport = AndroidMeshTransport(context) { model.mesh.value.peerId }
+        val transport = model.meshTransport
         runBlocking {
             transport.setForeground(true)
             transport.startDiscovery(setOf(MeshBearer.BLE, MeshBearer.WIFI_DIRECT))
         }
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         runBlocking {
-            withTimeout(5000) { model.meshTransport.activeBearers.filter { it.isEmpty() }.first() }
-            transport.stopDiscovery()
+            withTimeout(5000) { transport.activeBearers.filter { it.isEmpty() }.first() }
         }
-        assertTrue(model.meshTransport.activeBearers.value.isEmpty())
         assertTrue(transport.activeBearers.value.isEmpty())
     }
 
