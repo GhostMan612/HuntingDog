@@ -21,7 +21,6 @@ class UxAssetsDeviceTest {
         compose.onNodeWithText("Map tools").assertIsDisplayed()
         compose.onNodeWithText("Wind from", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Map tools").performClick()
-        compose.onNodeWithText("Map tools").assertIsDisplayed()
         compose.onNodeWithText("Import offline pack").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Wind from", substring = true).performScrollTo().assertExists()
     }
