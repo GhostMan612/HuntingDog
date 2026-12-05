@@ -12,6 +12,8 @@ import androidx.room.TypeConverter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.huntingdog.core.recon.ReconMissionPlan
+import com.huntingdog.core.recon.ReconWaypoint
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -148,3 +150,46 @@ object VaultPolicy {
         it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
     }
 }
+
+@Entity(tableName = "drone_missions")
+data class DroneMissionEntity(
+    @PrimaryKey @ColumnInfo(name = "mission_id") val id: String,
+    @ColumnInfo(name = "name") val name: String,
+    @ColumnInfo(name = "adapter_type") val adapterType: String,
+    @ColumnInfo(name = "home_lat") val homeLat: Double,
+    @ColumnInfo(name = "home_lon") val homeLon: Double,
+    @ColumnInfo(name = "waypoints_json") val waypointsJson: String,
+    @ColumnInfo(name = "rth_altitude_m") val rthAltitudeM: Double,
+    @ColumnInfo(name = "vlos_confirmed") val vlosConfirmed: Boolean,
+    @ColumnInfo(name = "dnr_compliance_ack") val lawfulNonHuntingConfirmed: Boolean,
+    @ColumnInfo(name = "status") val status: String,
+    @ColumnInfo(name = "captured_media_json", defaultValue = "[]") val capturedMediaJson: String = "[]",
+    @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long
+)
+
+fun ReconMissionPlan.toDroneMissionEntity(): DroneMissionEntity = DroneMissionEntity(
+    id = id,
+    name = name,
+    adapterType = "DJI_WPML",
+    homeLat = homeLat,
+    homeLon = homeLon,
+    waypointsJson = Json.encodeToString(waypoints),
+    rthAltitudeM = rthAltitudeM,
+    vlosConfirmed = vlosConfirmed,
+    lawfulNonHuntingConfirmed = lawfulNonHuntingConfirmed,
+    status = "PLANNED",
+    capturedMediaJson = "[]",
+    createdAtUtc = createdAtUtc
+)
+
+fun DroneMissionEntity.toMissionPlan(): ReconMissionPlan = ReconMissionPlan(
+    id = id,
+    name = name,
+    homeLat = homeLat,
+    homeLon = homeLon,
+    waypoints = Json.decodeFromString<List<ReconWaypoint>>(waypointsJson),
+    rthAltitudeM = rthAltitudeM,
+    vlosConfirmed = vlosConfirmed,
+    lawfulNonHuntingConfirmed = lawfulNonHuntingConfirmed,
+    createdAtUtc = createdAtUtc
+)

@@ -84,6 +84,10 @@ def main() -> None:
                 "meshSheetReachableAndFreeIsReceiveOnly",
                 "meshDiscoveryCleanupOnActivityStop",
                 "mapToolsSheetHoldsSecondaryControls",
+                "versionThreeToFourMigrationPreservesPinsJournalLedgerAndSecretGuards",
+                "droneMissionPersistsAcrossReopen",
+                "reconSheetReachableAndFreeIsReadOnly",
+                "djiBridgeFailsHonestlyWhenUnconfigured",
             ):
                 if f"test={required}" not in record["device_tests"]:
                     raise RuntimeError(f"Required spatial gate did not run: {required}")

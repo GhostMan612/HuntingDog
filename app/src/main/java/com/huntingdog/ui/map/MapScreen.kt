@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.sensors.FieldTelemetry
@@ -30,6 +31,7 @@ import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.ai.HoundOrbSheet
+import com.huntingdog.ui.recon.ReconMissionSheet
 import com.huntingdog.R
 import java.util.Locale
 import java.util.UUID
@@ -48,6 +50,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
+    var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
@@ -77,11 +80,14 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
+        val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
             wind.toDoubleOrNull(), activeStandId, now, pack,
             onDrop = { lat, lon -> editing = null; dropLat = lat; dropLon = lon; sheet = true },
             onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
-            modifier = Modifier.fillMaxSize())
+            modifier = Modifier.fillMaxSize(),
+            reconWaypoints = activeRecon?.waypoints ?: emptyList(),
+            reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) })
         FloatingActionButton(onClick = { houndSheet = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
             Image(painterResource(if (nightVisionMode) R.drawable.ic_hound_voice_orb_night else R.drawable.ic_hound_voice_orb),
                 contentDescription = "Open Hound Voice Orb", modifier = Modifier.size(56.dp))
@@ -114,6 +120,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onSelectPack = { packId = it },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
+            onOpenRecon = { toolsSheet = false; reconSheet = true },
             onSelectPin = { id ->
                 toolsSheet = false
                 editing = state.pins.firstOrNull { it.id == id }
@@ -122,6 +129,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         )
     }
+    if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
@@ -157,6 +165,7 @@ private fun MapToolsSheet(
     onSelectPack: (String) -> Unit,
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
+    onOpenRecon: () -> Unit,
     onSelectPin: (String) -> Unit
 ) {
     Column(
@@ -187,6 +196,9 @@ private fun MapToolsSheet(
             TextButton(enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
             TextButton(enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
             TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onOpenRecon) { Text("Recon mission planner") }
         }
         if (orphanedFiles.isNotEmpty()) {
             Text("Orphaned pack files (not registered)", style = MaterialTheme.typography.titleMedium)

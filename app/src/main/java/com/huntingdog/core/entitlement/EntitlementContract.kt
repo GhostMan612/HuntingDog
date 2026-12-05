@@ -14,7 +14,8 @@ enum class EntitlementTier {
 
 enum class ProFeature {
     HOUND_AI_AND_VOICE_ORB,
-    SOVEREIGN_MANTLE_MESH_SYNC
+    SOVEREIGN_MANTLE_MESH_SYNC,
+    AIRCRAFT_RECON
 }
 
 data class EntitlementSnapshot(
@@ -31,6 +32,7 @@ data class EntitlementSnapshot(
         return when (feature) {
             ProFeature.HOUND_AI_AND_VOICE_ORB -> allowed
             ProFeature.SOVEREIGN_MANTLE_MESH_SYNC -> allowed
+            ProFeature.AIRCRAFT_RECON -> allowed
         }
     }
 }

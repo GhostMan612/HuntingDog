@@ -42,6 +42,12 @@ import com.huntingdog.core.mesh.QrPinPackCodec
 import com.huntingdog.core.mesh.SosBeaconPayload
 import com.huntingdog.core.mesh.StandStatusPayload
 import com.huntingdog.core.mesh.TextMessagePayload
+import com.huntingdog.core.recon.AircraftTelemetry
+import com.huntingdog.core.recon.DjiMobileSdkBridge
+import com.huntingdog.core.recon.DjiWpmlCodec
+import com.huntingdog.core.recon.ReconAircraftBridge
+import com.huntingdog.core.recon.ReconComplianceGate
+import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.entitlement.EditionEntitlementProvider
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
@@ -74,6 +80,7 @@ data class FieldState(
     val vaultLoading: Boolean = true,
     val referenceError: String? = null,
     val vaultError: String? = null,
+    val busy: Boolean = false,
     val actionError: String? = null,
     val regulations: List<ReferenceRegulation> = emptyList(),
     val lands: List<PublicLand> = emptyList(),
@@ -83,6 +90,10 @@ data class FieldState(
     val tracks: List<BreadcrumbTrack> = emptyList(),
     val mapPacks: List<OfflineMapPack> = emptyList(),
     val orphanedMapFiles: List<String> = emptyList(),
+    val droneMissions: List<ReconMissionPlan> = emptyList(),
+    val activeReconMissionId: String? = null,
+    val reconAccess: Boolean = false,
+    val reconTelemetry: AircraftTelemetry = AircraftTelemetry(),
     val notice: String? = null
 )
 
@@ -154,6 +165,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     val mesh = meshMutable.asStateFlow()
     private var meshIdentity: MeshIdentity? = null
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
+    private val reconBridge: ReconAircraftBridge = DjiMobileSdkBridge()
     private var pendingMeshBytes: ByteArray? = null
     private val nativeUnloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val incomingQueue = SerialPacketProcessor { text ->
@@ -198,6 +210,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 meshMutable.update {
                     it.copy(canSend = snapshot.hasAccess(ProFeature.SOVEREIGN_MANTLE_MESH_SYNC))
                 }
+                mutable.update {
+                    it.copy(reconAccess = snapshot.hasAccess(ProFeature.AIRCRAFT_RECON))
+                }
             }
         }
         viewModelScope.launch {
@@ -229,6 +244,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             meshTransport.capabilityMessage.collect { message ->
                 meshMutable.update { it.copy(transportMessage = message) }
             }
+        }
+        viewModelScope.launch {
+            reconBridge.telemetry.collect { telemetry -> mutable.update { it.copy(reconTelemetry = telemetry) } }
         }
         incomingQueue.start(viewModelScope)
         viewModelScope.launch {
@@ -295,6 +313,16 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 launch { repository.tracks.collect { tracks -> mutable.update { it.copy(tracks = tracks) } } }
                 launch { repository.meshPeers.collect { peers -> meshMutable.update { it.copy(peers = peers) } } }
                 launch { repository.meshLedger.collect { ledger -> meshMutable.update { it.copy(ledger = ledger) } } }
+                launch {
+                    repository.droneMissions.collect { missions ->
+                        mutable.update { current ->
+                            val active = current.activeReconMissionId
+                                ?.takeIf { id -> missions.any { it.id == id } }
+                                ?: missions.firstOrNull()?.id
+                            current.copy(droneMissions = missions, activeReconMissionId = active)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -751,6 +779,76 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setActiveReconMission(id: String) {
+        mutable.update { it.copy(activeReconMissionId = id) }
+    }
+
+    fun saveReconMission(plan: ReconMissionPlan) = fileOperation {
+        val repository = checkNotNull(vault) { "Encrypted vault unavailable" }
+        check(entitlement.snapshot.value.hasAccess(ProFeature.AIRCRAFT_RECON)) {
+            "Aircraft recon planning requires Pro or an active eligible trial"
+        }
+        val gate = ReconComplianceGate.evaluate(
+            plan, ReconComplianceGate.activeSeasonTitles(state.value.regulations),
+            reconBridge.telemetry.value.batteryPercent
+        )
+        check(gate.allowed) { gate.reasons.joinToString("; ") }
+        repository.saveDroneMission(plan)
+        mutable.update {
+            it.copy(
+                activeReconMissionId = plan.id,
+                notice = gate.dnrWarning?.let { warning -> "$warning Mission saved to the encrypted vault." }
+                    ?: "Mission saved to the encrypted vault."
+            )
+        }
+    }
+
+    fun exportReconMission(plan: ReconMissionPlan, uri: Uri) = fileOperation {
+        check(entitlement.snapshot.value.hasAccess(ProFeature.AIRCRAFT_RECON)) {
+            "Aircraft recon planning requires Pro or an active eligible trial"
+        }
+        val gate = ReconComplianceGate.evaluate(
+            plan, ReconComplianceGate.activeSeasonTitles(state.value.regulations),
+            reconBridge.telemetry.value.batteryPercent
+        )
+        check(gate.allowed) { gate.reasons.joinToString("; ") }
+        val bytes = DjiWpmlCodec.encode(
+            plan, ReconComplianceGate.activeSeasonTitles(state.value.regulations),
+            reconBridge.telemetry.value.batteryPercent
+        )
+        requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri, "wt")).use {
+            it.write(bytes)
+        }
+        mutable.update {
+            it.copy(
+                notice = gate.dnrWarning?.let { warning ->
+                    "$warning WPML mission exported. Import it into DJI Pilot 2 / RC; no aircraft was connected and nothing was flown."
+                } ?: "WPML mission exported. Import it into DJI Pilot 2 / RC; no aircraft was connected and nothing was flown."
+            )
+        }
+    }
+
+    fun deleteDroneMission(id: String) = fileOperation {
+        val repository = checkNotNull(vault) { "Encrypted vault unavailable" }
+        repository.deleteDroneMission(id)
+        mutable.update { current ->
+            current.copy(
+                activeReconMissionId = if (current.activeReconMissionId == id) null else current.activeReconMissionId,
+                notice = "Recon mission deleted from the encrypted vault."
+            )
+        }
+    }
+
+    fun connectReconAircraft() = fileOperation {
+        reconBridge.connect().getOrThrow()
+        mutable.update { it.copy(notice = "DJI aircraft connected.") }
+    }
+
+    fun abortRecon() = fileOperation {
+        reconBridge.abortAndReturnToHome().getOrThrow()
+        mutable.update { it.copy(notice = "Return-to-home commanded.") }
+    }
+
     fun exportSpatial(uri: Uri, gpx: Boolean, includePrivate: Boolean) = fileOperation {
         val snapshot = state.value
         check(!snapshot.vaultLoading && snapshot.vaultError == null)
@@ -765,12 +863,15 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun fileOperation(action: suspend () -> Unit) {
         viewModelScope.launch {
+            mutable.update { it.copy(busy = true) }
             try {
                 withContext(Dispatchers.IO) { action() }
                 mutable.update { it.copy(actionError = null) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 mutable.update { it.copy(actionError = "File operation rejected: ${failure.message?.take(160) ?: "invalid file"}. Vault data was not reset.") }
+            } finally {
+                mutable.update { it.copy(busy = false) }
             }
         }
     }
@@ -778,6 +879,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private fun operation(onSaved: () -> Unit = {}, action: suspend (VaultRepository) -> Unit) {
         val repository = vault ?: return
         viewModelScope.launch {
+            mutable.update { it.copy(busy = true) }
             try {
                 withContext(Dispatchers.IO) { action(repository) }
                 mutable.update { it.copy(actionError = null) }
@@ -786,6 +888,8 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 throw cancelled
             } catch (_: Exception) {
                 mutable.update { it.copy(actionError = "Could not save the change. Check the fields; existing vault data has not been reset.") }
+            } finally {
+                mutable.update { it.copy(busy = false) }
             }
         }
     }

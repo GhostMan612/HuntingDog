@@ -17,7 +17,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.huntingdog.R
 import com.huntingdog.core.map.*
+import com.huntingdog.core.recon.ReconWaypoint
 import com.huntingdog.data.atlas.PublicLand
 import com.huntingdog.data.vault.*
 import kotlinx.serialization.json.*
@@ -53,7 +55,9 @@ fun NativeMapCanvas(
     styleJson: String, pins: List<VaultPin>, tracks: List<BreadcrumbTrack>, lands: List<PublicLand>,
     night: Boolean, wind: Double?, activeStandId: String?, now: Long,
     pack: OfflineMapPack?,
-    onDrop: (Double, Double) -> Unit, onSelect: (String) -> Unit, modifier: Modifier = Modifier
+    onDrop: (Double, Double) -> Unit, onSelect: (String) -> Unit, modifier: Modifier = Modifier,
+    reconWaypoints: List<ReconWaypoint> = emptyList(),
+    reconHome: GeoCoordinate? = null
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -123,10 +127,15 @@ fun NativeMapCanvas(
                 val bitmap = BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))
                 if (bitmap != null) style.addImage(PinIconCatalog.symbolImageId(type), bitmap)
             }
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_pin_drone)?.let {
+                style.addImage("recon-drone", it)
+            }
             style.addSource(GeoJsonSource("vault-pins"))
             style.addSource(GeoJsonSource("public-lands"))
             style.addSource(GeoJsonSource("scent-cone"))
             style.addSource(GeoJsonSource("vault-tracks"))
+            style.addSource(GeoJsonSource("recon-points"))
+            style.addSource(GeoJsonSource("recon-path"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
@@ -136,7 +145,11 @@ fun NativeMapCanvas(
             style.addLayer(CircleLayer("tactical-pins", "vault-pins").withProperties(
                 circleColor(Expression.get("color")), circleRadius(8f),
                 circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
+            style.addLayer(LineLayer("recon-path-line", "recon-path").withProperties(
+                lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(3f)))
             style.addLayer(SymbolLayer("tactical-pin-symbols", "vault-pins").withProperties(
+                iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             loaded = style
             failure = null
@@ -171,6 +184,33 @@ fun NativeMapCanvas(
         val stand = pins.firstOrNull { it.id == activeStandId && it.type == PinType.STAND_BLIND }
         style.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(
             if (stand != null && wind != null && wind.isFinite()) WindConeGeometry.geoJson(stand.lat, stand.lon, wind) else collection(emptyList()))
+    }
+    LaunchedEffect(loaded, reconWaypoints, reconHome) {
+        val style = loaded ?: return@LaunchedEffect
+        val pointFeatures = mutableListOf<JsonObject>()
+        reconHome?.let { home ->
+            pointFeatures += feature(point(home.lat, home.lon), buildJsonObject { put("icon", "recon-drone") })
+        }
+        reconWaypoints.forEach { waypoint ->
+            pointFeatures += feature(point(waypoint.lat, waypoint.lon), buildJsonObject { put("icon", "recon-drone") })
+        }
+        style.getSourceAs<GeoJsonSource>("recon-points")?.setGeoJson(collection(pointFeatures))
+        val pathPoints = reconHome?.let { listOf(it) }.orEmpty() + reconWaypoints.map { GeoCoordinate(it.lat, it.lon) }
+        val pathFeature = if (pathPoints.size >= 2) {
+            listOf(
+                feature(
+                    buildJsonObject {
+                        put("type", "LineString")
+                        put("coordinates", buildJsonArray {
+                            pathPoints.forEach { coordinate -> add(buildJsonArray { add(coordinate.lon); add(coordinate.lat) }) }
+                        })
+                    }
+                )
+            )
+        } else {
+            emptyList()
+        }
+        style.getSourceAs<GeoJsonSource>("recon-path")?.setGeoJson(collection(pathFeature))
     }
     Box(modifier) {
         if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
