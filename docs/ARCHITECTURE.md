@@ -11,8 +11,8 @@
    - `app/src/pro/` compiles `EntitlementTier.LIFETIME_PRO` with zero billing dependencies or paywall UI.
    - Free and Pro have separate sandboxes and Keystore keys. Plan explicit, authenticated encrypted vault transfer; do not assume shared app data or expose an untested transfer flow.
 3. **Narrow Hardware & External Interfaces**
-   - `HoundAiEngine`: Wraps on-device `llama.cpp` GGUF + KV-prefix caching (`filesDir/persona/{soul,intent,memory}.md`) + deterministic tool-calling router for the Hound Voice Orb.
-   - `MantleMeshTransport`: Wraps Sovereign Mantle CBOR/Ed25519 offline sync over BLE, Wi-Fi Direct, QR pin-pack export, and Meshtastic LoRa.
+   - `HoundAiEngine`: Narrow `LlamaRuntimeBridge` boundary for an optional native `llama.cpp` adapter (not bundled; native GGUF inference and ≤500 ms prefill remain unverified) plus deterministic offline rule/FTS tools and the Hound Voice Orb. Persona Markdown lives in app-private `noBackupFilesDir/persona/{soul,intent,memory}.md` (not SQLCipher-encrypted).
+   - `MantleMeshTransport`: Sovereign Mantle canonical-CBOR Ed25519/X25519 packets over QR text packs, BLE GATT/advertising, and Wi-Fi Direct discovery/transfer behind a foreground-only Android boundary. Meshtastic LoRa is not implemented, and two-device radio range/interoperability remain unverified.
    - Existing `DroneController`/DJI/simulator types are scaffold only, not a shipping aircraft capability. Aircraft work is excluded from WO-002; autonomous hunting/recovery recon is deferred. Season warnings and acknowledgments do not confer legal clearance.
    - `ParcelLayerProvider`: Serves free PAD-US / MN DNR WMA public-land vector tiles plus pluggable commercial parcel/owner providers for Pro users.
 4. **Field UX Restraint**
@@ -32,9 +32,10 @@
   and bulk import enforce caps inside Room transactions; editing at capacity is
   allowed. Inactive/expired trial snapshots do not grant unlimited capacity.
 - Room schema v2 adds encrypted breadcrumb storage through a non-destructive v1
-  migration. The SQLCipher factory, Keystore envelope and secret-spot triggers
-  remain unchanged. Android tests verify migration retention and encrypted
-  pin-edit/track round trips.
+  migration, and v3 adds Sovereign Mantle `mesh_peers`/`mesh_ledger` through a
+  non-destructive v2→v3 migration. The SQLCipher factory, Keystore envelope and
+  secret-spot triggers remain unchanged. Android tests verify migration
+  retention and encrypted pin-edit/track round trips.
 - GPX/GeoJSON exchange is not the planned encrypted vault/edition transfer.
   Standard exports filter private/secret locations; an explicit one-export UI
   confirmation permits plaintext private spatial files. It never changes the
@@ -72,7 +73,8 @@
   gate checks the actual visible tab/night state, app-UID-scoped logs, source/APK
   hashes, live GNSS/sensor evidence and teardown. PNG/XML/logs stay gitignored;
   the generated Markdown report may be committed after the tested source commit.
-  WO-005 still requires user audit and explicit acceptance.
+  WO-004 was accepted and PR #3 merged at `fbb701e`; later work orders followed
+  the same tested-source → evidence-commit pattern.
 
 ## Planned Free-to-Pro Vault Transfer (Not Implemented or Exposed)
 
