@@ -37,9 +37,11 @@ jobs:
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
-        run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest
+        run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease
       - name: Require at least 25 passing JVM cases in each edition
         run: python3 tools/verify_jvm_results.py
+      - name: Verify release hygiene in both editions
+        run: python3 tools/verify_release_hygiene.py
       - name: Reject Play Billing in Pro
         shell: bash
         run: |

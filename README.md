@@ -2,7 +2,7 @@
 
 **Your personal outdoors companion** (`GhostMan612/HuntingDog`)
 
-Hunting Dog is an offline-first native Kotlin Android outdoors reference and encrypted field-journal app. WO-003 adds a MapLibre map, local PMTiles/MBTiles, tactical pins, manual-wind scent estimates, trap timers, and GPX/GeoJSON exchange to the Minnesota atlas and private vault. Mesh communications and on-device AI remain later work orders. Autonomous hunting/recovery recon is excluded.
+Hunting Dog is an offline-first native Kotlin Android outdoors reference and encrypted field-journal app. WO-003 adds a MapLibre map, local PMTiles/MBTiles, tactical pins, manual-wind scent estimates, trap timers, and GPX/GeoJSON exchange to the Minnesota atlas and private vault. WO-005 adds the Hound voice orb with deterministic offline tools (native GGUF inference remains an explicitly unverified boundary), WO-006 adds Sovereign Mantle signed/encrypted mesh packets over QR/BLE/Wi-Fi Direct (two-device radio performance remains unverified), and WO-007 wires all bundled manifest assets with a restrained Map. Autonomous hunting/recovery recon is excluded.
 
 ## Dual-Edition Commercial Flavors
 
@@ -21,8 +21,10 @@ checksum-verified distribution; no global Gradle installation is needed.
 
 ```bash
 python3 etl/build_mn_seed.py --verify-reproducible
+python3 tools/verify_assets_manifest.py
 ./gradlew testFreeDebugUnitTest testProDebugUnitTest
-./gradlew assembleFreeDebug assembleProDebug
+./gradlew assembleFreeDebug assembleProDebug assembleFreeRelease assembleProRelease
+python3 tools/verify_release_hygiene.py
 ```
 
 In PowerShell:
@@ -35,7 +37,8 @@ python etl/build_mn_seed.py --verify-reproducible
 
 The optional shell helper keeps Gradle/Android user caches, native/JVM temp
 files, and Kotlin daemon state in ignored directories under this checkout;
-on `D:\HuntingDog-WO002` they stay on D:. It changes only the current shell.
+on this canonical `C:\HuntingDog` checkout they stay on C: (the D: checkout is
+a pre-reconciliation backup). It changes only the current shell.
 
 CI runs two identical seed builds, JVM reference/query/privacy/entitlement tests,
 both app and instrumentation builds, a Pro billing dependency check, and a
@@ -83,15 +86,18 @@ or hardware-backed/StrongBox protection; WO-004 remains separate.
   Backups are disabled. Uninstalling may permanently destroy vault access.
 - Secret spots are normalized to private storage, guarded by SQL triggers,
   and unconditionally excluded at mesh query and export-policy boundaries.
-  Mesh transport, media import/EXIF processing, and encrypted cross-edition
-  transfer are not implemented or exposed.
+  Sovereign Mantle mesh (WO-006) is implemented for QR/BLE/Wi-Fi Direct with
+  Ed25519/X25519 CBOR packets; media import/EXIF processing and encrypted
+  cross-edition transfer are not implemented or exposed.
 - The old Free trial provider remains a scaffold only. No activation or
   checkout is exposed; restart/expiry/clock-change eligibility gates are still
   required before production entitlements. Pro contains no Play Billing.
 
 WO-002 was explicitly accepted and PR #1 merged at `72b3bcf`. WO-003 was then
-accepted and PR #2 merged at `2184489`. WO-004 physical Moto G (2025) / Keystore
-validation is authorized from that baseline; WO-005 remains on hold pending audit.
+accepted and PR #2 merged at `2184489`; WO-004 was accepted and PR #3 merged at
+`fbb701e`; WO-005 was accepted and PR #4 merged at `631fa79`; WO-006 was accepted
+and PR #5 merged at `55344b3`; WO-007 was accepted and PR #6 merged at `485807f`.
+WO-008 final audit/release work proceeds from that baseline.
 
 ## Field Sensors and Physical QA (WO-004)
 
@@ -138,7 +144,8 @@ separately; normal UI SQL errors and all fatal/native-link errors fail the gate.
 Raw PNG/XML/log evidence stays gitignored in `artifacts/device_qa/moto_g_2025/`.
 Only the generated summary/provenance report at `docs/DEVICE_QA_MOTO_G_2025.md`
 is committed after observing the real device. A report-only commit may follow
-the exact source/APK commit named in that report. **WO-005 remains on hold.**
+the exact source/APK commit named in that report. WO-004 was accepted and
+PR #3 merged at `fbb701e`.
 
 Physical result: [Moto G (2025) evidence report](docs/DEVICE_QA_MOTO_G_2025.md),
 tested source `ecea3bf`. Both editions passed 24 device tests, real restart and
@@ -167,7 +174,8 @@ Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
 - Long-press or use **Drop pin**; tap a pin/list entry to edit. All nine tactical
   types, bearing, visibility and trap intervals are supported. New pins are private.
   Secret spots cannot be reclassified after storage. All pin/track data stays in
-  SQLCipher; the v1→v2 Room migration adds encrypted breadcrumb storage.
+  SQLCipher; Room v1→v2 adds encrypted breadcrumb storage and v2→v3 adds
+  Sovereign Mantle peer/ledger tables, both non-destructively.
 - Enter wind **from** degrees manually and select a stand for a downwind scent
   estimate (45° spread, 250 m). No live weather or sensor accuracy is implied.
   Trap timestamps are UTC milliseconds: default interval 24 h; due-soon begins at

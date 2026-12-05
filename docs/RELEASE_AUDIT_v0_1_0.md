@@ -1,0 +1,94 @@
+# WO-008 — Hostile Read-Only Audit & Release Readiness (v0.1.0-alpha)
+
+**Verdict: PASS for unsigned release verification. No blocking findings. No real release keystore exists in git; store publication still requires a separately held production signing key.**
+
+- Tested app source: `1ec2afcbf7c99c304fd37142c462a4eda83a0c1c` (debug/Moto), release APK hashes below. Documentation-only follow-up commits are not claimed as installed.
+- Canonical checkout: `C:\HuntingDog`, restart baseline merged PR #6 (`485807f`).
+- Method: skeptical code/config/doc inspection plus full local and CI gates. Every claim below names its evidence.
+
+## 1. Encryption and key management — PASS
+
+| Control | Evidence |
+| --- | --- |
+| Vault key random, wrapped, AAD-bound | `VaultKeyStore.kt`: 32-byte `SecureRandom` password, AndroidKeystore AES-GCM, `updateAAD(alias)`, envelope `1‖IV‖ciphertext` in `noBackupFilesDir`, `password.fill(0)` on failure paths and in `PreservingCipherFactory.close()` (`VaultDatabase.kt`). |
+| No silent reset | `PreservingCipherFactory` corruption handler throws `IllegalStateException` and retains original data; `VaultKeyStore` errors when a wrapped key is missing/corrupt instead of recreating (`missingWrappedKeyNeverSilentlyCreatesANewVaultKey`, tamper test). |
+| Wrong-key / plaintext rejection | `VaultDeviceTest.wrongKeyAndPlainSqliteCannotReadOrDestroyVault` on emulator + Moto. |
+| Mesh identity keys | `AndroidMeshIdentityStore` (`MeshIdentityStore.kt`): independent Ed25519/X25519 seeds encrypted with a Keystore AES-GCM key in `noBackupFilesDir/mesh_identity.json`; v2 binds `updateAAD(ALIAS)`, v1 files migrate in place without losing identity; seeds `fill(0)` after use; `MeshIdentity.toString()` redacts private keys. |
+| No hardcoded secrets / logging | Grep over `app/src/main/java`: no API keys/passphrases/hardcoded passwords, no `Log.*`/`println` of key material. Only key-variable names in `VaultKeyStore`/`VaultDatabase`/`MeshIdentityStore`. |
+
+Residual notes (non-blocking):
+
+- `VaultDatabase.open()` zeroes the SQLCipher password copy on builder failure and on close; the caller-supplied `key` array in tests is the caller's responsibility (production path loads from `VaultKeyStore`).
+- Mesh identity private seeds exist transiently as `ByteArray`s inside `MeshIdentity`/`seedBytesForStorage()`; they are never logged or serialized to disk in plaintext.
+
+## 2. Backup, extraction and network surface — PASS
+
+| Control | Evidence |
+| --- | --- |
+| Backup disabled | `AndroidManifest.xml`: `allowBackup=false`, `fullBackupContent=false`, `dataExtractionRules=@xml/data_extraction_rules`. |
+| Extraction blocked both paths | `res/xml/data_extraction_rules.xml`: `cloud-backup` and `device-transfer` exclude root/file/database/sharedpref/external. Device test `applicationDisablesBackup`. |
+| Cleartext off | `usesCleartextTraffic=false`; release hygiene verifier asserts it in merged manifests. |
+| Map resource allowlist | `NativeMapCanvas` `FileSource.setResourceTransform` passes only `asset://`, `file://`, `pmtiles://file://`, `mbtiles:///`; everything else is rewritten to a blocked asset. Bundled styles contain no remote glyphs/sprites/tiles. |
+| Model downloads | `GgufModelStore`: credential-free HTTPS only, direct 200 (no redirects), `Accept-Encoding: identity`, 30 s connect/per-read timeouts (no total-call timeout), expected-size + `GGUF` magic + SHA-256 verified before atomic move into `noBackupFilesDir/models/`; re-verified before load. No placeholder URLs or weights in git (`*.gguf` ignored; none tracked). |
+| App network endpoints | Grep finds only the GPX namespace constant (`http://www.topografix.com/GPX/1/1`, an identifier, not a fetch), the MN DNR LakeFinder `https://` link opened by user action, and the HTTPS model downloader. `INTERNET` permission exists solely for the opt-in model download. |
+| Debug deep link isolation | `huntingdog://verify` intent filter exists only in `app/src/debug/AndroidManifest.xml`. `verify_release_hygiene.py` fails if it (or `android:scheme="huntingdog"`) appears in merged `freeRelease`/`proRelease` manifests — **passed** on the local unsigned release builds. |
+
+## 3. Dual-edition store isolation — PASS
+
+- `app/build.gradle.kts`: `com.android.billingclient:billing-ktx:7.1.1` is `freeImplementation` only; `pro` flavor has its own `EditionEntitlementProvider` (`LIFETIME_PRO`) and no billing source files (`app/src/pro/**` inspected; only entitlement provider + launcher icons).
+- CI dependency gate (`grep billingclient` on `proDebugRuntimeClasspath`) passes; `verify_release_hygiene.py` additionally asserts zero `com.android.vending.BILLING` permission and zero `com/android/billingclient` dex markers in the **pro release unsigned APK** — passed locally and in CI.
+- Trial activation/checkout UI is not exposed in either edition (Free settings text + scaffold provider unchanged); expired/expiry-less trial snapshots fail closed in `hasAccess(...)`.
+
+## 4. SQL, XXE, privacy and concurrency — PASS
+
+- **Parameterized SQL only:** Room `@Query` bind parameters (`:id`, `:peerId`, …) and `rawQuery(sql, args)` in `AndroidAtlas`; `execSQL` appears only with constant DDL/trigger strings. Grep found no string-concatenated/interpolated SQL. Atlas FTS input is tokenized/quoted/bounded by `AtlasRepository.ftsExpression` (8 terms, length-capped), covered by injection tests.
+- **XXE:** `SpatialExchangeCodec.importGpx` rejects `DOCTYPE`/`ENTITY` before parsing, installs throwing entity resolvers on both SAX and DOM parsers, sets `isExpandEntityReferences=false`, and bounds size/depth/element counts. Output encoding is manual string building.
+- **Secret/private exclusion (defense in depth):** `VaultPolicy.forStorage` normalization + `meshExport` filter; `MESH_CANDIDATES_SQL` exclusion; INSERT/UPDATE/retype SQLite triggers; `SpatialExchangeCodec` standard-export filtering; `MantlePacketCodec.encodePinShare`/`decodePin` rejection; `VaultRepository.recordReceivedMeshPacket` rejection. Device/JVM tests cover caller-controlled visibility bypass attempts.
+- **Lifecycle cleanup / no background leaks:** `FieldSensorRepository` registers only with a foreground subscriber (`awaitClose` + `finally` both release sensors/location/GNSS; GNSS unregister wrapped in `runCatching` on both paths); voice bridge stops on `ON_STOP`/dismiss/`onCleared`; mesh transport stops on activity stop, sheet dismiss, and `onCleared`, and `stopDiscovery` no longer touches Bluetooth when never started. Device tests assert zero registrations/resources after stop.
+
+## 5. Doc-vs-code reconciliation — PASS after WO-008 fixes
+
+Remediated during this audit:
+
+- `README.md`: updated WO-003-era claims (mesh/AI “remain later”, WO-005 on hold, v1→v2 only) to the accepted WO-004→007 history, mesh/AI boundaries, Room v3, canonical C: checkout, and release/asset verification commands.
+- `docs/ARCHITECTURE.md`: `HoundAiEngine` now describes the narrow runtime bridge (native adapter not bundled) and no-backup persona path; `MantleMeshTransport` no longer claims Meshtastic LoRa; Room v3 and WO-004 acceptance corrected.
+- `docs/WORK_ORDERS.md`: WO-006/WO-007 results marked accepted with merge commits; WO-008 authorization/scope/exit recorded.
+
+Verified still accurate: seed counts/hashes (4 seasons, 3 fishing, 2 lands, 4 guides; SHA-256 `62afeb57…`), fail-closed **Verify with MN DNR** labels, WO-004 Moto receipt (TEE raw level 1, StrongBox not advertised), WO-005 native-boundary honesty, WO-006 two-device radio boundary, WO-007 deferred drone assets. No placeholder URLs, dead assets, or overclaimed capabilities were found.
+
+## 6. Release builds (R8) — PASS (unsigned)
+
+- `release` buildType: `isMinifyEnabled=true`, `isShrinkResources=true`, default optimize file + `app/proguard-rules.pro` keeping Room, SQLCipher JNI, kotlinx.serialization, BouncyCastle, and MapLibre bridges.
+- Local extrema: `assembleFreeRelease` + `assembleProRelease` **BUILD SUCCESSFUL**; `lintVital*Release` passed; `verify_release_hygiene.py` passed (`Release hygiene verification passed`).
+- No signing config and no tracked `.jks`/`.keystore` (`git ls-files` clean; hygiene script enforces). Store upload still requires the maintainer's private production key, kept outside git.
+
+| Unsigned release APK (tested source `1ec2afc`) | SHA-256 |
+| --- | --- |
+| Free release | `85fc9ae63d14e3e924cda8a083114215e7e2a579160ee9a43f52b6a0888e3cec` |
+| Pro release | `616bc217b2bae8be8f34d5e3791f0cf18ab1fac4adf5205caac598eb0dff1d95` |
+
+## 7. Test evidence
+
+| Gate | Result |
+| --- | --- |
+| Seed reproducibility | PASS — `62afeb579ae9714503db0efa578ebef79afc1189a4f2ad0334d6801452e749ae` |
+| Python suites | **15 passed** (evidence parser 5 + assets 5 + release hygiene 5) |
+| Asset verifier | PASS — zero dead assets |
+| JVM | **Free 237 / Pro 236**, zero failures/errors/skips |
+| Debug + instrumentation builds | PASS (both editions) |
+| Release R8 builds | PASS (both editions, unsigned) |
+| Release hygiene | PASS locally and in CI |
+| PR CI (tested source) | [`47505880296`](https://github.com/GhostMan612/HuntingDog/actions/runs/47505880296) attempt 3 PASS both jobs; downloaded artifacts re-verified locally (Free 237 / Pro 236 JVM, 35 emulator tests/edition on API 35, distinct-PID restarts Free `4862 → 4899`, Pro `5424 → 5463`). Attempt 1 failed on transient lint dependency resolution (`lintVitalAnalyzeFreeRelease` could not resolve Groovy/Kotlin-reflect/httpclient POMs); attempt 2's emulator process crashed during `MeshVaultDeviceTest`; the unchanged failed-job rerun (attempt 3) passed `android-vault`. |
+| Moto G 2025 | **35 Android tests/edition PASS** + distinct-PID restarts (Free `28383 → 28442`, Pro `30499 → 30568`) |
+
+Local Moto evidence (gitignored): `artifacts/wo008/moto-android-results-1ec2afc.json` SHA-256 `29b980c68db6f604a3bad63d813453ea97fc4f94ff7108c3842863b18fb8aed3`; provenance `artifacts/wo008/moto-provenance-1ec2afc.json` SHA-256 `cd1f5793e21dececcae24d526e8c23c3497a5265b375e9e4538518ae3969c7d2`. Debug APK hashes: Free `206b05e0c9b48e82a8328e7484ec3c6dc27471f285802f734f51535339138f4c`, Pro `c30d588f9618744622c51cb1630f2933dbc172c4f716c185c890e219565dc560` (debug signer `4f10c749…fd6361`, local only).
+
+## 8. Explicitly unverified / deferred (unchanged)
+
+- Native `llama.cpp` GGUF inference, cold/warm prefill latency, and peak memory: **not tested** (no bundled runtime/weights).
+- Two-device BLE/Wi-Fi Direct range/interoperability: **not tested** (one-device Moto start/stop/capability only).
+- StrongBox vault keys: **not advertised/used** (TEE `TRUSTED_ENVIRONMENT`, raw 1).
+- Live DJI aircraft control/telemetry and autonomous recon: **deferred** (WO-006B); drone assets remain `deferred_wo006b`.
+- Production store publication: blocked only on the maintainer's private signing key and store listing steps outside this repo.
+
+**Sign-off recommendation:** merge WO-008 as the v0.1.0-alpha release-readiness baseline once final-head CI is green. No WO-009 is defined; further work needs a new reviewed work order.
