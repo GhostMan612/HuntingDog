@@ -133,6 +133,9 @@ class MeshVaultDeviceTest {
         compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()
         if (BuildConfig.IS_PRO_EDITION) {
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Create text pack").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("Create text pack").assertExists()
         } else {
             compose.waitUntil(5000) {
