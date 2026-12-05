@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -137,7 +138,7 @@ class MeshVaultDeviceTest {
             compose.waitUntil(5000) {
                 compose.onAllNodesWithText("Free receive-only", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Free receive-only", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Free receive-only", substring = true).performScrollTo().assertIsDisplayed()
         }
     }
 

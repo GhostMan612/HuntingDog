@@ -163,8 +163,10 @@ abstract class VaultDatabase : RoomDatabase() {
                         override fun migrate(db: SupportSQLiteDatabase) {
                             db.execSQL("""CREATE TABLE IF NOT EXISTS mesh_peers (
                                 peer_id TEXT NOT NULL PRIMARY KEY, display_name TEXT NOT NULL,
-                                ed25519_pubkey_hex TEXT NOT NULL UNIQUE, x25519_pubkey_hex TEXT NOT NULL,
+                                ed25519_pubkey_hex TEXT NOT NULL, x25519_pubkey_hex TEXT NOT NULL,
                                 last_seen_utc INTEGER, trust_level TEXT NOT NULL)""")
+                            db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_mesh_peers_ed25519
+                                ON mesh_peers(ed25519_pubkey_hex)""")
                             db.execSQL("""CREATE TABLE IF NOT EXISTS mesh_ledger (
                                 packet_id TEXT NOT NULL PRIMARY KEY, sender_peer_id TEXT NOT NULL,
                                 packet_type TEXT NOT NULL CHECK(packet_type IN ('PIN_SHARE', 'TEXT_MSG', 'SOS_BEACON', 'STAND_STATUS')),
