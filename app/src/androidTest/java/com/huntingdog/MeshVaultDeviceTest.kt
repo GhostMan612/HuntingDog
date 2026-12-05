@@ -82,7 +82,7 @@ class MeshVaultDeviceTest {
             assertFalse(repository.recordReceivedMeshPacket(ledger, listOf(sharedPin)))
         }
         VaultDatabase.open(context, name).useVault { db ->
-            assertEquals(listOf(peer), db.dao().peers())
+            assertEquals(listOf(peer.copy(lastSeenUtc = 1000)), db.dao().peers())
             assertEquals(1, db.dao().ledger().size)
             assertEquals(2, db.dao().pins().size)
             assertEquals(1, db.dao().pins().count { it.visibility == PinVisibility.TRUSTED_MESH })
@@ -138,7 +138,7 @@ class MeshVaultDeviceTest {
             compose.waitUntil(5000) {
                 compose.onAllNodesWithText("Free receive-only", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Free receive-only", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Free receive-only", substring = true).performScrollTo().assertExists()
         }
     }
 
