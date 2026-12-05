@@ -66,6 +66,7 @@
 - **Radio boundary**: BLE and Wi-Fi Direct are foreground-only with lifecycle cleanup. A one-device Moto run may verify discovery start/cleanup and capability reporting; it does not establish two-device range or interoperability unless separately tested between two physical devices.
 - **Excluded**: Live DJI Mobile SDK control/telemetry and autonomous hunting/recovery recon remain deferred to WO-006B or a separate reviewed work order. Existing aircraft scaffold types are not a shipping capability or legal clearance.
 - **Exit Criteria**: Authenticated mesh round-trip and tamper/replay rejection tests green; secret spots excluded even under caller-controlled visibility; Room v2→v3 migration preserves encrypted vault data; both editions' JVM/Android suites and Draft PR CI pass; physical Moto verification is recorded honestly. WO-007 remains held pending audit.
+- **Result (pending audit)**: Tested source `61ee76f` passed Free 231 / Pro 230 JVM cases, both editions' debug/instrumentation APK builds, PR CI `47492077511` (both jobs, all artifacts retained), and 34 Android cases per edition plus distinct-PID restart proofs on Moto `ZT4222BMWN` / API 36 / arm64. Draft PR #5 remains open. Two-device BLE/Wi-Fi Direct range and interoperability were **not** verified. See the [verified evidence receipt](MESH_DEVICE_QA_MOTO_G_2025.md).
 
 ## WO-007: Phase 4 UX Restraint & Manifest Asset Pass
 - **Scope**: Inspect device screenshots, move secondary toggles to Settings, replace procedural vector placeholders with final manifest icons/micro-SFX, strip all dead assets.
