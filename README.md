@@ -2,7 +2,7 @@
 
 **Your personal outdoors companion** (`GhostMan612/HuntingDog`)
 
-Hunting Dog is an offline-first native Kotlin Android outdoors reference and encrypted field-journal app. WO-003 adds a MapLibre map, local PMTiles/MBTiles, tactical pins, manual-wind scent estimates, trap timers, and GPX/GeoJSON exchange to the Minnesota atlas and private vault. WO-005 adds the Hound voice orb with deterministic offline tools (native GGUF inference remains an explicitly unverified boundary), WO-006 adds Sovereign Mantle signed/encrypted mesh packets over QR/BLE/Wi-Fi Direct (two-device radio performance remains unverified), and WO-007 wires all bundled manifest assets with a restrained Map. Autonomous hunting/recovery recon is excluded.
+Hunting Dog is an offline-first native Kotlin Android outdoors reference and encrypted field-journal app. WO-003 adds a MapLibre map, local PMTiles/MBTiles, tactical pins, manual-wind scent estimates, trap timers, and GPX/GeoJSON exchange to the Minnesota atlas and private vault. WO-005 adds the Hound voice orb with deterministic offline tools (WO-010 later bundled a native llama.cpp GGUF bridge with measured Moto G inference — see docs/AI_BENCHMARK_MOTO_G_2025.md), WO-006 adds Sovereign Mantle signed/encrypted mesh packets over QR/BLE/Wi-Fi Direct (two-device radio performance remains unverified), and WO-007 wires all bundled manifest assets with a restrained Map. Autonomous hunting/recovery recon is excluded.
 
 ## Dual-Edition Commercial Flavors
 

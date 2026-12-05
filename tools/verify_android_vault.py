@@ -60,7 +60,7 @@ def main() -> None:
             record = {"edition": edition, "application_id": app_id, "status": "running"}
             results["editions"].append(record)
             record["device_tests"] = instrumentation(
-                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest", minimum_tests=35
+                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest,com.huntingdog.LlamaBenchmarkDeviceTest", minimum_tests=35
             )
             for required in (
                 "localMbtilesActuallyRendersRasterPixelsWithoutNetwork",
