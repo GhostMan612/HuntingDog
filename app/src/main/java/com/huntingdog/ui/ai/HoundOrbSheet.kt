@@ -47,7 +47,7 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
             if (!state.access) {
                 Text(HoundToolRouter.CAPABILITY_SUMMARY)
             } else {
-                Text("Offline deterministic tools • no native GGUF inference. Explicit commands can write private pins, journal notes or preferences.")
+                Text("Offline deterministic tools plus optional native GGUF inference when a model is loaded. Explicit commands can write private pins, journal notes or preferences.")
                 Text(HoundToolRouter.HELP)
                 OutlinedTextField(prompt, { prompt = it.take(16_384) }, label = { Text("Ask Hound / review transcript") }, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                 Button(enabled = prompt.isNotBlank() && !state.busy, onClick = {

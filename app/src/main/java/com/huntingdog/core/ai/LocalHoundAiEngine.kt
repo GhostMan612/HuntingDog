@@ -27,7 +27,7 @@ class LocalHoundAiEngine(
     override suspend fun loadModel(modelPath: String, maxContextTokens: Int): Result<Unit> = mutex.withLock {
         try {
             tools.requireAccess()
-            check(runtime.available) { "Native llama.cpp runtime is not bundled. Verified weights can be stored, but GGUF inference is unavailable." }
+            check(runtime.available) { "Native llama.cpp library is unavailable on this device. Verified weights can be stored, but GGUF inference is unavailable." }
             val spec = verifyModel(modelPath)
             require(maxContextTokens == spec.tier.contextTokens) { "Context must match hardware tier" }
             if (loadedPath != modelPath || contextTokens != maxContextTokens || !runtime.loaded) {

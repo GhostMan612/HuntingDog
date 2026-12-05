@@ -17,7 +17,9 @@ data class HoundMindState(
     val shortened: Boolean = false,
     val prefixTokens: Int = 0,
     val models: List<GgufModelSpec> = emptyList(),
+    val loadedModel: String? = null,
+    val nativeTokenizer: Boolean = false,
     val transfer: ModelTransferProgress? = null,
     val response: HoundResponse? = null,
-    val message: String = "Native llama.cpp is not bundled. Offline deterministic tools are available to entitled users."
+    val message: String = "Offline deterministic tools are available to entitled users. Load a verified GGUF model for native inference."
 )

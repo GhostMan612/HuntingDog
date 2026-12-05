@@ -56,6 +56,7 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -142,7 +143,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         { checkNotNull(vault) { "Encrypted vault unavailable" } },
         { entitlement.snapshot.value }, ::houndToolContext, ::rememberHoundPreference
     )
-    private val hound = LocalHoundAiEngine(UnavailableLlamaRuntime(), tools, personas, { path ->
+    private val hound = LocalHoundAiEngine(NativeLlamaRuntime(), tools, personas, { path ->
         val spec = modelStore.installed().single { File(path).name == it.filename }
         require(modelStore.verifiedFile(spec).canonicalPath == File(path).canonicalPath)
         require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
@@ -154,6 +155,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var meshIdentity: MeshIdentity? = null
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
     private var pendingMeshBytes: ByteArray? = null
+    private val nativeUnloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val incomingQueue = SerialPacketProcessor { text ->
         try {
             withContext(Dispatchers.IO) { processIncomingPacket(text) }
@@ -370,13 +372,30 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshHoundModels() {
         mindMutable.update { it.copy(models = modelStore.installed(), transfer = null,
-            message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Native inference is not bundled.") }
+            message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
     }
 
     fun loadHoundModel(spec: GgufModelSpec) = houndAction {
         val file = modelStore.verifiedFile(spec)
         hound.loadModel(file.absolutePath, spec.tier.contextTokens).getOrThrow()
-        mindMutable.update { it.copy(message = "Native model loaded with context ${spec.tier.contextTokens}.") }
+        mindMutable.update {
+            it.copy(
+                loadedModel = spec.filename,
+                nativeTokenizer = true,
+                message = "Native model loaded with context ${spec.tier.contextTokens}."
+            )
+        }
+    }
+
+    fun unloadHoundModel() = houndAction {
+        hound.unload()
+        mindMutable.update {
+            it.copy(
+                loadedModel = null,
+                nativeTokenizer = false,
+                message = "Native model unloaded. Persona and encrypted vault were retained."
+            )
+        }
     }
 
     fun removeHoundModel(spec: GgufModelSpec) {
@@ -390,7 +409,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     modelStore.installed()
                 }
                 mindMutable.update {
-                    it.copy(models = models, message = "Model removed. Persona and encrypted vault were retained.")
+                    it.copy(
+                        models = models,
+                        loadedModel = null,
+                        nativeTokenizer = false,
+                        message = "Model removed. Persona and encrypted vault were retained."
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -770,6 +794,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         voice.setForeground(false)
         meshTransport.setForeground(false)
         incomingQueue.stop()
+        nativeUnloadScope.launch { runCatching { hound.unload() } }
         database?.close()
         atlas?.close()
     }

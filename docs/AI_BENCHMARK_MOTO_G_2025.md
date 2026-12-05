@@ -76,3 +76,24 @@ Local machine evidence remains gitignored:
 Storage fixtures contain only generated header bytes, not executable/compatible GGUF weights. Audio cleanup tests are not proof of STT transcription accuracy or an installed voice pack. WO-004's separate fresh GNSS/pressure/compass field probes were not repeated or relabeled as WO-005 inference evidence. A green device gate does not establish native performance or satisfy a ≤500 ms benchmark.
 
 WO-006 BLE/Wi-Fi Direct mesh and live aircraft wiring remain held for user audit.
+
+<!-- WO-010-BENCHMARK:START -->
+## WO-010 native llama.cpp benchmark (Moto G 2025)
+
+- Capture timestamp (UTC): `2026-12-05T18:22:28.943521+00:00`
+- Tested source commit: `a2b8879b11c62d262013d19adaf2c388bf91b17c` (embedded APK source verified against instrumentation)
+- Device: `moto g - 2025` · API 36 · arm64-v8a · serial `ZT4222BMWN`
+- llama.cpp pin: tag `b8999` = commit `b97ebdc98f6053604a19d861c08d8087601b96e0` (CMake FetchContent, CPU-only, `-O3 -DNDEBUG` forced for all variants)
+- Model file: `qwen2.5-0.5b-instruct-q4_k_m.gguf` · 491400032 bytes · SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` (locally supplied, never committed)
+- Context: 1024 tokens, batch 512, threads clamped 1..4 (device cores), greedy sampling, raw completion (no chat template)
+- Cold load: 1766 ms
+- Cold static-prefix prefill: 1707 ms (38 exact GGUF tokens)
+- Warm follow-up prefills (prefix reused): 325 ms, 324 ms, 283 ms
+- Warm prefill target <= 500 ms: **MET** (max 325 ms)
+- Buffered persona Apply re-encode (no reload): 3544 ms
+- Decode throughput (timed completion): 10.526315789473685 tok/s
+- Peak PSS (in-test, loaded): 553716 KiB · Peak RSS VmHWM: 662448 KiB
+- PSS after unload (in-test): 162183 KiB · dumpsys PSS baseline/after: 239777 / -1 KiB (-1 = unparsable)
+- Generated text across warm replies: 625 chars
+- Timings are device CLOCK_MONOTONIC measurements from the native bridge and instrumentation wall clock; no fixture timings are substituted.
+<!-- WO-010-BENCHMARK:END -->

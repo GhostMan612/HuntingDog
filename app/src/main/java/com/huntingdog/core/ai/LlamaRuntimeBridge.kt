@@ -18,7 +18,7 @@ class UnavailableLlamaRuntime : LlamaRuntimeBridge {
     override val available = false
     override val loaded = false
     override fun encode(text: String): IntArray = error("GGUF tokenizer unavailable")
-    override suspend fun load(modelPath: String, contextTokens: Int): Unit = error("Native llama.cpp runtime is not bundled; offline rules remain available.")
+    override suspend fun load(modelPath: String, contextTokens: Int): Unit = error("Native llama.cpp library is unavailable; offline rules remain available.")
     override suspend fun replaceStaticPrefix(tokens: IntArray): Unit = error("Native runtime unavailable")
     override suspend fun complete(prompt: String, maxOutputTokens: Int): LlamaReply = error("Native runtime unavailable")
     override suspend fun unload() = Unit
