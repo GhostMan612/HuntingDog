@@ -1,0 +1,750 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.core.mesh
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.os.Build
+import android.os.Looper
+import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class DiscoveredMeshPeer(
+    val key: String,
+    val bearer: MeshBearer,
+    val label: String,
+    val detail: String
+)
+
+class AndroidMeshTransport(
+    context: Context,
+    private val localPeerIdProvider: () -> String = { "" }
+) : MantleMeshTransport {
+    private val application = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val incomingMutable = MutableSharedFlow<SignedMeshPacket>(extraBufferCapacity = 64)
+    override val incomingPackets = incomingMutable.asSharedFlow()
+
+    private val discoveredMutable = MutableStateFlow<List<DiscoveredMeshPeer>>(emptyList())
+    val discoveredPeers = discoveredMutable.asStateFlow()
+    private val activeMutable = MutableStateFlow<Set<MeshBearer>>(emptySet())
+    val activeBearers = activeMutable.asStateFlow()
+    private val messageMutable = MutableStateFlow("Mesh radios are stopped. Discovery is foreground-only and user initiated.")
+    val capabilityMessage = messageMutable.asStateFlow()
+
+    private var foreground = false
+    private var generation = 0
+    private var scannerCallback: ScanCallback? = null
+    private var advertiserCallback: AdvertiseCallback? = null
+    private var gattServerCallback: BluetoothGattServerCallback? = null
+    private var gattServer: BluetoothGattServer? = null
+    private var gattClient: BluetoothGatt? = null
+    private var wifiChannel: WifiP2pManager.Channel? = null
+    private var wifiReceiver: BroadcastReceiver? = null
+    private var wifiServerSocket: ServerSocket? = null
+    private var wifiServerJob: Job? = null
+    private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
+    private val bleReassemblies = mutableMapOf<String, BleReassembly>()
+
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (!active) scope.launch { stopDiscovery() }
+    }
+
+    fun close() {
+        scope.launch { stopDiscovery() }
+    }
+
+    override suspend fun startDiscovery(bearers: Set<MeshBearer>) {
+        withContext(Dispatchers.Main.immediate) {
+            if (!foreground) {
+                messageMutable.value = "Mesh discovery requires the app to be in the foreground."
+                return@withContext
+            }
+            generation++
+            bearers.forEach { bearer ->
+                when (bearer) {
+                    MeshBearer.BLE -> startBle()
+                    MeshBearer.WIFI_DIRECT -> startWifiDirect()
+                    MeshBearer.QR_OFFLINE -> messageMutable.value = "QR packs are created and imported as text; no radio is started for QR."
+                    MeshBearer.MESHTASTIC_LORA -> messageMutable.value = "Meshtastic LoRa hardware is not attached or advertised by this build."
+                }
+            }
+        }
+    }
+
+    override suspend fun stopDiscovery() {
+        withContext(Dispatchers.Main.immediate) {
+            generation++
+            runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(scannerCallback) }
+            runCatching { advertiserCallback?.let { bluetoothAdapter()?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
+            runCatching { gattServer?.close() }
+            runCatching { gattClient?.disconnect() }
+            runCatching { gattClient?.close() }
+            wifiServerJob?.cancel()
+            runCatching { wifiServerSocket?.close() }
+            wifiManager()?.let { manager ->
+                wifiChannel?.let { channel ->
+                    runCatching {
+                        manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() = Unit
+                            override fun onFailure(reason: Int) = Unit
+                        })
+                    }
+                    runCatching {
+                        manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() = Unit
+                            override fun onFailure(reason: Int) = Unit
+                        })
+                    }
+                }
+            }
+            wifiReceiver?.let { receiver -> runCatching { application.unregisterReceiver(receiver) } }
+            synchronized(this@AndroidMeshTransport) {
+                scannerCallback = null
+                advertiserCallback = null
+                gattServerCallback = null
+                gattServer = null
+                gattClient = null
+                wifiReceiver = null
+                wifiServerSocket = null
+                wifiServerJob = null
+                bleAddressByAdvertisedKey.clear()
+                bleReassemblies.clear()
+            }
+            discoveredMutable.value = emptyList()
+            activeMutable.value = emptySet()
+            messageMutable.value = "Mesh discovery stopped. No Bluetooth or Wi-Fi Direct radio work continues in the background."
+        }
+    }
+
+    override suspend fun sendEncrypted(peerId: String, packet: SignedMeshPacket): Result<Unit> {
+        if (!foreground) return Result.failure(IllegalStateException("Mesh sending requires foreground use"))
+        return when (packet.bearer) {
+            MeshBearer.BLE -> sendBle(peerId, packet.cborPayload)
+            MeshBearer.WIFI_DIRECT -> sendWifiDirect(peerId, packet.cborPayload)
+            MeshBearer.QR_OFFLINE -> Result.failure(
+                IllegalStateException("QR_OFFLINE packets are shown/imported as text, not sent by a radio")
+            )
+            MeshBearer.MESHTASTIC_LORA -> Result.failure(
+                IllegalStateException("Meshtastic LoRa hardware is not attached or advertised by this build")
+            )
+        }
+    }
+
+    private fun startBle() {
+        if (!hasBlePermissions()) {
+            messageMutable.value = "Bluetooth permission is required for BLE mesh discovery. Grant nearby-device permission or use QR packs."
+            return
+        }
+        val adapter = bluetoothAdapter()
+        if (adapter == null) {
+            messageMutable.value = "Bluetooth adapter unavailable on this device. QR packs remain available."
+            return
+        }
+        if (!adapter.isEnabled) {
+            messageMutable.value = "Bluetooth is off. Turn it on to discover partners, or use QR packs."
+            return
+        }
+        val currentGeneration = generation
+        var started = false
+        try {
+            val scannerCallback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                    if (generation != currentGeneration) return
+                    val scanResult = result ?: return
+                    val address = scanResult.device?.address ?: return
+                    val advertised = advertisedKey(scanResult)
+                    val key = advertised.ifBlank { address }
+                    synchronized(this@AndroidMeshTransport) {
+                        bleAddressByAdvertisedKey[key] = address
+                        if (advertised.isNotBlank()) bleAddressByAdvertisedKey[advertised] = address
+                    }
+                    upsertDiscovered(
+                        DiscoveredMeshPeer(
+                            key = key,
+                            bearer = MeshBearer.BLE,
+                            label = scanResult.device?.name?.takeIf { it.isNotBlank() } ?: "Bluetooth partner",
+                            detail = "BLE ${scanResult.rssi} dBm"
+                        )
+                    )
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    if (generation == currentGeneration) {
+                        messageMutable.value = "BLE scan failed with code $errorCode. Check Bluetooth permission and power."
+                    }
+                }
+            }
+            this.scannerCallback = scannerCallback
+            adapter.bluetoothLeScanner?.startScan(
+                emptyList(),
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
+                scannerCallback
+            )
+            started = true
+        } catch (_: Exception) {
+            messageMutable.value = "BLE scanning could not start. QR packs remain available."
+        }
+        try {
+            val callback = object : AdvertiseCallback() {
+                override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                    if (generation == currentGeneration) {
+                        activeMutable.value = activeMutable.value + MeshBearer.BLE
+                        messageMutable.value = "BLE discovery is active in the foreground. Stop it when pairing is complete."
+                    }
+                }
+
+                override fun onStartFailure(errorCode: Int) {
+                    if (generation == currentGeneration) {
+                        messageMutable.value = "BLE advertising failed with code $errorCode. QR packs remain available."
+                    }
+                }
+            }
+            advertiserCallback = callback
+            val localKey = advertisedKeyForPeer(localPeerIdProvider())
+            val data = AdvertiseData.Builder()
+                .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .apply {
+                    if (localKey.isNotEmpty()) {
+                        addManufacturerData(COMPANY_ID, localKey)
+                    }
+                }
+                .build()
+            adapter.bluetoothLeAdvertiser?.startAdvertising(
+                AdvertiseSettings.Builder()
+                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                    .setConnectable(true)
+                    .build(),
+                data,
+                callback
+            )
+            started = true
+        } catch (_: Exception) {
+            messageMutable.value = "BLE advertising could not start. QR packs remain available."
+        }
+        if (ensureGattServer(adapter)) started = true
+        if (!started) stopBleQuietly()
+    }
+
+    private fun startWifiDirect() {
+        if (!hasWifiPermissions()) {
+            messageMutable.value = "Nearby Wi-Fi permission is required for Wi-Fi Direct discovery. QR packs remain available."
+            return
+        }
+        val manager = wifiManager()
+        if (manager == null) {
+            messageMutable.value = "Wi-Fi Direct is unavailable on this device. QR packs remain available."
+            return
+        }
+        val channel = wifiChannel ?: manager.initialize(application, Looper.getMainLooper(), null)
+        wifiChannel = channel
+        if (channel == null) {
+            messageMutable.value = "Wi-Fi Direct channel could not be created. QR packs remain available."
+            return
+        }
+        val currentGeneration = generation
+        if (wifiReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (generation != currentGeneration) return
+                    if (intent?.action == WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION) {
+                        runCatching {
+                            manager.requestPeers(channel) { peers ->
+                                peers.deviceList.forEach { device ->
+                                    upsertDiscovered(
+                                        DiscoveredMeshPeer(
+                                            key = device.deviceAddress.orEmpty(),
+                                            bearer = MeshBearer.WIFI_DIRECT,
+                                            label = device.deviceName?.takeIf { it.isNotBlank() } ?: "Wi-Fi Direct partner",
+                                            detail = if (device.status == WifiP2pDevice.CONNECTED) "Connected" else "Discovered"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            wifiReceiver = receiver
+            try {
+                val filter = IntentFilter(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    application.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    application.registerReceiver(receiver, filter)
+                }
+            } catch (_: Exception) {
+                wifiReceiver = null
+            }
+        }
+        startWifiServer()
+        try {
+            manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    if (generation == currentGeneration) {
+                        activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
+                        messageMutable.value = "Wi-Fi Direct discovery is active in the foreground. Stop it when pairing is complete."
+                    }
+                }
+
+                override fun onFailure(reason: Int) {
+                    if (generation == currentGeneration) {
+                        messageMutable.value = "Wi-Fi Direct discovery failed with code $reason. QR packs remain available."
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            messageMutable.value = "Wi-Fi Direct discovery could not start. QR packs remain available."
+        }
+    }
+
+    private fun ensureGattServer(adapter: BluetoothAdapter): Boolean {
+        if (gattServer != null) return true
+        val manager = application.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
+        val callback = object : BluetoothGattServerCallback() {
+            override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    synchronized(this@AndroidMeshTransport) {
+                        bleReassemblies.remove(device?.address)
+                    }
+                }
+            }
+
+            override fun onCharacteristicWriteRequest(
+                device: BluetoothDevice?,
+                requestId: Int,
+                characteristic: BluetoothGattCharacteristic?,
+                preparedWrite: Boolean,
+                responseNeeded: Boolean,
+                offset: Int,
+                value: ByteArray?
+            ) {
+                handleBleWrite(device?.address.orEmpty(), value ?: ByteArray(0))
+                if (responseNeeded && device != null) {
+                    runCatching {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                }
+            }
+
+            override fun onCharacteristicReadRequest(
+                device: BluetoothDevice?,
+                requestId: Int,
+                offset: Int,
+                characteristic: BluetoothGattCharacteristic?
+            ) {
+                val data = if (characteristic?.uuid == PACKET_CHARACTERISTIC_UUID) {
+                    advertisedKeyForPeer(localPeerIdProvider())
+                } else {
+                    ByteArray(0)
+                }
+                if (device != null) {
+                    runCatching {
+                        gattServer?.sendResponse(
+                            device, requestId, BluetoothGatt.GATT_SUCCESS,
+                            offset.coerceAtLeast(0), data.copyOfRange(offset.coerceIn(0, data.size), data.size)
+                        )
+                    }
+                }
+            }
+        }
+        gattServerCallback = callback
+        val server = try {
+            manager.openGattServer(application, callback)
+        } catch (_: Exception) {
+            null
+        }
+        if (server == null) {
+            messageMutable.value = "BLE GATT server could not start. QR packs remain available."
+            return false
+        }
+        val characteristic = BluetoothGattCharacteristic(
+            PACKET_CHARACTERISTIC_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or
+                BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+        )
+        val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        service.addCharacteristic(characteristic)
+        val added = runCatching { server.addService(service) }.getOrDefault(false)
+        if (!added) {
+            runCatching { server.close() }
+            messageMutable.value = "BLE GATT service could not be registered. QR packs remain available."
+            return false
+        }
+        gattServer = server
+        return true
+    }
+
+    private fun handleBleWrite(address: String, value: ByteArray) {
+        if (value.size < 4) return
+        val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
+        val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
+        if (total <= 0 || total > 4096) return
+        val complete = synchronized(this) {
+            val reassembly = bleReassemblies.getOrPut(address) {
+                BleReassembly(total, mutableMapOf())
+            }
+            if (reassembly.total != total) {
+                reassembly.total = total
+                reassembly.chunks.clear()
+            }
+            reassembly.chunks[sequence] = value.copyOfRange(4, value.size)
+            if (reassembly.chunks.size == total && (0 until total).all(reassembly.chunks::containsKey)) {
+                val bytes = (0 until total).fold(ByteArray(0)) { acc, index ->
+                    acc + reassembly.chunks.getValue(index)
+                }
+                bleReassemblies.remove(address)
+                bytes.takeIf { it.size in 1..MantlePacketCodec.MAX_PACKET_BYTES }
+            } else {
+                null
+            }
+        } ?: return
+        runCatching { QrPinPackCodec.encode(complete, MeshBearer.BLE) }
+            .onSuccess { incomingMutable.tryEmit(it) }
+    }
+
+    private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> {
+        if (!hasBlePermissions()) return Result.failure(IllegalStateException("Bluetooth permission is required"))
+        val adapter = bluetoothAdapter() ?: return Result.failure(IllegalStateException("Bluetooth adapter unavailable"))
+        val address = synchronized(this) {
+            bleAddressByAdvertisedKey[advertisedKeyForPeer(peerId).let { key ->
+                if (key.isEmpty()) peerId else key
+            }] ?: bleAddressByAdvertisedKey[peerId]
+        } ?: return Result.failure(IllegalStateException("BLE partner has not been discovered in this foreground session"))
+        val device = adapter.getRemoteDevice(address)
+        return withTimeoutOrNull(20_000) {
+            suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                var gatt: BluetoothGatt? = null
+                var characteristic: BluetoothGattCharacteristic? = null
+                var chunks: List<ByteArray> = emptyList()
+                var index = 0
+                var mtu = 23
+                fun finish(result: Result<Unit>) {
+                    if (continuation.isActive) continuation.resume(result)
+                    runCatching { gatt?.disconnect() }
+                    runCatching { gatt?.close() }
+                    if (gattClient === gatt) gattClient = null
+                }
+                fun writeNext() {
+                    val currentGatt = gatt ?: return finish(Result.failure(IllegalStateException("BLE connection closed")))
+                    val currentCharacteristic = characteristic
+                        ?: return finish(Result.failure(IllegalStateException("BLE mesh characteristic unavailable")))
+                    if (index >= chunks.size) {
+                        finish(Result.success(Unit))
+                        return
+                    }
+                    currentCharacteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    val chunk = chunks[index]
+                    val status = if (Build.VERSION.SDK_INT >= 33) {
+                        currentGatt.writeCharacteristic(
+                            currentCharacteristic, chunk,
+                            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        currentCharacteristic.value = chunk
+                        if (currentGatt.writeCharacteristic(currentCharacteristic)) {
+                            BluetoothGatt.GATT_SUCCESS
+                        } else {
+                            BluetoothGatt.GATT_FAILURE
+                        }
+                    }
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        finish(Result.failure(IllegalStateException("BLE write could not start")))
+                    }
+                }
+                val callback = object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finish(Result.failure(IllegalStateException("BLE connection failed")))
+                        } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            runCatching { gatt.discoverServices() }
+                                .onFailure { finish(Result.failure(IllegalStateException("BLE service discovery failed"))) }
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED && index < chunks.size) {
+                            finish(Result.failure(IllegalStateException("BLE partner disconnected")))
+                        }
+                    }
+
+                    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finish(Result.failure(IllegalStateException("BLE service discovery failed")))
+                            return
+                        }
+                        characteristic = gatt.getService(SERVICE_UUID)?.getCharacteristic(PACKET_CHARACTERISTIC_UUID)
+                        if (characteristic == null) {
+                            finish(Result.failure(IllegalStateException("BLE mesh characteristic unavailable")))
+                            return
+                        }
+                        if (!gatt.requestMtu(247)) {
+                            mtu = 23
+                            chunks = chunkPacket(bytes, mtu)
+                            writeNext()
+                        }
+                    }
+
+                    override fun onMtuChanged(gatt: BluetoothGatt, mtuValue: Int, status: Int) {
+                        mtu = if (status == BluetoothGatt.GATT_SUCCESS) mtuValue else 23
+                        chunks = chunkPacket(bytes, mtu)
+                        writeNext()
+                    }
+
+                    override fun onCharacteristicWrite(
+                        gatt: BluetoothGatt,
+                        characteristic: BluetoothGattCharacteristic,
+                        status: Int
+                    ) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            finish(Result.failure(IllegalStateException("BLE write failed")))
+                        } else {
+                            index++
+                            writeNext()
+                        }
+                    }
+                }
+                val created = runCatching { device.connectGatt(application, false, callback) }.getOrNull()
+                if (created == null) {
+                    if (continuation.isActive) {
+                        continuation.resume(Result.failure(IllegalStateException("BLE connection could not start")))
+                    }
+                    return@suspendCancellableCoroutine
+                }
+                gatt = created
+                gattClient = created
+                continuation.invokeOnCancellation {
+                    runCatching { created.disconnect() }
+                    runCatching { created.close() }
+                    if (gattClient === created) gattClient = null
+                }
+            }
+        } ?: Result.failure(IllegalStateException("BLE send timed out"))
+    }
+
+    private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
+        val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
+        val chunks = mutableListOf<ByteArray>()
+        var offset = 0
+        var sequence = 0
+        val total = ((bytes.size + payloadSize - 1) / payloadSize).coerceAtLeast(1)
+        require(total <= 0xFFFF)
+        while (offset < bytes.size) {
+            val end = minOf(bytes.size, offset + payloadSize)
+            val chunk = ByteArray(4 + end - offset)
+            chunk[0] = (sequence shr 8).toByte()
+            chunk[1] = sequence.toByte()
+            chunk[2] = (total shr 8).toByte()
+            chunk[3] = total.toByte()
+            bytes.copyInto(chunk, 4, offset, end)
+            chunks += chunk
+            offset = end
+            sequence++
+        }
+        if (chunks.isEmpty()) {
+            chunks += byteArrayOf(0, 0, 0, 1)
+        }
+        return chunks
+    }
+
+    private fun startWifiServer() {
+        wifiServerJob?.cancel()
+        wifiServerJob = scope.launch {
+            val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull() ?: return@launch
+            wifiServerSocket = server
+            try {
+                while (currentCoroutineContext().isActive) {
+                    val socket = server.accept()
+                    launch { handleWifiSocket(socket) }
+                }
+            } catch (_: Exception) {
+                Unit
+            } finally {
+                runCatching { server.close() }
+                if (wifiServerSocket === server) wifiServerSocket = null
+            }
+        }
+    }
+
+    private suspend fun handleWifiSocket(socket: Socket) {
+        withContext(Dispatchers.IO) {
+            socket.use {
+                it.soTimeout = 15_000
+                val input = DataInputStream(it.getInputStream().buffered())
+                val length = input.readInt()
+                require(length in 1..MantlePacketCodec.MAX_PACKET_BYTES)
+                val bytes = ByteArray(length)
+                input.readFully(bytes)
+                runCatching { QrPinPackCodec.encode(bytes, MeshBearer.WIFI_DIRECT) }
+                    .onSuccess { packet -> incomingMutable.tryEmit(packet) }
+            }
+        }
+    }
+
+    private suspend fun sendWifiDirect(address: String, bytes: ByteArray): Result<Unit> {
+        if (!hasWifiPermissions()) return Result.failure(IllegalStateException("Nearby Wi-Fi permission is required"))
+        val manager = wifiManager() ?: return Result.failure(IllegalStateException("Wi-Fi Direct unavailable"))
+        val channel = wifiChannel ?: manager.initialize(application, Looper.getMainLooper(), null)?.also {
+            wifiChannel = it
+        } ?: return Result.failure(IllegalStateException("Wi-Fi Direct channel unavailable"))
+        val info = withTimeoutOrNull(20_000) {
+            suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
+                val config = WifiP2pConfig().apply {
+                    deviceAddress = address
+                    wps.setup = android.net.wifi.WpsInfo.PBC
+                    groupOwnerIntent = 0
+                }
+                manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        runCatching {
+                            manager.requestConnectionInfo(channel) { connectionInfo ->
+                                if (continuation.isActive) continuation.resume(connectionInfo)
+                            }
+                        }.onFailure {
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                })
+            }
+        }
+        if (info == null || !info.groupFormed) {
+            return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
+        }
+        if (info.isGroupOwner) {
+            return Result.failure(
+                IllegalStateException("This device became the Wi-Fi Direct group owner; use QR or BLE for this packet")
+            )
+        }
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(info.groupOwnerAddress, WIFI_PORT), 10_000)
+                    val output = DataOutputStream(socket.getOutputStream().buffered())
+                    output.writeInt(bytes.size)
+                    output.write(bytes)
+                    output.flush()
+                }
+            }
+        }
+    }
+
+    private fun stopBleQuietly() {
+        runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(scannerCallback) }
+        runCatching { advertiserCallback?.let { bluetoothAdapter()?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
+        runCatching { gattServer?.close() }
+        gattServer = null
+    }
+
+    private fun upsertDiscovered(peer: DiscoveredMeshPeer) {
+        if (peer.key.isBlank()) return
+        synchronized(this) {
+            val current = discoveredMutable.value
+            val updated = current.filterNot {
+                it.bearer == peer.bearer && (it.key == peer.key || it.label == peer.label)
+            } + peer
+            discoveredMutable.value = updated.sortedBy { it.label.lowercase() }
+        }
+    }
+
+    private fun advertisedKey(result: ScanResult): String {
+        val record = result.scanRecord ?: return ""
+        val data = record.getManufacturerSpecificData(COMPANY_ID) ?: return ""
+        return MeshKeyMaterial.hex(data.copyOf(minOf(data.size, 6)))
+    }
+
+    private fun advertisedKeyForPeer(peerId: String): ByteArray {
+        if (peerId.isBlank()) return ByteArray(0)
+        return MessageDigest.getInstance("SHA-256")
+            .digest(peerId.toByteArray(Charsets.UTF_8)).copyOf(6)
+    }
+
+    private fun hasBlePermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+        return listOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE
+        ).all { permission ->
+            ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun hasWifiPermissions(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        return ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun bluetoothAdapter(): BluetoothAdapter? =
+        (application.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private fun wifiManager(): WifiP2pManager? =
+        application.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+
+    private data class BleReassembly(var total: Int, val chunks: MutableMap<Int, ByteArray>)
+
+    private companion object {
+        const val COMPANY_ID = 0x4844
+        const val WIFI_PORT = 19006
+        val SERVICE_UUID: UUID = UUID.fromString("b7e2d4a0-4d6f-47a5-9c2b-3f7a1c9e5b10")
+        val PACKET_CHARACTERISTIC_UUID: UUID = UUID.fromString("b7e2d4a0-4d6f-47a5-9c2b-3f7a1c9e5b11")
+    }
+}

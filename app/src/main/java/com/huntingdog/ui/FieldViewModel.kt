@@ -23,7 +23,23 @@ import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.MeshLedgerEntity
+import com.huntingdog.data.vault.MeshPeerEntity
 import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.core.mesh.AndroidMeshIdentityStore
+import com.huntingdog.core.mesh.AndroidMeshTransport
+import com.huntingdog.core.mesh.DiscoveredMeshPeer
+import com.huntingdog.core.mesh.MantleMeshService
+import com.huntingdog.core.mesh.MantlePayload
+import com.huntingdog.core.mesh.MantleTrustCardCodec
+import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.core.mesh.MeshIdentity
+import com.huntingdog.core.mesh.PeerTrust
+import com.huntingdog.core.mesh.PinSharePayload
+import com.huntingdog.core.mesh.QrPinPackCodec
+import com.huntingdog.core.mesh.SosBeaconPayload
+import com.huntingdog.core.mesh.StandStatusPayload
+import com.huntingdog.core.mesh.TextMessagePayload
 import com.huntingdog.core.entitlement.EditionEntitlementProvider
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
@@ -41,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -91,6 +108,32 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         spec
     })
     val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
+    private val meshMutable = MutableStateFlow(MeshUiState())
+    val mesh = meshMutable.asStateFlow()
+    private var meshIdentity: MeshIdentity? = null
+    val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
+    private var pendingMeshBytes: ByteArray? = null
+    private val meshService = MantleMeshService(
+        { checkNotNull(meshIdentity) { "Mesh identity unavailable" } },
+        { entitlement.snapshot.value },
+        { checkNotNull(vault) { "Encrypted vault unavailable" }.meshPeers.first().map { it.toTrust() } },
+        { packetId -> checkNotNull(vault) { "Encrypted vault unavailable" }.meshLedgerContains(packetId) },
+        { decoded, bytes, signatureHex ->
+            val repository = checkNotNull(vault) { "Encrypted vault unavailable" }
+            val pins = (decoded.payload as? PinSharePayload)?.pins.orEmpty()
+            repository.recordReceivedMeshPacket(
+                MeshLedgerEntity(
+                    packetId = decoded.header.packetId,
+                    senderPeerId = decoded.header.senderPeerId,
+                    packetType = decoded.header.packetType.name,
+                    cborPayload = bytes.copyOf(),
+                    signatureHex = signatureHex,
+                    receivedAtUtc = System.currentTimeMillis()
+                ),
+                pins
+            )
+        }
+    )
 
     init {
         viewModelScope.launch {
@@ -98,6 +141,45 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val access = snapshot.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)
                 if (!access) voice.stop()
                 mindMutable.update { it.copy(access = access) }
+                meshMutable.update {
+                    it.copy(canSend = snapshot.hasAccess(ProFeature.SOVEREIGN_MANTLE_MESH_SYNC))
+                }
+            }
+        }
+        viewModelScope.launch {
+            try {
+                meshIdentity = withContext(Dispatchers.IO) {
+                    AndroidMeshIdentityStore(application).loadOrCreate("Hunting Dog device")
+                }
+                refreshMeshIdentityState()
+                meshMutable.update {
+                    it.copy(message = if (vault == null) "Mesh identity ready. Encrypted vault is still opening." else it.message)
+                }
+            } catch (_: Exception) {
+                meshMutable.update {
+                    it.copy(message = "Mesh identity unavailable. QR receive and vault data were not reset; check Keystore/no-backup storage.")
+                }
+            }
+        }
+        viewModelScope.launch {
+            meshTransport.discoveredPeers.collect { peers ->
+                meshMutable.update { it.copy(discoveredPeers = peers) }
+            }
+        }
+        viewModelScope.launch {
+            meshTransport.activeBearers.collect { bearers ->
+                meshMutable.update { it.copy(activeBearers = bearers) }
+            }
+        }
+        viewModelScope.launch {
+            meshTransport.capabilityMessage.collect { message ->
+                meshMutable.update { it.copy(transportMessage = message) }
+            }
+        }
+        viewModelScope.launch {
+            meshTransport.incomingPackets.collect { packet ->
+                runCatching { QrPinPackCodec.encodeText(packet.cborPayload) }
+                    .onSuccess { receiveMeshPacket(it) }
             }
         }
         viewModelScope.launch {
@@ -144,9 +226,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val repository = VaultRepository(opened.dao()) { entitlement.snapshot.value }
                 vault = repository
                 mutable.update { it.copy(vaultLoading = false) }
+                refreshMeshIdentityState()
                 launch { repository.pins.collect { pins -> mutable.update { it.copy(pins = pins) } } }
                 launch { repository.journal.collect { journal -> mutable.update { it.copy(journal = journal) } } }
                 launch { repository.tracks.collect { tracks -> mutable.update { it.copy(tracks = tracks) } } }
+                launch { repository.meshPeers.collect { peers -> meshMutable.update { it.copy(peers = peers) } } }
+                launch { repository.meshLedger.collect { ledger -> meshMutable.update { it.copy(ledger = ledger) } } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -237,6 +322,186 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         hound.unload()
         modelStore.remove(spec)
         mindMutable.update { it.copy(models = modelStore.installed(), message = "Model removed. Persona and encrypted vault were retained.") }
+    }
+
+    fun setMeshForeground(active: Boolean) {
+        meshTransport.setForeground(active)
+        if (active) {
+            viewModelScope.launch { entitlement.refreshEntitlements() }
+            meshMutable.update {
+                it.copy(canSend = entitlement.snapshot.value.hasAccess(ProFeature.SOVEREIGN_MANTLE_MESH_SYNC))
+            }
+        }
+    }
+
+    private fun refreshMeshIdentityState() {
+        val identity = meshIdentity
+        meshMutable.update { state ->
+            if (identity == null) {
+                state.copy(ready = false)
+            } else {
+                state.copy(
+                    ready = vault != null,
+                    peerId = identity.peerId,
+                    fingerprint = identity.fingerprint,
+                    localTrustCard = MantleTrustCardCodec.encode(identity.trust),
+                    message = if (vault == null) "Mesh identity ready. Encrypted vault is still opening." else state.message
+                )
+            }
+        }
+    }
+
+    fun pairMeshPeer(card: String) = meshAction {
+        val peer = MantleTrustCardCodec.decode(card)
+        require(peer.peerId != meshIdentity?.peerId) { "Cannot pair this device with itself" }
+        val repository = checkNotNull(vault) { "Encrypted vault unavailable" }
+        repository.pairMeshPeer(peer.toEntity())
+        meshMutable.update { it.copy(message = "Paired ${peer.displayName}. Fingerprint ${peer.fingerprint}.") }
+    }
+
+    fun createMeshText(peerId: String, text: String) = meshAction {
+        val peer = meshPeer(peerId)
+        createMeshBytes(meshService.create(TextMessagePayload(text.trim()), peer), peerId)
+    }
+
+    fun createMeshPinShare(peerId: String) = meshAction {
+        val peer = meshPeer(peerId)
+        val repository = checkNotNull(vault) { "Encrypted vault unavailable" }
+        val pins = repository.meshExport()
+        require(pins.isNotEmpty()) { "No TRUSTED_MESH or EXPORTABLE pins are available to share" }
+        createMeshBytes(meshService.createPinShare(pins, peer), peerId)
+    }
+
+    fun createMeshSos(peerId: String, message: String) = meshAction {
+        val peer = meshPeer(peerId)
+        val current = telemetry.value
+        val hasFix = current.gnssState == "FIX" &&
+            (current.fixAgeMs ?: Long.MAX_VALUE) <= 120_000 &&
+            current.latitude != null && current.longitude != null
+        createMeshBytes(
+            meshService.create(
+                SosBeaconPayload(
+                    latitude = if (hasFix) current.latitude else null,
+                    longitude = if (hasFix) current.longitude else null,
+                    message = message.trim().ifBlank { "SOS" },
+                    atUtc = System.currentTimeMillis()
+                ),
+                peer
+            ),
+            peerId
+        )
+    }
+
+    fun createMeshStandStatus(peerId: String, status: String, expiryMinutes: String) = meshAction {
+        val peer = meshPeer(peerId)
+        val minutes = expiryMinutes.toInt()
+        require(minutes in 1..1440) { "Stand status expiry must be 1..1440 minutes" }
+        createMeshBytes(
+            meshService.create(
+                StandStatusPayload(status, System.currentTimeMillis() + minutes * 60_000L),
+                peer
+            ),
+            peerId
+        )
+    }
+
+    private fun createMeshBytes(bytes: ByteArray, peerId: String) {
+        pendingMeshBytes = bytes.copyOf()
+        meshMutable.update {
+            it.copy(
+                generatedPack = QrPinPackCodec.encodeText(bytes),
+                generatedForPeerId = peerId,
+                message = "Encrypted signed packet created. Show/copy the QR pack text or send it by a discovered radio."
+            )
+        }
+    }
+
+    fun receiveMeshPacket(text: String) = meshAction {
+        val bytes = QrPinPackCodec.decodeText(text)
+        val decoded = meshService.receive(bytes)
+        meshMutable.update {
+            it.copy(
+                lastDecoded = meshPayloadSummary(decoded.payload),
+                message = "Verified packet recorded in encrypted mesh ledger. Replay is rejected."
+            )
+        }
+    }
+
+    fun startMeshDiscovery(bearers: Set<MeshBearer>) {
+        if (meshMutable.value.busy) return
+        viewModelScope.launch {
+            try {
+                meshTransport.setForeground(true)
+                meshTransport.startDiscovery(bearers)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                meshMutable.update {
+                    it.copy(message = "Mesh discovery rejected: ${failure.message?.take(240) ?: "radio unavailable"}")
+                }
+            }
+        }
+    }
+
+    fun stopMeshDiscovery() {
+        viewModelScope.launch { meshTransport.stopDiscovery() }
+    }
+
+    fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer) = meshAction {
+        val bytes = pendingMeshBytes ?: throw IllegalStateException("Create a mesh packet first")
+        val packet = QrPinPackCodec.encode(bytes, peer.bearer)
+        val target = if (peer.bearer == MeshBearer.WIFI_DIRECT) peer.key else meshMutable.value.generatedForPeerId
+        require(target.isNotBlank()) { "No recipient is selected for radio sending" }
+        meshTransport.sendEncrypted(target, packet).getOrThrow()
+        meshMutable.update { it.copy(message = "Packet handed to ${peer.bearer} for ${peer.label}.") }
+    }
+
+    private fun meshPeer(peerId: String): PeerTrust {
+        val entity = meshMutable.value.peers.firstOrNull { it.peerId == peerId }
+            ?: throw IllegalArgumentException("Select a paired peer first")
+        return entity.toTrust()
+    }
+
+    private fun meshPayloadSummary(payload: MantlePayload): String = when (payload) {
+        is PinSharePayload -> "PIN_SHARE: ${payload.pins.size} verified pin(s) imported under vault caps"
+        is TextMessagePayload -> "TEXT_MSG: ${payload.text}"
+        is SosBeaconPayload -> "SOS_BEACON: ${payload.message}" +
+            if (payload.latitude != null && payload.longitude != null) " at ${payload.latitude}, ${payload.longitude}" else " (no GPS coordinates)"
+        is StandStatusPayload -> "STAND_STATUS: ${payload.status} until ${payload.expiresAtUtc}"
+    }
+
+    private fun MeshPeerEntity.toTrust(): PeerTrust = PeerTrust(
+        peerId = peerId,
+        displayName = displayName,
+        ed25519PublicKey = com.huntingdog.core.mesh.MeshKeyMaterial.unhex(ed25519PubkeyHex),
+        x25519PublicKey = com.huntingdog.core.mesh.MeshKeyMaterial.unhex(x25519PubkeyHex)
+    )
+
+    private fun PeerTrust.toEntity(): MeshPeerEntity = MeshPeerEntity(
+        peerId = peerId,
+        displayName = displayName,
+        ed25519PubkeyHex = ed25519PublicKeyHex,
+        x25519PubkeyHex = x25519PublicKeyHex,
+        lastSeenUtc = null,
+        trustLevel = "VERIFIED"
+    )
+
+    private fun meshAction(action: suspend () -> Unit) {
+        if (meshMutable.value.busy) return
+        meshMutable.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                meshMutable.update {
+                    it.copy(message = "Mesh operation rejected: ${failure.message?.take(300) ?: "unavailable"}. Vault data was not reset.")
+                }
+            } finally {
+                meshMutable.update { it.copy(busy = false) }
+            }
+        }
     }
 
     private fun houndAction(action: suspend () -> Unit) {
@@ -358,6 +623,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         voice.setForeground(false)
+        meshTransport.setForeground(false)
         database?.close()
         atlas?.close()
     }

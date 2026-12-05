@@ -2,7 +2,7 @@ name: Hunting Dog CI
 
 on:
   push:
-    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*" ]
+    branches: [ main, "wo-002-*", "wo-003-*", "wo-004-*", "wo-005-*", "wo-006-*" ]
   pull_request:
     branches: [ main ]
 

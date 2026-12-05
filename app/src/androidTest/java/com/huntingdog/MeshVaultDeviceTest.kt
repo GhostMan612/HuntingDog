@@ -1,0 +1,187 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.huntingdog.core.mesh.AndroidMeshTransport
+import com.huntingdog.core.mesh.MantlePacketCodec
+import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.core.mesh.MeshIdentity
+import com.huntingdog.core.mesh.PinSharePayload
+import com.huntingdog.data.vault.JournalEntry
+import com.huntingdog.data.vault.MeshLedgerEntity
+import com.huntingdog.data.vault.MeshPeerEntity
+import com.huntingdog.data.vault.PinType
+import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.data.vault.VaultDatabase
+import com.huntingdog.data.vault.VaultPin
+import com.huntingdog.data.vault.VaultRepository
+import com.huntingdog.ui.FieldViewModel
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class MeshVaultDeviceTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val sender = MeshIdentity.fromSeeds("Mesh Sender", seed(21), seed(80))
+    private val recipient = MeshIdentity.fromSeeds("Mesh Recipient", seed(120), seed(180))
+    private val secretPin = VaultPin(
+        "mesh-secret", PinType.SECRET_FISHING_SPOT, "Never shared",
+        45.0, -93.0, createdAtUtc = 1, updatedAtUtc = 1
+    )
+    private val sharedPin = VaultPin(
+        "mesh-shared", PinType.CAMP, "Partner camp",
+        46.0, -94.5, visibility = PinVisibility.TRUSTED_MESH,
+        createdAtUtc = 1, updatedAtUtc = 1
+    )
+
+    @Test fun versionTwoMigrationToThreePreservesDataAndPersistsMesh() = runBlocking {
+        val name = "mesh_migration_${UUID.randomUUID()}.db"
+        val peer = sender.trust.toEntity()
+        val ledger = ledgerFor(sharedPin)
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.addPin(secretPin)
+            db.dao().insertJournal(JournalEntry("mesh-entry", "Retained", "encrypted-mesh-sentinel", 1))
+            db.dao().insertPeer(peer)
+            db.dao().insertLedger(ledger)
+            db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_ledger")
+            db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_peers")
+            db.openHelper.writableDatabase.execSQL("PRAGMA user_version=2")
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE room_master_table SET identity_hash='6a101cb48601ea5ee99dd1cdf52ec4fa' WHERE id=42"
+            )
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            assertEquals("mesh-secret", db.dao().pins().single().id)
+            assertEquals("encrypted-mesh-sentinel", db.dao().journal().single().body)
+            assertTrue(db.dao().peers().isEmpty())
+            assertTrue(db.dao().ledger().isEmpty())
+            val repository = VaultRepository(db.dao())
+            repository.pairMeshPeer(peer)
+            assertTrue(repository.recordReceivedMeshPacket(ledger, listOf(sharedPin)))
+            assertFalse(repository.recordReceivedMeshPacket(ledger, listOf(sharedPin)))
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            assertEquals(listOf(peer), db.dao().peers())
+            assertEquals(1, db.dao().ledger().size)
+            assertEquals(2, db.dao().pins().size)
+            assertEquals(1, db.dao().pins().count { it.visibility == PinVisibility.TRUSTED_MESH })
+        }
+    }
+
+    @Test fun meshSecretOutboundRejectedAndReceivedPinsStayEncrypted() = runBlocking {
+        val name = "mesh_device_${UUID.randomUUID()}.db"
+        assertThrows(IllegalArgumentException::class.java) {
+            MantlePacketCodec.encodePinShare(listOf(sharedPin.copy(type = PinType.SECRET_FISHING_SPOT)), sender, recipient.trust)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MantlePacketCodec.encodePinShare(listOf(secretPin.copy(visibility = PinVisibility.TRUSTED_MESH)), sender, recipient.trust)
+        }
+        val encoded = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+        val decoded = MantlePacketCodec.decode(encoded, recipient, mapOf(sender.peerId to sender.trust))
+        assertEquals(PinSharePayload(listOf(sharedPin)), decoded.payload)
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.pairMeshPeer(sender.trust.toEntity())
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking {
+                    repository.recordReceivedMeshPacket(
+                        ledgerFor(secretPin.copy(visibility = PinVisibility.TRUSTED_MESH)),
+                        listOf(secretPin.copy(visibility = PinVisibility.TRUSTED_MESH))
+                    )
+                }
+            }
+            assertTrue(
+                repository.recordReceivedMeshPacket(
+                    ledgerFor(sharedPin, encoded),
+                    (decoded.payload as PinSharePayload).pins
+                )
+            )
+            assertTrue(repository.meshLedgerContains(decoded.header.packetId))
+            assertEquals(1, db.dao().pins().size)
+        }
+        val raw = context.getDatabasePath(name).readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(raw.contains("Partner camp"))
+        VaultDatabase.open(context, name).useVault { db ->
+            assertEquals("Partner camp", db.dao().pins().single().title)
+            assertEquals(PinVisibility.TRUSTED_MESH, db.dao().pins().single().visibility)
+        }
+    }
+
+    @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
+        compose.onNodeWithText("Vault").performClick()
+        compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()
+        if (BuildConfig.IS_PRO_EDITION) {
+            compose.onNodeWithText("Create text pack").assertExists()
+        } else {
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Free receive-only", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Free receive-only", substring = true).assertIsDisplayed()
+        }
+    }
+
+    @Test fun meshDiscoveryCleanupOnActivityStop() {
+        val reference = AtomicReference<FieldViewModel>()
+        compose.activityRule.scenario.onActivity { activity ->
+            reference.set(ViewModelProvider(activity)[FieldViewModel::class.java])
+        }
+        val model = reference.get()
+        val transport = AndroidMeshTransport(context) { model.mesh.value.peerId }
+        runBlocking {
+            transport.setForeground(true)
+            transport.startDiscovery(setOf(MeshBearer.BLE, MeshBearer.WIFI_DIRECT))
+        }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking {
+            withTimeout(5000) { model.meshTransport.activeBearers.filter { it.isEmpty() }.first() }
+            transport.stopDiscovery()
+        }
+        assertTrue(model.meshTransport.activeBearers.value.isEmpty())
+        assertTrue(transport.activeBearers.value.isEmpty())
+    }
+
+    private fun ledgerFor(pin: VaultPin, encoded: ByteArray? = null): MeshLedgerEntity {
+        val envelopeBytes = encoded ?: MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+        val envelope = MantlePacketCodec.decodeHeader(envelopeBytes)
+        return MeshLedgerEntity(
+            packetId = envelope.header.packetId,
+            senderPeerId = envelope.header.senderPeerId,
+            packetType = envelope.header.packetType.name,
+            cborPayload = envelopeBytes,
+            signatureHex = com.huntingdog.core.mesh.MeshKeyMaterial.hex(envelope.signature),
+            receivedAtUtc = 1000
+        )
+    }
+
+    private fun com.huntingdog.core.mesh.PeerTrust.toEntity() = MeshPeerEntity(
+        peerId = peerId,
+        displayName = displayName,
+        ed25519PubkeyHex = ed25519PublicKeyHex,
+        x25519PubkeyHex = x25519PublicKeyHex,
+        lastSeenUtc = null,
+        trustLevel = "VERIFIED"
+    )
+
+    private fun seed(start: Int): ByteArray = ByteArray(32) { index -> (start + index).toByte() }
+}
