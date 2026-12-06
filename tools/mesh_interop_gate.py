@@ -244,6 +244,7 @@ class Gate:
             output = self.adb_run(serial, "install", "-r", str(apk.resolve()))
             if "Success" not in output:
                 raise RuntimeError(f"install did not prove success: {apk.name}")
+        self.adb_run(serial, "shell", "am", "force-stop", "com.huntingdog.pro", check=False)
         current_user = self.adb_run(serial, "shell", "am", "get-current-user").strip()
         for permission in PERMISSIONS:
             self.adb_run(
