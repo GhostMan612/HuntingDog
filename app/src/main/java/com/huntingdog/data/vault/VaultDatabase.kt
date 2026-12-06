@@ -269,7 +269,19 @@ class VaultRepository(
     val journal = dao.observeJournal()
     val tracks = dao.observeTracks()
     suspend fun addPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), false)
-    suspend fun editPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), true)
+    suspend fun editPin(pin: VaultPin) {
+        // A-P3-17: repository-level reclassification guard. The UI disables the
+        // type chips and the secret_spot_retype_guard trigger aborts the write,
+        // but neither is a named validation error at this layer: load the stored
+        // pin and reject a secret-spot retype here, before the DAO call, so the
+        // caller gets "Secret fishing spots cannot be reclassified" instead of
+        // a raw SQLite trigger abort.
+        val stored = dao.pins().firstOrNull { it.id == pin.id }
+        require(stored == null || stored.type != PinType.SECRET_FISHING_SPOT || stored.type == pin.type) {
+            "Secret fishing spots cannot be reclassified"
+        }
+        dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), true)
+    }
     suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         tracks.forEach { SpatialExchangeCodec.validateTrack(it) }
         dao.importSpatial(pins.map(VaultPolicy::forStorage), tracks, OfflineMapPackManager.pinLimit(entitlement()))

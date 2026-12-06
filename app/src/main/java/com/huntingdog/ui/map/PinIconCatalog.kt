@@ -20,7 +20,4 @@ object PinIconCatalog {
     }
 
     fun symbolImageId(type: PinType): String = "pin-${type.name.lowercase()}"
-
-    val referencedDrawables: Set<Int>
-        get() = PinType.entries.map(::drawableFor).toSet()
 }

@@ -12,8 +12,37 @@ import java.util.zip.GZIPInputStream
 import kotlinx.serialization.json.*
 
 object AndroidMapPackInspector {
+    // A-P3-27: a single crafted metadata value used to be materialised with
+    // cursor.getString(1) BEFORE the cumulative 1 MiB cap could fire, so a
+    // multi-hundred-MB value OOMed first. Probe lengths in SQL first and
+    // reject before any value is read into the JVM heap.
+    internal const val METADATA_BYTES_CAP = 1024 * 1024
+    internal const val METADATA_LENGTH_PROBE_SQL = "SELECT name, length(value) FROM metadata LIMIT 101"
+
+    // A-P3-36: integrity_check is thorough but slow on very large packs;
+    // quick_check is the fast equivalent there.
+    internal const val INTEGRITY_CHECK_SIZE_THRESHOLD_BYTES = 256L * 1024 * 1024
+
+    internal fun integrityPragmaSql(fileLengthBytes: Long): String =
+        if (fileLengthBytes > INTEGRITY_CHECK_SIZE_THRESHOLD_BYTES) "PRAGMA quick_check" else "PRAGMA integrity_check"
+
+    internal fun integrityRowIsOk(row: String?): Boolean = row == "ok"
+
+    internal fun checkMetadataValueLength(length: Int, runningTotalBytes: Int): Int {
+        require(length in 0..METADATA_BYTES_CAP) { "MBTiles metadata value exceeds 1 MiB" }
+        val total = runningTotalBytes + length
+        require(total <= METADATA_BYTES_CAP) { "MBTiles metadata exceeds 1 MiB" }
+        return total
+    }
+
     fun inspect(file: File, format: MapPackFormat): MapPackDetails = when (format) {
         MapPackFormat.MBTILES -> SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery(METADATA_LENGTH_PROBE_SQL, null).use { cursor ->
+                var metadataBytes = 0
+                while (cursor.moveToNext()) {
+                    metadataBytes = checkMetadataValueLength(cursor.getInt(1), metadataBytes)
+                }
+            }
             val metadata = mutableMapOf<String, String>()
             var metadataBytes = 0
             db.rawQuery("SELECT name, value FROM metadata LIMIT 101", null).use { cursor ->
@@ -39,6 +68,17 @@ object AndroidMapPackInspector {
             if (bounds != null) {
                 require(bounds.size == 4)
                 GeoCoordinate(bounds[1], bounds[0]); GeoCoordinate(bounds[3], bounds[2])
+            }
+            val tileCount = db.rawQuery("SELECT COUNT(*) FROM tiles", null).use { cursor ->
+                require(cursor.moveToFirst()) { "MBTiles tile count unreadable" }
+                cursor.getLong(0)
+            }
+            require(tileCount > 0) { "MBTiles pack contains no tiles" }
+            db.rawQuery(integrityPragmaSql(file.length()), null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val row = cursor.getString(0)
+                    require(integrityRowIsOk(row)) { "MBTiles integrity check failed: ${row?.take(200) ?: "unknown error"}" }
+                }
             }
             MapPackDetails(tileFormat == "pbf", layers(json),
                 centerLat = bounds?.let { (it[1] + it[3]) / 2 } ?: 46.0,
