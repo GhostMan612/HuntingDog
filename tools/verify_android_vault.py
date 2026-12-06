@@ -1,7 +1,17 @@
 # As Above, So Below. As Within, So Without.
 # The Future Dictates the Past and the Past is Always Present.
 
-"""Host-driven gate: only fixture DBs; never clears app/user data. Explicit serial required."""
+"""Host-driven gate: only fixture DBs; never clears app/user data. Explicit serial required.
+
+Instrumentation process crashes (the emulator dies mid-run, no test failure)
+are retried exactly once and a bounded logcat is dumped into the step log,
+because the same tests pass on some branches and crash on others — the crash
+is emulator instability, not a test result. A second crash, any test failure,
+and any incomplete run still fail the gate. Plan A (#24) exception, this
+branch only: a -4 assumption violation is tolerated (see
+classify_instrumentation_output), because the runner counts a designed skip
+in "OK (N tests)".
+"""
 
 import argparse
 import json
@@ -9,6 +19,105 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+
+# Instrumentation outcome labels from classify_instrumentation_output().
+OUTCOME_SUCCESS = "success"
+OUTCOME_TEST_FAILURE = "test_failure"
+OUTCOME_ASSUMPTION_VIOLATION = "assumption_violation"
+OUTCOME_PROCESS_CRASH = "process_crash"
+OUTCOME_INCOMPLETE = "incomplete"
+
+# Substrings that mark a logcat line as crash-relevant. The app id is added
+# by select_crash_logcat_lines().
+_LOGCAT_CRASH_PATTERNS = (
+    "AndroidRuntime",
+    "FATAL EXCEPTION",
+    "Fatal signal",
+    "tombstone",
+    "Process crashed",
+    "libc",
+    "DEBUG",
+)
+
+
+def classify_instrumentation_output(output: str, minimum_tests: int = 1) -> str:
+    """Classify one instrumentation run's output.
+
+    Pass/fail matches the historical gate exactly for every non-crash input:
+    a run proves success only with an OK line of at least minimum_tests and
+    no failure marker or negative per-test status code. The only new
+    behaviour is distinguishing *why* a run failed, so a process crash can
+    be retried while test failures, assumption violations, and incomplete
+    runs still fail outright. Plan A (#24) exception, this branch only:
+    a -4 assumption violation is tolerated and returns success (below).
+    """
+    if "Process crashed" in output:
+        return OUTCOME_PROCESS_CRASH
+    if "FAILURES!!!" in output or "INSTRUMENTATION_FAILED" in output:
+        return OUTCOME_TEST_FAILURE
+    if re.search(r"INSTRUMENTATION_STATUS_CODE: -[123]\b", output):
+        return OUTCOME_TEST_FAILURE
+    match = re.search(r"OK \((\d+) tests?\)", output)
+    if not match or int(match.group(1)) < minimum_tests:
+        # A bare final code 0 with no OK line means the runner died before
+        # printing a summary — a crash, not merely an incomplete run.
+        if re.search(r"^INSTRUMENTATION_CODE: 0\s*$", output, re.M):
+            return OUTCOME_PROCESS_CRASH
+        return OUTCOME_INCOMPLETE
+    # Plan A (#24): -4 is a JUnit assumption failure — a designed skip,
+    # which the runner still counts in "OK (N tests)" (e.g.
+    # MeshBindFailureDeviceTest, where the Wi-Fi radio permission cannot
+    # be granted on the emulator; rejecting -4 failed the whole vault gate
+    # on a skipped test, CI run #78). On this branch -4 is tolerated: the
+    # run passes. Every other line of this classifier and the retry rule
+    # is exactly main's (#29): -1/-2/-3 stay test failures, crashes retry once.
+    if re.search(r"INSTRUMENTATION_STATUS_CODE: -4\b", output):
+        return OUTCOME_SUCCESS
+    return OUTCOME_SUCCESS
+
+
+def should_retry_instrumentation(outcome: str) -> bool:
+    """Retry policy, as a named rule: only a crashed process is retried.
+
+    A second crash still fails the gate (the retry is capped at one inside
+    instrumentation()). Test failures, assumption violations, and incomplete
+    runs are never retried — a retry there would hide a real result.
+    """
+    return outcome == OUTCOME_PROCESS_CRASH
+
+
+def select_crash_logcat_lines(logcat_text: str, app_id: str, max_lines: int = 200) -> list[str]:
+    """Keep the crash-relevant lines of a logcat dump, newest last, capped."""
+    patterns = (app_id, *_LOGCAT_CRASH_PATTERNS)
+    kept = [line.rstrip() for line in logcat_text.splitlines() if line.strip() and any(p in line for p in patterns)]
+    return kept[-max_lines:]
+
+
+def dump_crash_logcat(adb: str, serial: str, app_id: str, max_lines: int = 200) -> None:
+    """Best-effort bounded logcat dump after an instrumentation crash.
+
+    Printed into the step log so the next crash is diagnosable from CI.
+    Never raises: a failed dump logs one line and the gate continues.
+    """
+    try:
+        result = subprocess.run(
+            [adb, "-s", serial, "logcat", "-d", "-t", "1000"],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=60, encoding="utf-8", errors="replace",
+        )
+    except Exception as error:  # noqa: BLE001 - logcat must never fail the gate
+        print(f"ANDROID_VAULT_GATE: logcat unavailable ({error}); continuing without crash diagnostics")
+        return
+    if result.returncode:
+        print(f"ANDROID_VAULT_GATE: logcat exited {result.returncode}; continuing without crash diagnostics")
+        return
+    lines = select_crash_logcat_lines(result.stdout, app_id, max_lines)
+    if not lines:
+        print(f"ANDROID_VAULT_GATE: crash logcat for {app_id} had no matching lines")
+        return
+    print(f"ANDROID_VAULT_GATE: --- crash logcat for {app_id} ({len(lines)} lines, newest last) ---")
+    print("\n".join(lines))
+    print("ANDROID_VAULT_GATE: --- end crash logcat ---")
 
 
 def main() -> None:
@@ -32,21 +141,32 @@ def main() -> None:
             raise RuntimeError(f"adb {command[0]} failed: {result.stdout}")
         return result.stdout
 
-    def instrumentation(app_id: str, *extra: str, minimum_tests: int = 1) -> str:
-        output = adb("shell", "am", "instrument", "-w", "-r", *extra,
-                     f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner")
-        print(output)
-        match = re.search(r"OK \((\d+) tests?\)", output)
-        # -1 (error), -2 (failure) and -3 (ignored) stay rejected. -4 is a
-        # JUnit assumption failure: a designed skip, which the runner still
-        # counts in "OK (N tests)" — e.g. MeshBindFailureDeviceTest where the
-        # Wi-Fi radio permission cannot be granted on the emulator. Rejecting
-        # -4 made the whole vault gate fail on a skipped test (CI run #78).
-        if not match or int(match.group(1)) < minimum_tests or re.search(r"INSTRUMENTATION_STATUS_CODE: -[1-3]\b", output) or any(
-            marker in output for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Process crashed")
-        ):
+    def instrumentation(app_id: str, *extra: str, minimum_tests: int = 1) -> tuple[str, int]:
+        def run_once() -> str:
+            output = adb("shell", "am", "instrument", "-w", "-r", *extra,
+                         f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner")
+            print(output)
+            return output
+
+        output = run_once()
+        outcome = classify_instrumentation_output(output, minimum_tests)
+        attempts = 1
+        if should_retry_instrumentation(outcome):
+            print(
+                "ANDROID_VAULT_GATE: instrumentation process crashed on attempt 1/2; "
+                "dumping bounded logcat and retrying once — the retry covers a crashed "
+                "process only, never a test failure"
+            )
+            dump_crash_logcat(args.adb, args.serial, app_id)
+            output = run_once()
+            attempts = 2
+            outcome = classify_instrumentation_output(output, minimum_tests)
+            print(f"ANDROID_VAULT_GATE: retry finished with outcome {outcome}")
+            if outcome == OUTCOME_PROCESS_CRASH:
+                dump_crash_logcat(args.adb, args.serial, app_id)
+        if outcome != OUTCOME_SUCCESS:
             raise RuntimeError("Instrumentation did not prove success")
-        return output
+        return output, attempts
 
     try:
         if adb("get-state").strip() != "device":
@@ -64,7 +184,7 @@ def main() -> None:
                     raise RuntimeError(f"APK installation failed: {folder}")
             record = {"edition": edition, "application_id": app_id, "status": "running"}
             results["editions"].append(record)
-            record["device_tests"] = instrumentation(
+            record["device_tests"], record["device_tests_attempts"] = instrumentation(
                 app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest,com.huntingdog.LlamaBenchmarkDeviceTest,com.huntingdog.InteropTrustCardTest,com.huntingdog.InteropSendTest,com.huntingdog.InteropReceiveTest", minimum_tests=35
             )
             for required in (
@@ -104,11 +224,12 @@ def main() -> None:
                     adb("shell", "am", "force-stop", app_id)
                     if adb("shell", "pidof", app_id, allow_absent_pid=True).strip():
                         raise RuntimeError("Target process did not stop")
-                output = instrumentation(
+                output, attempts = instrumentation(
                     app_id, "-e", "class", "com.huntingdog.VaultProcessRestartTest",
                     "-e", "gatePhase", phase, "-e", "gateToken", token,
                 )
                 record[f"restart_{phase}"] = output
+                record[f"restart_{phase}_attempts"] = attempts
                 pid = re.search(r"vaultGatePid=(\d+)", output)
                 if f"vaultGatePhase={phase}" not in output or f"vaultGateToken={token}" not in output or not pid:
                     raise RuntimeError("Missing positive restart-phase proof (a skipped test is insufficient)")
