@@ -1,0 +1,77 @@
+# Third-Party Licences — HuntingDog
+
+Plan E (A-P2-17). The licence inventory for everything the app ships or
+builds with. The machine-readable source of truth is
+`manifests/third_party_dependencies.json`; `tools/generate_sbom.py` turns it
+into a CycloneDX SBOM in CI, and `--check` fails the build when a dependency
+declared in Gradle (or the llama.cpp tag in CMake) has no record here. The
+generated attribution file is `NOTICE`.
+
+No AboutLibraries integration was added: it would pull a new Gradle plugin
+and runtime dependency into the app for the same inventory this generated
+NOTICE + SBOM already record. An in-app Open Source Licences screen remains
+a follow-up; it is not built in Plan E.
+
+## Runtime libraries (shipped in the APK)
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| androidx.core:core-ktx | 1.15.0 | Apache License 2.0 |
+| androidx.activity:activity-compose | 1.10.1 | Apache License 2.0 |
+| androidx.lifecycle:lifecycle-runtime-compose | 2.9.0 | Apache License 2.0 |
+| androidx.lifecycle:lifecycle-viewmodel-compose | 2.9.0 | Apache License 2.0 |
+| Compose libraries via the Compose BOM (androidx.compose.ui:ui, material3, material-icons-core) | BOM 2026.11.01 | Apache License 2.0 |
+| org.jetbrains.kotlinx:kotlinx-serialization-json | 1.8.0 | Apache License 2.0 |
+| org.jetbrains.kotlinx:kotlinx-coroutines-android | 1.10.1 | Apache License 2.0 |
+| androidx.room:room-runtime, room-ktx | 2.7.2 | Apache License 2.0 |
+| net.zetetic:sqlcipher-android | 4.21.0 | BSD-style (SQLCipher Community Edition licence) |
+| org.bouncycastle:bcprov-jdk18on | 1.81 | Bouncy Castle licence (MIT-style) |
+| org.maplibre.gl:android-sdk | 11.8.0 | BSD 2-Clause License |
+| androidx.camera:camera-core, camera-camera2, camera-lifecycle, camera-view | 1.3.4 | Apache License 2.0 |
+| com.google.zxing:core | 3.5.3 | Apache License 2.0 |
+| llama.cpp (native, fetched at build time by CMake FetchContent, tag `b8999`) | b8999 | MIT License |
+
+Compose libraries resolve through the Compose BOM (`androidx.compose:compose-bom:2026.11.01`);
+their individual resolved versions are whatever that BOM pins, and are not restated here.
+
+## Test-only libraries (not shipped in the APK)
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| junit:junit | 4.13.2 | Eclipse Public License 1.0 |
+| org.jetbrains.kotlinx:kotlinx-coroutines-test | 1.10.1 | Apache License 2.0 |
+| org.xerial:sqlite-jdbc | 3.46.1.0 | Apache License 2.0 |
+| androidx.test:runner | 1.6.2 | Apache License 2.0 |
+| androidx.test.ext:junit | 1.2.1 | Apache License 2.0 |
+| androidx.compose.ui:ui-test-junit4 (via the Compose BOM) | BOM 2026.11.01 | Apache License 2.0 |
+| androidx.compose.ui:ui-tooling, ui-test-manifest (debug only, via the Compose BOM) | BOM 2026.11.01 | Apache License 2.0 |
+
+## Build toolchain (not shipped in the APK)
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| com.android.application (Android Gradle Plugin) | 9.1.1 | Apache License 2.0 |
+| org.jetbrains.kotlin.plugin.compose (Kotlin Compose plugin) | 2.2.10 | Apache License 2.0 |
+| org.jetbrains.kotlin.plugin.serialization (Kotlin Serialization plugin) | 2.2.10 | Apache License 2.0 |
+| com.google.devtools.ksp (Kotlin Symbol Processing; Room compiler) | 2.3.9 | Apache License 2.0 |
+
+## Notes
+
+- **Apache License 2.0 §4(d) NOTICE:** the Apache-licensed components above
+  ship no separate NOTICE file of their own beyond their licence; the
+  attribution in this file and in `NOTICE` is the preserved notice. The full
+  text of the Apache License 2.0 is the standard published text
+  (https://www.apache.org/licenses/LICENSE-2.0) and is not reproduced here.
+- **SQLCipher:** the `sqlcipher-android` AAR ships native `.so` files under
+  the SQLCipher Community Edition BSD-style licence.
+- **llama.cpp:** fetched at build time, not vendored; the pinned tag is
+  `b8999` in `app/src/main/cpp/CMakeLists.txt`. Bumping the tag requires a
+  matching inventory update, or CI fails.
+- **No model weights are bundled.** GGUF weights are downloaded or imported
+  by the user; their licences are recorded per model in
+  `manifests/gguf_models.json` (currently empty — no model is shipped or
+  suggested) and enforced at download time.
+- **Bundled images:** see `docs/ASSETS_LICENSES.md` — provenance is
+  unrecorded, and no open licence is claimed for them.
+- **Seed data:** see `manifests/mn_dnr_seed_manifest.json` — MNDNR General
+  Geographic Data License Agreement.

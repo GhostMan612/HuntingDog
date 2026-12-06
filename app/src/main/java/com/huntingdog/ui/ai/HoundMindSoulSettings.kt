@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -60,9 +61,17 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                     "Rules mode counts exact UTF-8 byte tokens; a loaded native model must supply its own exact tokenizer.")
                 Text("Model import / download", style = MaterialTheme.typography.titleMedium)
                 Text("Obtain compatible Q4 weights and the expected SHA-256 independently from their publisher. Available storage must be at least twice the expected model size.")
+                // Plan E (A-P2-18): every download records the publisher's
+                // weight licence. A named licence is required; the Pro
+                // edition refuses licences that do not permit commercial use.
+                // No model URL is shipped or suggested by the app — see
+                // manifests/gguf_models.json, which lists no models.
+                Text("Record the weight licence exactly as the publisher states it (for example Apache-2.0, MIT, CC-BY-4.0). Pro refuses downloads whose licence does not permit commercial use.")
                 var sha by remember { mutableStateOf("") }
                 var size by remember { mutableStateOf("") }
                 var address by remember { mutableStateOf("") }
+                var weightLicense by remember { mutableStateOf("") }
+                var commercialOk by remember { mutableStateOf(false) }
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
                     it?.let { uri -> model.importHoundModel(uri, sha, size) }
                 }
@@ -71,8 +80,13 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 val valid = sha.matches(Regex("[a-f0-9]{64}")) && (size.toLongOrNull() ?: 0) >= 8
                 Button(enabled = valid && !state.busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import local GGUF") }
                 OutlinedTextField(address, { address = it }, label = { Text("Publisher HTTPS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
-                Button(enabled = valid && address.isNotBlank() && !state.busy,
-                    onClick = { model.downloadHoundModel(address, sha, size) }) { Text("Download verified GGUF") }
+                OutlinedTextField(weightLicense, { weightLicense = it }, label = { Text("Weight licence") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = commercialOk, onCheckedChange = { commercialOk = it }, enabled = !state.busy)
+                    Text("This licence permits commercial use")
+                }
+                Button(enabled = valid && address.isNotBlank() && weightLicense.isNotBlank() && !state.busy,
+                    onClick = { model.downloadHoundModel(address, sha, size, weightLicense.trim(), commercialOk) }) { Text("Download verified GGUF") }
                 state.transfer?.let { Text("Received ${it.receivedBytes} / ${it.contentLength ?: "unknown Content-Length"} bytes") }
                 state.models.forEach { spec ->
                     Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
