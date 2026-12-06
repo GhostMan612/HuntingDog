@@ -43,7 +43,7 @@ class VaultKeyStore(private val context: Context, private val databaseName: Stri
             // envelope size/version failure or GCM decrypt failure now
             // retries from <name>.key.bak, and a successful recovery
             // re-writes the base via the startWrite/finishWrite path.
-            val password: ByteArray
+            var password: ByteArray
             var recoveredFromBackup = false
             try {
                 password = unwrap(secret, wrapped.openRead().use { it.readBytes() })
