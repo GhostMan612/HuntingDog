@@ -37,7 +37,12 @@ def main() -> None:
                      f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner")
         print(output)
         match = re.search(r"OK \((\d+) tests?\)", output)
-        if not match or int(match.group(1)) < minimum_tests or re.search(r"INSTRUMENTATION_STATUS_CODE: -[1-4]\b", output) or any(
+        # -1 (error), -2 (failure) and -3 (ignored) stay rejected. -4 is a
+        # JUnit assumption failure: a designed skip, which the runner still
+        # counts in "OK (N tests)" — e.g. MeshBindFailureDeviceTest where the
+        # Wi-Fi radio permission cannot be granted on the emulator. Rejecting
+        # -4 made the whole vault gate fail on a skipped test (CI run #78).
+        if not match or int(match.group(1)) < minimum_tests or re.search(r"INSTRUMENTATION_STATUS_CODE: -[1-3]\b", output) or any(
             marker in output for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Process crashed")
         ):
             raise RuntimeError("Instrumentation did not prove success")
