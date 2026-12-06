@@ -1163,7 +1163,12 @@ class AndroidMeshTransport(
             } else {
                 requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
             }
-        } ?: return null
+        }
+        if (formed == null) {
+            messageMutable.value =
+                "Wi-Fi Direct explicit group could not be formed. Falling back to peer negotiation."
+            return null
+        }
         if (!formed.isGroupOwner) return formed
         wifiOwnGroupCreated = true
         val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
@@ -1174,6 +1179,8 @@ class AndroidMeshTransport(
             if (peerInWifiGroup(group, peerAddress)) formed else null
         }
         if (joined != null) return formed
+        messageMutable.value =
+            "Wi-Fi Direct group owner at $goIp; partner did not join. Falling back to peer negotiation."
         removeWifiGroup(manager, channel)
         wifiOwnGroupCreated = false
         return null
