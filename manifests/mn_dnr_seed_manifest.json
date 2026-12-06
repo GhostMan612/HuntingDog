@@ -5,6 +5,9 @@
   "built_at_utc": "2026-12-03T00:00:00Z",
   "effective_year": 2026,
   "source_url": "https://www.dnr.state.mn.us/regulations/hunting/index.html",
+  "license": "MNDNR General Geographic Data License Agreement (non-exclusive, non-sublicensable licence to use the digital data; MNDNR must be acknowledged as having contributed data to any product built from it; the data may not be sold commercially or privately without the written permission of MNDNR; DNR retains copyright)",
+  "terms_url": "http://www.dnr.state.mn.us/wmas/gps/license.html",
+  "license_notes": "Plan E (A-P3-33): the regulation text in this pack is transcribed from official MN DNR pages (see the per-row source_url) and every row is labelled UNVERIFIED — verify with MN DNR before harvest. No dataset-specific licence was issued for this pack; the MNDNR General Geographic Data License Agreement is the closest published DNR data licence. Commercial re-publication of DNR lake data additionally requires the DNR General Data and Software License Agreement (see LakeFinder commercial-use terms).",
   "hunting_seasons": [
     {
       "season_id": "mn-2026-deer-archery",

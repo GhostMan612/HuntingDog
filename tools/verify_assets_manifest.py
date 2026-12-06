@@ -36,7 +36,10 @@ def manifest_entries(data):
         elif isinstance(value, str):
             entries.append((value, None))
 
-    sections = {key: value for key, value in data.items() if key not in ("schema_version", "project")}
+    # Plan E (A-P3-32): "provenance" is licence metadata, not a file path —
+    # it must not be walked as one. "schema_version" and "project" are
+    # metadata for the same reason.
+    sections = {key: value for key, value in data.items() if key not in ("schema_version", "project", "provenance")}
     collect(sections)
     return entries
 
