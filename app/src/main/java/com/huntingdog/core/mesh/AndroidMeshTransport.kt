@@ -188,6 +188,14 @@ internal fun parseArpIpv4(lines: List<String>, macAddress: String): String? {
     return null
 }
 
+internal fun parseArpP2pIpv4(lines: List<String>): String? {
+    val candidates = lines.drop(1).mapNotNull { line ->
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size >= 6 && parts[5] == "p2p0" && parts[3] != "00:00:00:00:00:00") parts[0] else null
+    }
+    return candidates.singleOrNull()
+}
+
 class AndroidMeshTransport(
     context: Context,
     private val localPeerIdProvider: () -> String = { "" }
@@ -881,8 +889,10 @@ class AndroidMeshTransport(
         }
     }
 
-    private fun arpIpForMac(macAddress: String): String? =
-        runCatching { parseArpIpv4(java.io.File("/proc/net/arp").readLines(), macAddress) }.getOrNull()
+    private fun arpIpForMac(macAddress: String): String? {
+        val lines = runCatching { java.io.File("/proc/net/arp").readLines() }.getOrNull() ?: return null
+        return parseArpIpv4(lines, macAddress) ?: parseArpP2pIpv4(lines)
+    }
 
     private fun hasWifiPermissions(): Boolean {
         val permission = if (Build.VERSION.SDK_INT >= 33) {

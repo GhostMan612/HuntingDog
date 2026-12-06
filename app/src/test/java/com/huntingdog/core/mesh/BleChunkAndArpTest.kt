@@ -38,6 +38,18 @@ class BleChunkAndArpTest {
         assertArrayEquals(byteArrayOf(0, 0, 0, 1), empty.single())
     }
 
+    @Test fun arpP2pFallbackFindsSoleP2pEntry() {
+        val lines = listOf(
+            "IP address       HW type     Flags       HW address            Mask     Device",
+            "192.168.49.1     0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0",
+            "192.168.49.77    0x1         0x2         11:22:33:44:55:66     *        p2p0"
+        )
+        assertEquals("192.168.49.77", parseArpP2pIpv4(lines))
+        val twoClients = lines + "192.168.49.78    0x1         0x2         22:33:44:55:66:77     *        p2p0"
+        assertNull(parseArpP2pIpv4(twoClients))
+        assertNull(parseArpP2pIpv4(lines.subList(0, 2)))
+    }
+
     @Test fun arpParsingFindsIpv4ForMacCaseInsensitively() {
         val lines = listOf(
             "IP address       HW type     Flags       HW address            Mask     Device",
