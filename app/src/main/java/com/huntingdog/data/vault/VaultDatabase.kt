@@ -21,7 +21,9 @@ import com.huntingdog.core.map.OfflineMapPackManager
 import com.huntingdog.data.map.SpatialExchangeCodec
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.huntingdog.core.recon.ReconMissionPlan
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteOpenHelper
@@ -131,6 +133,18 @@ interface VaultDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLedger(entry: MeshLedgerEntity)
 
+    @Query("SELECT * FROM drone_missions ORDER BY created_at_utc DESC, mission_id")
+    fun observeDroneMissions(): Flow<List<DroneMissionEntity>>
+
+    @Query("SELECT * FROM drone_missions ORDER BY created_at_utc DESC, mission_id")
+    suspend fun droneMissions(): List<DroneMissionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertDroneMission(mission: DroneMissionEntity)
+
+    @Query("DELETE FROM drone_missions WHERE mission_id = :id")
+    suspend fun deleteDroneMission(id: String)
+
     @Transaction
     suspend fun saveReceivedPacket(entry: MeshLedgerEntity, pins: List<VaultPin>, limit: Int): Boolean {
         if (ledgerCount(entry.packetId) > 0) return false
@@ -147,8 +161,8 @@ interface VaultDao {
 }
 
 @Database(
-    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class],
-    version = 3,
+    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class],
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
@@ -185,6 +199,16 @@ abstract class VaultDatabase : RoomDatabase() {
                                 packet_type TEXT NOT NULL CHECK(packet_type IN ('PIN_SHARE', 'TEXT_MSG', 'SOS_BEACON', 'STAND_STATUS')),
                                 cbor_payload BLOB NOT NULL, signature_hex TEXT NOT NULL, received_at_utc INTEGER NOT NULL)""")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_mesh_received ON mesh_ledger(received_at_utc)")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(3, 4) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS drone_missions (
+                                mission_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, adapter_type TEXT NOT NULL,
+                                home_lat REAL NOT NULL, home_lon REAL NOT NULL, waypoints_json TEXT NOT NULL,
+                                rth_altitude_m REAL NOT NULL, vlos_confirmed INTEGER NOT NULL,
+                                dnr_compliance_ack INTEGER NOT NULL, status TEXT NOT NULL,
+                                captured_media_json TEXT NOT NULL DEFAULT '[]', created_at_utc INTEGER NOT NULL)""")
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
@@ -255,6 +279,12 @@ class VaultRepository(
     val meshLedger = dao.observeLedger()
     suspend fun meshLedgerContains(packetId: String): Boolean = dao.ledgerCount(packetId) > 0
     suspend fun ledgerEntries(): List<MeshLedgerEntity> = dao.ledger()
+    val droneMissions = dao.observeDroneMissions().map { missions -> missions.map { it.toMissionPlan() } }
+    suspend fun saveDroneMission(plan: ReconMissionPlan) {
+        plan.validate()
+        dao.insertDroneMission(plan.toDroneMissionEntity())
+    }
+    suspend fun deleteDroneMission(id: String) = dao.deleteDroneMission(id)
     suspend fun pairMeshPeer(peer: MeshPeerEntity) {
         require(peer.peerId.isNotBlank() && peer.displayName.isNotBlank())
         require(peer.ed25519PubkeyHex.matches(Regex("[0-9a-f]{64}")))

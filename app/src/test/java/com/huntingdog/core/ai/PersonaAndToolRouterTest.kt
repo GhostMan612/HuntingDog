@@ -253,4 +253,14 @@ private class MemoryVaultDao : VaultDao {
         check(ledgerList.none { it.packetId == entry.packetId })
         ledgerList += entry
     }
+    private val droneFlow = MutableStateFlow<List<DroneMissionEntity>>(emptyList())
+    override fun observeDroneMissions() = droneFlow
+    override suspend fun droneMissions() = droneFlow.value
+    override suspend fun insertDroneMission(mission: DroneMissionEntity) {
+        check(droneFlow.value.none { it.id == mission.id })
+        droneFlow.value += mission
+    }
+    override suspend fun deleteDroneMission(id: String) {
+        droneFlow.value = droneFlow.value.filterNot { it.id == id }
+    }
 }
