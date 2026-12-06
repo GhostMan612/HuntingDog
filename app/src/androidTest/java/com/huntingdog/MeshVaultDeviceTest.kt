@@ -70,6 +70,10 @@ class MeshVaultDeviceTest {
             db.dao().insertLedger(ledger)
             db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_ledger")
             db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_peers")
+            // v2 had no tombstone columns (Plan D, vault v5); a genuine v2
+            // forge drops them so Migration(4,5) can add them back.
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
             db.openHelper.writableDatabase.execSQL("PRAGMA user_version=2")
             db.openHelper.writableDatabase.execSQL(
                 "UPDATE room_master_table SET identity_hash='6a101cb48601ea5ee99dd1cdf52ec4fa' WHERE id=42"
@@ -157,6 +161,27 @@ class MeshVaultDeviceTest {
                 MantlePacketCodec.decode(entry.cborPayload, recipient, mapOf(sender.peerId to sender.trust)) { false }.payload
             }
             assertEquals(payloads.toSet(), decoded.toSet())
+        }
+    }
+
+    // Plan D, A-P2-15: a tombstone wins locally. A second PIN_SHARE of the
+    // same pin from the peer (new packetId, so not a replay) is recorded in
+    // the ledger but the pin itself is dropped, not resurrected.
+    @Test fun deletedPinIsNotResurrectedByReshare() = runBlocking {
+        val name = "tombstone_reshare_${UUID.randomUUID()}.db"
+        val encoded = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.pairMeshPeer(sender.trust.toEntity())
+            assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, encoded), listOf(sharedPin)))
+            repository.deletePin(sharedPin.id)
+            assertTrue(db.dao().pins().single().deleted)
+            val reshare = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+            assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, reshare), listOf(sharedPin)))
+            assertEquals(1, db.dao().pins().size)
+            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().observePins().first().isEmpty())
+            assertEquals(2, db.dao().ledger().size)
         }
     }
 

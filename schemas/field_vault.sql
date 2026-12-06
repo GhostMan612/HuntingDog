@@ -18,7 +18,11 @@ CREATE TABLE IF NOT EXISTS tactical_pins (
     last_checked_utc INTEGER,
     notes TEXT NOT NULL DEFAULT '',
     created_at_utc INTEGER NOT NULL,
-    updated_at_utc INTEGER NOT NULL
+    updated_at_utc INTEGER NOT NULL,
+    -- Plan D, A-P2-15 (vault v5): local tombstone. Delete keeps the row with
+    -- deleted = 1 instead of a hard DELETE; see VaultDao.deletePin.
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at_utc INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS field_journal_entries (

@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.*
@@ -212,7 +213,9 @@ private class MemoryVaultDao : VaultDao {
     private val trackFlow = MutableStateFlow<List<BreadcrumbTrack>>(emptyList())
     private val peerFlow = MutableStateFlow<List<MeshPeerEntity>>(emptyList())
     private val ledgerList = mutableListOf<MeshLedgerEntity>()
-    override fun observePins() = pinFlow
+    // Plan D, A-P2-15: mirrors the production query — the UI flow sees live
+    // pins only; pins() still returns every row, tombstones included.
+    override fun observePins() = pinFlow.map { pins -> pins.filter { !it.deleted } }
     override suspend fun pins() = pinFlow.value
     override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
     override suspend fun insertPin(pin: VaultPin) {
@@ -225,7 +228,10 @@ private class MemoryVaultDao : VaultDao {
         return 1
     }
     override suspend fun pinCount() = pinFlow.value.size
-    override suspend fun deletePin(id: String) { pinFlow.value = pins().filterNot { it.id == id } }
+    override suspend fun deletePin(id: String, deletedAtUtc: Long) {
+        pinFlow.value = pins().map { if (it.id == id) it.copy(deleted = true, deletedAtUtc = deletedAtUtc) else it }
+    }
+    override suspend fun deletedPinIds() = pins().filter { it.deleted }.map { it.id }
     override fun observeTracks() = trackFlow
     override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
     override fun observeJournal() = journalFlow
@@ -248,10 +254,29 @@ private class MemoryVaultDao : VaultDao {
     }
     override fun observeLedger() = MutableStateFlow(ledgerList.toList())
     override suspend fun ledger() = ledgerList.toList()
+    override suspend fun ledgerPage(limit: Int, offset: Int) =
+        ledgerList.sortedWith(compareByDescending<MeshLedgerEntity> { it.receivedAtUtc }.thenBy { it.packetId })
+            .drop(offset).take(limit)
+    override suspend fun ledgerTotalCount() = ledgerList.size
     override suspend fun ledgerCount(packetId: String) = ledgerList.count { it.packetId == packetId }
     override suspend fun insertLedger(entry: MeshLedgerEntity) {
         check(ledgerList.none { it.packetId == entry.packetId })
         ledgerList += entry
+    }
+    // Plan D, A-P2-1: mirrors PRUNE_LEDGER_SQL — retention window, newest
+    // MESH_LEDGER_MAX_ENTRIES, and the per-sender cap.
+    override suspend fun pruneLedger(senderPeerId: String, cutoffUtc: Long): Int {
+        val before = ledgerList.size
+        val newestFirst = ledgerList.sortedWith(
+            compareByDescending<MeshLedgerEntity> { it.receivedAtUtc }.thenBy { it.packetId })
+        val keepGlobal = newestFirst.take(MESH_LEDGER_MAX_ENTRIES).map { it.packetId }.toSet()
+        val keepSender = newestFirst.filter { it.senderPeerId == senderPeerId }
+            .take(MESH_LEDGER_MAX_PER_SENDER).map { it.packetId }.toSet()
+        ledgerList.removeAll { entry ->
+            entry.receivedAtUtc < cutoffUtc || entry.packetId !in keepGlobal ||
+                (entry.senderPeerId == senderPeerId && entry.packetId !in keepSender)
+        }
+        return before - ledgerList.size
     }
     private val droneFlow = MutableStateFlow<List<DroneMissionEntity>>(emptyList())
     override fun observeDroneMissions() = droneFlow
