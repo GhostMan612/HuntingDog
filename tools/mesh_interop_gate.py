@@ -35,9 +35,20 @@ PERMISSIONS = (
 
 
 def parse_statuses(output):
+    merged = []
+    for line in output.splitlines():
+        if (
+            merged
+            and re.match(r"^(interop|benchmark|hardware|physical)\w+=", line)
+            and ("INSTRUMENTATION_STATUS:" in merged[-1] or merged[-1].startswith("INSTRUMENTATION_STATUS"))
+        ):
+            merged[-1] += line.strip()
+        else:
+            merged.append(line)
+    text = "\n".join(merged)
     return {
         key: value.strip()
-        for key, value in re.findall(r"^INSTRUMENTATION_STATUS: (interop\w+)=(.*)$", output, re.MULTILINE)
+        for key, value in re.findall(r"^INSTRUMENTATION_STATUS: (interop\w+)=(.*)$", text, re.MULTILINE)
     }
 
 
@@ -56,7 +67,7 @@ def peer_label_hint(device_info):
     if "moto" in model:
         return "Moto"
     if "blu" in manufacturer or "blu" in model or "b160v" in model:
-        return "Blu"
+        return "B160V"
     words = [w for w in re.findall(r"[A-Za-z0-9]+", device_info.get("device_name") or "") if len(w) >= 3]
     return max(words, key=len) if words else ""
 
@@ -201,12 +212,27 @@ class Gate:
 
     def instrument_async(self, serial, app_id, phase, *extra):
         log_path = self.log_dir / f"{serial}-{phase}.log"
-        handle = open(log_path, "wb")
         process = subprocess.Popen(
             [self.adb, "-s", serial, "shell", "am", "instrument", "-w", "-r", *extra, f"{app_id}.test/{RUNNER}"],
-            cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT,
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        return process, handle, log_path
+        chunks = []
+
+        def drain():
+            try:
+                while True:
+                    data = process.stdout.read1(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+            except Exception:
+                pass
+
+        import threading
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        return process, (chunks, reader), log_path
 
     def install_and_grant(self, serial):
         for apk in (
@@ -218,8 +244,12 @@ class Gate:
             output = self.adb_run(serial, "install", "-r", str(apk.resolve()))
             if "Success" not in output:
                 raise RuntimeError(f"install did not prove success: {apk.name}")
+        current_user = self.adb_run(serial, "shell", "am", "get-current-user").strip()
         for permission in PERMISSIONS:
-            self.adb_run(serial, "shell", "pm", "grant", "com.huntingdog.pro", permission, check=False)
+            self.adb_run(
+                serial, "shell", "pm", "grant", "--user", current_user,
+                "com.huntingdog.pro", permission, check=False,
+            )
         self.adb_run(serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False)
         self.adb_run(serial, "shell", "wm", "dismiss-keyguard", check=False)
 
@@ -234,10 +264,30 @@ class Gate:
         output = self.instrument(serial, "com.huntingdog.pro", "-e", "class", "com.huntingdog.QrScannerDeviceTest")
         return instrumentation_ok(output, 2)
 
+    def device_present(self, serial):
+        output = self.adb_run(serial, "get-state", check=False)
+        return output.strip() == "device"
+
     def direction(self, sender_serial, receiver_serial, mode, sender_card, receiver_card, receiver_info):
+        if not (self.device_present(sender_serial) and self.device_present(receiver_serial)):
+            return {
+                "mode": mode,
+                "sender_serial": sender_serial,
+                "receiver_serial": receiver_serial,
+                "receiver_ready_signalled": False,
+                "discovered_key": "?",
+                "discovered_label": "?",
+                "send_ok": False,
+                "send_error": "device unavailable before phase",
+                "received": False,
+                "packet_id_match": False,
+                "secret_absent": False,
+                "sender_packet_id": "",
+                "receiver_packet_id": "",
+            }
         token = secrets.token_hex(4)
         bearer_arg = "WIFI" if mode == "WIFI" else "BLE"
-        process, handle, log_path = self.instrument_async(
+        process, (chunks, reader), log_path = self.instrument_async(
             receiver_serial, "com.huntingdog.pro", f"recv-{bearer_arg}",
             "-e", "class", "com.huntingdog.InteropReceiveTest",
             "-e", "mode", bearer_arg,
@@ -247,12 +297,9 @@ class Gate:
         ready = False
         for _ in range(30):
             time.sleep(1)
-            try:
-                if "interopReceiverReady" in log_path.read_text(encoding="utf-8", errors="replace"):
-                    ready = True
-                    break
-            except OSError:
-                pass
+            if "interopReceiverReady" in b"".join(chunks).decode("utf-8", errors="replace"):
+                ready = True
+                break
             if process.poll() is not None:
                 break
         sender_output = self.instrument(
@@ -263,14 +310,16 @@ class Gate:
             "-e", "fixtureToken", token,
             "-e", "expectedLabel", peer_label_hint(receiver_info),
         )
+        sender_log = self.log_dir / f"{sender_serial}-send-{bearer_arg}.log"
+        sender_log.write_text(sender_output, encoding="utf-8", errors="replace")
         try:
             process.wait(timeout=240)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=30)
-        handle.flush()
-        handle.close()
-        receiver_output = log_path.read_text(encoding="utf-8", errors="replace")
+        reader.join(timeout=10)
+        receiver_output = b"".join(chunks).decode("utf-8", errors="replace")
+        log_path.write_text(receiver_output, encoding="utf-8", errors="replace")
         sender_statuses = parse_statuses(sender_output)
         receiver_statuses = parse_statuses(receiver_output)
         sender_packet = sender_statuses.get("interopPacketId", "")
@@ -283,7 +332,8 @@ class Gate:
             "discovered_key": sender_statuses.get("interopDiscoveredKey", "?"),
             "discovered_label": sender_statuses.get("interopDiscoveredLabel", "?"),
             "send_ok": sender_statuses.get("interopSendOk") == "true" and instrumentation_ok(sender_output, 1),
-            "send_error": sender_statuses.get("interopSendError", "") or ("no status" if not sender_statuses else ""),
+            "send_error": sender_statuses.get("interopSendError", "")
+            or (f"no sender status; see {sender_log.name}" if not sender_statuses else ""),
             "received": receiver_statuses.get("interopReceived") == "true",
             "packet_id_match": bool(sender_packet) and sender_packet == receiver_packet,
             "secret_absent": receiver_statuses.get("interopSecretAbsent") == "true",
@@ -293,6 +343,10 @@ class Gate:
 
 
 def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     parser = argparse.ArgumentParser()
     parser.add_argument("--moto-serial", default="ZT4222BMWN")
     parser.add_argument("--blu-serial", default="7040016025040287")

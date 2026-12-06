@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.huntingdog.core.entitlement.EntitlementSnapshot
@@ -98,6 +99,7 @@ class InteropSendTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun sendEncryptedPacketOverRadio() = runBlocking {
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
         val args = interopArguments()
         val bearer = if (args.getString("mode") == "WIFI") MeshBearer.WIFI_DIRECT else MeshBearer.BLE
         val token = args.getString("fixtureToken") ?: "interop"
@@ -141,7 +143,16 @@ class InteropSendTest {
             try {
                 transport.setForeground(true)
                 transport.startDiscovery(setOf(bearer))
-                val target = when (bearer) {
+                kotlinx.coroutines.delay(2000)
+                emitInteropStatus(
+                    mapOf(
+                        "interopTransportMessage" to transport.capabilityMessage.value,
+                        "interopActiveBearers" to transport.activeBearers.value.toString(),
+                        "interopDiscoveredCount" to transport.discoveredPeers.value.size.toString()
+                    )
+                )
+                val target = try {
+                    when (bearer) {
                     MeshBearer.BLE -> {
                         val want = BleAdvertisedKey.hexForPeer(recipientTrust.peerId)
                         withTimeout(30_000) {
@@ -165,6 +176,17 @@ class InteropSendTest {
                     }
                     else -> error("unsupported bearer $bearer")
                 }
+                } catch (failure: kotlinx.coroutines.TimeoutCancellationException) {
+                    val discovered = transport.discoveredPeers.value.joinToString("|") { "${it.key}@${it.label}" }
+                    emitInteropStatus(
+                        mapOf(
+                            "interopSendError" to "discovery timeout; discovered=$discovered",
+                            "interopDiscoveredCount" to transport.discoveredPeers.value.size.toString(),
+                            "interopTransportMessage" to transport.capabilityMessage.value
+                        )
+                    )
+                    throw AssertionError("discovery timeout; discovered=$discovered")
+                }
                 val sendTarget = if (bearer == MeshBearer.WIFI_DIRECT) target.key else recipientTrust.peerId
                 val result = transport.sendEncrypted(sendTarget, packet)
                 emitInteropStatus(
@@ -182,6 +204,7 @@ class InteropSendTest {
             } finally {
                 transport.stopDiscovery()
                 transport.setForeground(false)
+                scenario.close()
             }
         }
     }
@@ -192,6 +215,7 @@ class InteropReceiveTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun receiveEncryptedPacketOverRadio() = runBlocking {
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
         val args = interopArguments()
         val bearer = if (args.getString("mode") == "WIFI") MeshBearer.WIFI_DIRECT else MeshBearer.BLE
         val token = args.getString("fixtureToken") ?: "interop"
@@ -234,6 +258,14 @@ class InteropReceiveTest {
                     )
                 )
                 transport.startDiscovery(setOf(bearer))
+                kotlinx.coroutines.delay(2000)
+                emitInteropStatus(
+                    mapOf(
+                        "interopTransportMessage" to transport.capabilityMessage.value,
+                        "interopActiveBearers" to transport.activeBearers.value.toString(),
+                        "interopDiscoveredCount" to transport.discoveredPeers.value.size.toString()
+                    )
+                )
                 val packet = withTimeoutOrNull(90_000) { transport.incomingPackets.first() }
                     ?: error("no radio packet received within 90 s")
                 val decoded = service.receive(packet.cborPayload)
@@ -260,6 +292,7 @@ class InteropReceiveTest {
             } finally {
                 transport.stopDiscovery()
                 transport.setForeground(false)
+                scenario.close()
             }
         }
     }

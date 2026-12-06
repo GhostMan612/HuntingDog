@@ -27,7 +27,7 @@ class MeshInteropGateTest(unittest.TestCase):
 
     def test_peer_label_hints(self):
         self.assertEqual("Moto", peer_label_hint({"model": "moto g - 2025", "manufacturer": "motorola"}))
-        self.assertEqual("Blu", peer_label_hint({"model": "B160V", "manufacturer": "BLU"}))
+        self.assertEqual("B160V", peer_label_hint({"model": "B160V", "manufacturer": "BLU"}))
         self.assertEqual("Pixel", peer_label_hint({"model": "Pixel 8", "manufacturer": "Google", "device_name": "My Pixel"}))
 
     def test_direction_passed_requires_all_signals(self):

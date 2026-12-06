@@ -18,7 +18,6 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
@@ -335,6 +334,7 @@ class AndroidMeshTransport(
                     if (generation != currentGeneration) return
                     val scanResult = result ?: return
                     val address = scanResult.device?.address ?: return
+                    if (scanResult.scanRecord?.serviceUuids?.contains(ParcelUuid(SERVICE_UUID)) != true) return
                     val advertised = advertisedKey(scanResult)
                     val key = advertised.ifBlank { address }
                     synchronized(this@AndroidMeshTransport) {
@@ -359,7 +359,7 @@ class AndroidMeshTransport(
             }
             this.scannerCallback = scannerCallback
             adapter.bluetoothLeScanner?.startScan(
-                listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()),
+                emptyList(),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scannerCallback
             )
@@ -386,6 +386,8 @@ class AndroidMeshTransport(
             val localKey = advertisedKeyForPeer(localPeerIdProvider())
             val data = AdvertiseData.Builder()
                 .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .build()
+            val scanResponse = AdvertiseData.Builder()
                 .apply {
                     if (localKey.isNotEmpty()) {
                         addManufacturerData(COMPANY_ID, localKey)
@@ -399,6 +401,7 @@ class AndroidMeshTransport(
                     .setConnectable(true)
                     .build(),
                 data,
+                scanResponse,
                 callback
             )
             started = true
@@ -584,6 +587,20 @@ class AndroidMeshTransport(
                 ?: bleAddressByAdvertisedKey[peerId]
         } ?: return Result.failure(IllegalStateException("BLE partner has not been discovered in this foreground session"))
         val device = adapter.getRemoteDevice(address)
+        var lastFailure: Result<Unit>? = null
+        repeat(2) { attempt ->
+            val result = sendBleAttempt(device, bytes)
+            if (result.isSuccess) return result
+            lastFailure = result
+            if (attempt == 0) delay(1_000)
+        }
+        return lastFailure ?: Result.failure(IllegalStateException("BLE send failed"))
+    }
+
+    private suspend fun sendBleAttempt(
+        device: android.bluetooth.BluetoothDevice,
+        bytes: ByteArray
+    ): Result<Unit> {
         return withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 var gatt: BluetoothGatt? = null
