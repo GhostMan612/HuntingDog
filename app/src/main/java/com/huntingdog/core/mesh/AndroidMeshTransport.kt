@@ -262,7 +262,7 @@ class AndroidMeshTransport(
     private var wifiReceiver: BroadcastReceiver? = null
     private var wifiServerSocket: ServerSocket? = null
     private var wifiServerJob: Job? = null
-    private var wifiGroupJob: Job? = null
+    private var wifiAutoJoinAddress: String? = null
     private var gattClientDisconnected: CompletableDeferred<Unit>? = null
     private val bleConnectMutex = Mutex()
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
@@ -306,8 +306,7 @@ class AndroidMeshTransport(
             }
             gattClient = null
             gattClientDisconnected = null
-            wifiGroupJob?.cancel()
-            wifiGroupJob = null
+            synchronized(this@AndroidMeshTransport) { wifiAutoJoinAddress = null }
             wifiServerJob?.cancel()
             wifiServerJob = null
             runCatching { wifiServerSocket?.close() }
@@ -351,7 +350,7 @@ class AndroidMeshTransport(
                 wifiReceiver = null
                 wifiServerSocket = null
                 wifiServerJob = null
-                wifiGroupJob = null
+                wifiAutoJoinAddress = null
                 bleAddressByAdvertisedKey.clear()
             }
             bleReassemblyBuffer.clear()
@@ -527,6 +526,9 @@ class AndroidMeshTransport(
                                             detail = if (device.status == WifiP2pDevice.CONNECTED) "Connected" else "Discovered"
                                         )
                                     )
+                                    if (device.isGroupOwner) {
+                                        maybeAutoJoinWifiGroup(manager, channel, device)
+                                    }
                                 }
                             }
                         }
@@ -554,14 +556,12 @@ class AndroidMeshTransport(
                         activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
                         messageMutable.value = "Wi-Fi Direct discovery is active in the foreground. Stop it when pairing is complete."
                     }
-                    maybeStartExplicitWifiGroup(manager, channel, currentGeneration)
                 }
 
                 override fun onFailure(reason: Int) {
                     if (generation == currentGeneration) {
                         messageMutable.value = "Wi-Fi Direct discovery failed with code $reason. QR packs remain available."
                     }
-                    maybeStartExplicitWifiGroup(manager, channel, currentGeneration)
                 }
             })
         } catch (_: SecurityException) {
@@ -918,6 +918,9 @@ class AndroidMeshTransport(
             }
         }
         if (info == null) {
+            info = createExplicitWifiGroup(manager, channel, address)
+        }
+        if (info == null) {
             info = withTimeoutOrNull(20_000) {
                 suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
                     val config = WifiP2pConfig().apply {
@@ -1128,25 +1131,64 @@ class AndroidMeshTransport(
         }
     }
 
-    private fun maybeStartExplicitWifiGroup(
+    private suspend fun createExplicitWifiGroup(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel,
-        currentGeneration: Int
-    ) {
-        wifiGroupJob?.cancel()
-        wifiGroupJob = scope.launch {
-            val formed = boundedMeshRetry {
-                if (!createWifiGroupOnce(manager, channel)) {
-                    null
-                } else {
-                    requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
-                }
+        peerAddress: String
+    ): WifiP2pInfo? {
+        val formed = boundedMeshRetry {
+            if (!createWifiGroupOnce(manager, channel)) {
+                null
+            } else {
+                requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
             }
-            if (formed != null && generation == currentGeneration) {
-                activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
-                val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
+        } ?: return null
+        if (!formed.isGroupOwner) return formed
+        val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
+        messageMutable.value =
+            "Wi-Fi Direct group owner active at $goIp. Waiting for the partner to join the group."
+        val joined = boundedMeshRetry {
+            val group = requestGroupInfoOnce(manager, channel) ?: return@boundedMeshRetry null
+            if (peerInWifiGroup(group, peerAddress)) formed else null
+        }
+        if (joined != null) return formed
+        removeWifiGroup(manager, channel)
+        return null
+    }
+
+    private fun maybeAutoJoinWifiGroup(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel,
+        device: WifiP2pDevice
+    ) {
+        val address = device.deviceAddress ?: return
+        synchronized(this) {
+            if (wifiAutoJoinAddress == address) return
+            wifiAutoJoinAddress = address
+        }
+        val config = WifiP2pConfig().apply {
+            deviceAddress = address
+            wps.setup = android.net.wifi.WpsInfo.PBC
+            groupOwnerIntent = 0
+        }
+        val joined = runCatching {
+            manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = Unit
+
+                override fun onFailure(reason: Int) {
+                    synchronized(this@AndroidMeshTransport) {
+                        if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
+                    }
+                }
+            })
+        }
+        if (joined.isFailure) {
+            synchronized(this) {
+                if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
+            }
+            if (joined.exceptionOrNull() is SecurityException) {
                 messageMutable.value =
-                    "Wi-Fi Direct group owner active at $goIp. Stop discovery when pairing is complete."
+                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
             }
         }
     }
