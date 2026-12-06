@@ -1198,6 +1198,7 @@ class AndroidMeshTransport(
             wifiAutoJoinAddress = address
         }
         scope.launch {
+            delay(3_000)
             val connectionInfo = requestConnectionInfoOnce(manager, channel)
             if (connectionInfo?.groupFormed == true) {
                 synchronized(this@AndroidMeshTransport) {
