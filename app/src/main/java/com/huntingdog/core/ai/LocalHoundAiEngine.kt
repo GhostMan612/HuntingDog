@@ -75,21 +75,34 @@ class LocalHoundAiEngine(
             val call = tools.parse(prompt)
             if (call != null) {
                 val result = tools.execute(call)
-                emit(HoundResponse(result.text, listOf(call), toolResults = listOf(result)))
-            } else if (Regex("(?i)\\b(dnr|season|harvest|legal|regulation|hunting|fishing|take|kill|recover|drone)\\b").containsMatchIn(prompt)) {
-                val species = listOf("deer", "pheasant", "walleye", "pike").firstOrNull { prompt.contains(it, true) }.orEmpty()
-                val result = HoundToolResult("check_dnr", tools.dnr(species))
+                emit(HoundResponse(result.text, toolResults = listOf(result)))
+            } else if (isDnrShaped(prompt)) {
+                val result = HoundToolResult("check_dnr", tools.dnr(dnrSpecies(prompt)))
                 emit(HoundResponse(result.text, toolResults = listOf(result)))
             } else if (runtime.loaded) {
-                val response = mutex.withLock {
-                    tools.requireAccess()
-                    require(runtime.encode(prompt).size + runtime.encode(stack.prefix()).size + 256 <= contextTokens) {
-                        "Request exceeds the model context; shorten the prompt."
+                val response = try {
+                    mutex.withLock {
+                        tools.requireAccess()
+                        require(runtime.encode(prompt).size + runtime.encode(stack.prefix()).size + 256 <= contextTokens) {
+                            "Request exceeds the model context; shorten the prompt."
+                        }
+                        val reply = try {
+                            runtime.complete(prompt, 256)
+                        } catch (cancelled: CancellationException) {
+                            runtime.requestAbort()
+                            throw cancelled
+                        }
+                        require(reply.prefillMs >= 0)
+                        HoundResponse("Unverified local model output; not legal or medical advice. Verify with MN DNR.\n${reply.text}",
+                            prefillMs = reply.prefillMs, nativePrefillMeasured = true, prefixReused = reply.prefixReused)
                     }
-                    val reply = runtime.complete(prompt, 256)
-                    require(reply.prefillMs >= 0)
-                    HoundResponse("Unverified local model output; not legal or medical advice. Verify with MN DNR.\n${reply.text}",
-                        prefillMs = reply.prefillMs, nativePrefillMeasured = true, prefixReused = reply.prefixReused)
+                } catch (failure: IllegalStateException) {
+                    if (failure.message?.contains("could not process this prompt") == true ||
+                        failure.message?.contains("tokenisation failed") == true) {
+                        emit(HoundResponse("Model could not process this prompt. Shorten it or reload the model."))
+                        return@flow
+                    }
+                    throw failure
                 }
                 emit(response)
             } else {
@@ -106,5 +119,23 @@ class LocalHoundAiEngine(
         runtime.unload()
         loadedPath = null
         contextTokens = fallbackContextTokens
+    }
+
+    companion object {
+        // M1: the DNR branch fires only on genuine DNR intent. "take", "kill",
+        // "recover" and "drone" are ordinary verbs and no longer hijack a prompt
+        // to the DNR dump — with a model loaded, "take notes" now reaches the
+        // model instead. A DNR-shaped prompt ("is deer season open?") still
+        // bypasses the model even when one is loaded.
+        internal val DNR_INTENT = Regex("(?i)\\b(dnr|season|seasons|regulation|regulations|legal|harvest|hunting|fishing)\\b")
+
+        // M1: species are matched on word boundaries, so "reindeer" no longer
+        // matches "deer". Extend this list (or drive it from the seed pack)
+        // when new species gain regulations.
+        internal val DNR_SPECIES = Regex("(?i)\\b(deer|pheasant|walleye|pike|bass|muskie|muskellunge|trout|grouse|turkey|bear|duck|goose|crappie|perch|catfish|sturgeon|sunfish|bluegill)\\b")
+
+        internal fun isDnrShaped(prompt: String): Boolean = DNR_INTENT.containsMatchIn(prompt)
+
+        internal fun dnrSpecies(prompt: String): String = DNR_SPECIES.find(prompt)?.value?.lowercase().orEmpty()
     }
 }

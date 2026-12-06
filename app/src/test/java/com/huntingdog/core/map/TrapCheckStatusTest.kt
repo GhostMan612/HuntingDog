@@ -23,4 +23,21 @@ class TrapCheckStatusTest {
             assertThrows(IllegalArgumentException::class.java) { at(0.0, interval) }
         }
     }
+    @Test fun overdueRendersAbsoluteHours() {
+        assertEquals("OVERDUE by 2.0h", at(26.0).displayLabel())
+        assertEquals("OVERDUE by 0.0h", at(24.0).displayLabel())
+    }
+    @Test fun okAndDueSoonRenderRemainingHours() {
+        assertEquals("OK • 24.0h", at(0.0).displayLabel())
+        assertEquals("DUE_SOON • 6.0h", at(18.0).displayLabel())
+    }
+    @Test fun backwardsClockRendersClockUncertain() {
+        val label = TrapCheckStatus.evaluate(24, checked, checked - 1).displayLabel()
+        assertTrue(label, label.contains("clock uncertain"))
+        assertTrue(label, label.startsWith("OVERDUE by"))
+    }
+    @Test fun missingCheckRendersOverdueWithoutClockUncertain() {
+        val label = TrapCheckStatus.evaluate(lastCheckedUtc = null, nowUtc = checked).displayLabel()
+        assertEquals("OVERDUE by 0.0h", label)
+    }
 }

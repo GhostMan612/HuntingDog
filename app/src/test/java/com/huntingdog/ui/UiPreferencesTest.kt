@@ -3,12 +3,19 @@
 
 package com.huntingdog.ui
 
+import java.io.File
+import java.nio.file.Files
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiPreferencesTest {
+    private val directory = Files.createTempDirectory("ui-preferences-test").toFile()
+    @After fun clean() { directory.deleteRecursively() }
+
     @Test fun roundTripPreservesSettings() {
         val original = UiSettings(darkTheme = false, redLight = true)
         assertEquals(original, UiPreferences.decode(UiPreferences.encode(original)))
@@ -26,5 +33,45 @@ class UiPreferencesTest {
         val decoded = UiPreferences.decode("dark=false\n")
         assertFalse(decoded.darkTheme)
         assertFalse(decoded.redLight)
+    }
+
+    @Test fun saveLoadRoundTripPreservesSettings() {
+        val saved = UiSettings(darkTheme = false, redLight = true)
+        UiPreferences.save(directory, saved)
+        assertEquals(saved, UiPreferences.load(directory))
+    }
+
+    @Test fun missingDirectoryLoadsDefaults() {
+        assertEquals(UiSettings(), UiPreferences.load(File(directory, "missing")))
+    }
+
+    @Test fun corruptBaseFileFallsBackToDefaults() {
+        File(directory, "ui_preferences.txt").writeBytes(byteArrayOf(0, 1, 2, 3, 0x7f))
+        assertEquals(UiSettings(), UiPreferences.load(directory))
+    }
+
+    @Test fun corruptBaseFileFallsBackToBackup() {
+        val first = UiSettings(darkTheme = false, redLight = false)
+        val second = UiSettings(darkTheme = true, redLight = true)
+        UiPreferences.save(directory, first)
+        UiPreferences.save(directory, second)
+        assertEquals(second, UiPreferences.load(directory))
+        File(directory, "ui_preferences.txt").writeBytes(byteArrayOf(0, 1, 2, 3, 0x7f))
+        assertEquals(first, UiPreferences.load(directory))
+    }
+
+    @Test fun backupOnlyRecoveryLoadsPreviousSettings() {
+        val first = UiSettings(darkTheme = false, redLight = true)
+        val second = UiSettings(darkTheme = true, redLight = false)
+        UiPreferences.save(directory, first)
+        UiPreferences.save(directory, second)
+        assertTrue(File(directory, "ui_preferences.txt").delete())
+        assertEquals(first, UiPreferences.load(directory))
+    }
+
+    @Test fun saveFailureThrowsInsteadOfSilentlySwallowing() {
+        val notADirectory = File(directory, "not-a-directory")
+        assertTrue(notADirectory.createNewFile())
+        assertThrows(Exception::class.java) { UiPreferences.save(notADirectory, UiSettings()) }
     }
 }

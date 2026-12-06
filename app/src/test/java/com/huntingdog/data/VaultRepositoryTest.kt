@@ -1,0 +1,114 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.data
+
+import com.huntingdog.data.vault.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class VaultRepositoryTest {
+    private val dao = FakeVaultDao()
+    private val vault = VaultRepository(dao)
+
+    private fun secretSpot() = VaultPin(
+        id = "secret-1", type = PinType.SECRET_FISHING_SPOT, title = "quiet water",
+        lat = 46.0, lon = -94.5, createdAtUtc = 1, updatedAtUtc = 1
+    )
+
+    @Test fun secretSpotCannotBeReclassified() = runTest {
+        vault.addPin(secretSpot())
+        val failure = runCatching {
+            vault.editPin(secretSpot().copy(type = PinType.TRAIL_MARKER, title = "retyped"))
+        }
+        assertTrue(failure.isFailure)
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(failure.exceptionOrNull()!!.message!!.contains("cannot be reclassified"))
+        assertEquals(PinType.SECRET_FISHING_SPOT, dao.pins().single().type)
+        assertEquals("quiet water", dao.pins().single().title)
+    }
+
+    @Test fun secretSpotEditKeepingTypeSucceeds() = runTest {
+        vault.addPin(secretSpot())
+        vault.editPin(secretSpot().copy(title = "quieter water"))
+        assertEquals("quieter water", dao.pins().single().title)
+        assertEquals(PinType.SECRET_FISHING_SPOT, dao.pins().single().type)
+    }
+
+    @Test fun nonSecretPinCanBeRetyped() = runTest {
+        val pin = VaultPin("camp-1", PinType.CAMP, "camp", 46.0, -94.5, createdAtUtc = 1, updatedAtUtc = 1)
+        vault.addPin(pin)
+        vault.editPin(pin.copy(type = PinType.TRAIL_MARKER))
+        assertEquals(PinType.TRAIL_MARKER, dao.pins().single().type)
+    }
+
+    @Test fun editOfMissingPinStillFails() = runTest {
+        val failure = runCatching {
+            vault.editPin(secretSpot().copy(id = "missing"))
+        }
+        assertTrue(failure.isFailure)
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+    }
+
+    private class FakeVaultDao : VaultDao {
+        private val pinFlow = MutableStateFlow<List<VaultPin>>(emptyList())
+        private val journalFlow = MutableStateFlow<List<JournalEntry>>(emptyList())
+        private val trackFlow = MutableStateFlow<List<BreadcrumbTrack>>(emptyList())
+        private val peerFlow = MutableStateFlow<List<MeshPeerEntity>>(emptyList())
+        private val ledgerList = mutableListOf<MeshLedgerEntity>()
+        private val droneFlow = MutableStateFlow<List<DroneMissionEntity>>(emptyList())
+        override fun observePins() = pinFlow
+        override suspend fun pins() = pinFlow.value
+        override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
+        override suspend fun insertPin(pin: VaultPin) {
+            check(pins().none { it.id == pin.id })
+            pinFlow.value += pin
+        }
+        override suspend fun updatePin(pin: VaultPin): Int {
+            if (pins().none { it.id == pin.id }) return 0
+            pinFlow.value = pins().map { if (it.id == pin.id) pin else it }
+            return 1
+        }
+        override suspend fun pinCount() = pinFlow.value.size
+        override suspend fun deletePin(id: String) { pinFlow.value = pins().filterNot { it.id == id } }
+        override fun observeTracks() = trackFlow
+        override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
+        override fun observeJournal() = journalFlow
+        override suspend fun journal() = journalFlow.value
+        override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
+        override suspend fun deleteJournal(id: String) { journalFlow.value = journal().filterNot { it.id == id } }
+        override fun observePeers() = peerFlow
+        override suspend fun peers() = peerFlow.value
+        override suspend fun peerById(peerId: String) = peerFlow.value.firstOrNull { it.peerId == peerId }
+        override suspend fun peerByEd25519PublicKey(publicKeyHex: String) =
+            peerFlow.value.firstOrNull { it.ed25519PubkeyHex == publicKeyHex }
+        override suspend fun insertPeer(peer: MeshPeerEntity) {
+            check(peers().none { it.peerId == peer.peerId || it.ed25519PubkeyHex == peer.ed25519PubkeyHex })
+            peerFlow.value += peer
+        }
+        override suspend fun updatePeerLastSeen(peerId: String, seenAtUtc: Long): Int {
+            if (peers().none { it.peerId == peerId }) return 0
+            peerFlow.value = peers().map { if (it.peerId == peerId) it.copy(lastSeenUtc = seenAtUtc) else it }
+            return 1
+        }
+        override fun observeLedger(): Flow<List<MeshLedgerEntity>> = MutableStateFlow(ledgerList.toList())
+        override suspend fun ledger() = ledgerList.toList()
+        override suspend fun ledgerCount(packetId: String) = ledgerList.count { it.packetId == packetId }
+        override suspend fun insertLedger(entry: MeshLedgerEntity) {
+            check(ledgerList.none { it.packetId == entry.packetId })
+            ledgerList += entry
+        }
+        override fun observeDroneMissions() = droneFlow
+        override suspend fun droneMissions() = droneFlow.value
+        override suspend fun insertDroneMission(mission: DroneMissionEntity) {
+            check(droneFlow.value.none { it.id == mission.id })
+            droneFlow.value += mission
+        }
+        override suspend fun deleteDroneMission(id: String) {
+            droneFlow.value = droneFlow.value.filterNot { it.id == id }
+        }
+    }
+}

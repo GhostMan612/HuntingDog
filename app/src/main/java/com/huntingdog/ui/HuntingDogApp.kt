@@ -97,6 +97,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         withContext(Dispatchers.IO) {
             runCatching {
                 UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight))
+            }.onFailure { failure ->
+                model.reportUiPreferencesSaveFailure(failure.message?.take(160) ?: "unknown error")
             }
         }
     }
@@ -104,11 +106,12 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         verification?.let { tab = it.tab; redLight = it.night }
     }
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner, model, tab, meshSheet) {
+    DisposableEffect(owner, model) {
         fun sync() {
-            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
-            model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-            model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            val started = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            model.sensors.setForeground(started && sensorsActiveForTab(tab, meshSheet))
+            model.setHoundForeground(started)
+            model.setMeshForeground(started)
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         owner.lifecycle.addObserver(observer)
@@ -119,6 +122,18 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             model.setHoundForeground(false)
             model.setMeshForeground(false)
         }
+    }
+    // K4: tab/sheet changes re-apply the foreground flags WITHOUT tearing
+    // discovery or voice down. Teardown happens only on genuine app
+    // backgrounding (the lifecycle effect above) or on sheet dismissal
+    // (MeshSheet stops discovery and HoundOrbSheet stops voice in their own
+    // onDispose). Keeping discovery alive across tab hops costs radio/battery;
+    // whether keep-vs-kill is right is a Moto G device decision for Glenn.
+    LaunchedEffect(tab, meshSheet) {
+        val started = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        model.sensors.setForeground(started && sensorsActiveForTab(tab, meshSheet))
+        model.setHoundForeground(started)
+        model.setMeshForeground(started)
     }
     var search by rememberSaveable { mutableStateOf("") }
     // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
@@ -342,6 +357,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         telemetry.solunar?.let { solar -> item { Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.") } }
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
+                        state.uiPreferencesError?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
                         item { Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
                         item { Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.") }

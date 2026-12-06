@@ -94,6 +94,10 @@ data class FieldState(
     val tracks: List<BreadcrumbTrack> = emptyList(),
     val mapPacks: List<OfflineMapPack> = emptyList(),
     val orphanedMapFiles: List<String> = emptyList(),
+    val mapPacksError: String? = null,
+    val selectedMapPackId: String? = null,
+    val windText: String = "",
+    val uiPreferencesError: String? = null,
     val droneMissions: List<ReconMissionPlan> = emptyList(),
     val activeReconMissionId: String? = null,
     val reconAccess: Boolean = false,
@@ -285,10 +289,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            val packState = withContext(Dispatchers.IO) {
-                mapPacks.availablePacks() to mapPacks.orphanedPackFiles().map { it.name }
+            try {
+                val packState = withContext(Dispatchers.IO) {
+                    mapPacks.availablePacks() to mapPacks.orphanedPackFiles().map { it.name }
+                }
+                mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second, mapPacksError = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                mutable.update {
+                    it.copy(mapPacksError = "Offline pack list unavailable: ${failure.message?.take(160) ?: "unknown error"}. Vault pins were not changed.")
+                }
             }
-            mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second) }
         }
         viewModelScope.launch {
             try {
@@ -362,7 +374,22 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         return HoundToolContext(position, manualWind)
     }
 
-    fun setHoundWind(value: String) { manualWind = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..<360.0 } }
+    fun setHoundWind(value: String) {
+        manualWind = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..<360.0 }
+        mutable.update { it.copy(windText = value) }
+    }
+
+    fun selectMapPack(id: String?) {
+        mutable.update { it.copy(selectedMapPackId = id) }
+    }
+
+    fun reportVaultNotReady() {
+        mutable.update { it.copy(actionError = VAULT_OPENING_MESSAGE) }
+    }
+
+    fun reportUiPreferencesSaveFailure(message: String) {
+        mutable.update { it.copy(uiPreferencesError = "Interface preferences could not be saved: $message. Theme choices apply until the app restarts.") }
+    }
 
     fun setHoundForeground(active: Boolean) {
         voice.setForeground(active)
@@ -977,7 +1004,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun operation(onSaved: () -> Unit = {}, action: suspend (VaultRepository) -> Unit) {
-        val repository = vault ?: return
+        val repository = vault ?: run {
+            mutable.update { it.copy(actionError = VAULT_OPENING_MESSAGE) }
+            return
+        }
         viewModelScope.launch {
             mutable.update { it.copy(busy = true) }
             try {
@@ -994,9 +1024,17 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    companion object {
+        const val VAULT_OPENING_MESSAGE = "Encrypted vault is still opening; try again in a moment"
+    }
+
     override fun onCleared() {
         voice.setForeground(false)
         meshTransport.setForeground(false)
+        // Plan C (A-P3-6): cancel the transport coroutine scope so no transport
+        // work outlives the ViewModel. close() also runs the synchronous radio
+        // teardown (the suspending stopDiscovery() cannot be awaited here).
+        meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
         database?.close()

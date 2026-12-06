@@ -20,7 +20,12 @@ interface ReconAircraftBridge {
     val telemetry: StateFlow<AircraftTelemetry>
     val sdkConfigured: Boolean
     suspend fun connect(): Result<Unit>
-    suspend fun uploadAndStartWpml(kmzFile: File, plan: ReconMissionPlan): Result<Unit>
+    suspend fun uploadAndStartWpml(
+        kmzFile: File,
+        plan: ReconMissionPlan,
+        activeSeasons: List<String> = emptyList(),
+        batteryPercent: Int? = null
+    ): Result<Unit>
     suspend fun abortAndReturnToHome(): Result<Unit>
     suspend fun disconnect()
 }
@@ -51,9 +56,24 @@ class DjiMobileSdkBridge : ReconAircraftBridge {
         return Result.failure(IllegalStateException(reason))
     }
 
-    override suspend fun uploadAndStartWpml(kmzFile: File, plan: ReconMissionPlan): Result<Unit> {
+    override suspend fun uploadAndStartWpml(
+        kmzFile: File,
+        plan: ReconMissionPlan,
+        activeSeasons: List<String>,
+        batteryPercent: Int?
+    ): Result<Unit> {
         if (!kmzFile.isFile) {
             return Result.failure(IllegalStateException("WPML mission file does not exist"))
+        }
+        // NEW-C-P3-1: the compliance gate runs on this upload path too, before
+        // any upload — the same gate save/export/encode enforce. The moment a
+        // real bridge runtime is linked, an upload that skipped the VLOS /
+        // lawful-non-hunting / battery checks would be a live bypass.
+        val gate = ReconComplianceGate.evaluate(
+            plan, activeSeasons, batteryPercent ?: telemetry.value.batteryPercent
+        )
+        if (!gate.allowed) {
+            return Result.failure(IllegalStateException("Recon compliance gate rejected the mission: ${gate.reasons.joinToString("; ")}"))
         }
         plan.validate()
         return connect()

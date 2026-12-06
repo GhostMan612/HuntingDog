@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.map
 
+import com.huntingdog.core.HeavyTransferGuard
 import com.huntingdog.core.entitlement.EntitlementSnapshot
 import com.huntingdog.core.entitlement.EntitlementTier
 import java.io.File
@@ -67,63 +68,66 @@ class OfflineMapPackManager(
         name in orphanedPackFiles().map { it.name } && file.delete()
     }
 
-    fun register(name: String, input: InputStream, maxBytes: Long = 4L * 1024 * 1024 * 1024): OfflineMapPack = input.use { source -> synchronized(lock) {
-        require(name.length in 1..160 && maxBytes > 0)
-        val extension = name.substringAfterLast('.').lowercase()
-        require(extension in listOf("pmtiles", "mbtiles")) { "Choose a .pmtiles or .mbtiles file" }
-        check(directory.isDirectory || directory.mkdirs())
-        val pending = File.createTempFile("import-", ".pending", directory)
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            pending.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = source.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    require(total <= maxBytes) { "Map pack exceeds the import limit" }
-                    digest.update(buffer, 0, count)
-                    out.write(buffer, 0, count)
-                }
-                out.fd.sync()
-            }
-            val format = validateHeader(extension, pending.inputStream().use { stream ->
-                val buffer = ByteArray(127)
-                var count = 0
-                while (count < buffer.size) {
-                    val n = stream.read(buffer, count, buffer.size - count)
-                    if (n < 0) break
-                    count += n
-                }
-                buffer.copyOf(count)
-            })
-            val id = digest.digest().joinToString("") { "%02x".format(it) }
-            packs().firstOrNull { it.id == id }?.let { return@synchronized it }
-            require(unlimited(entitlement()) || packs().isEmpty()) { "Free edition supports one offline pack" }
-            val details = inspect(pending, format)
-            GeoCoordinate(details.centerLat, details.centerLon)
-            require(details.zoom.isFinite() && details.zoom in 0.0..22.0)
-            require(!details.vector || details.layers.isNotEmpty()) { "Vector pack has no declared source layers" }
-            require(details.layers.size <= 100 && details.layers.all { it.length in 1..128 })
-            val pack = OfflineMapPack(id, name, extension, details)
-            val target = File(directory, "$id.$extension")
-            Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            val metadata = File(directory, "$id.pack.json")
-            val staging = File(directory, "$id.pack.json.pending")
-            try {
-                staging.outputStream().use { out ->
-                    out.write(Json.encodeToString(pack).toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
-                Files.move(staging.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } catch (failure: Exception) {
-                target.delete()
-                throw failure
-            } finally { staging.delete() }
-            pack
-        } finally { pending.delete() }
-    } }
+    fun register(name: String, input: InputStream, maxBytes: Long = 4L * 1024 * 1024 * 1024): OfflineMapPack =
+        HeavyTransferGuard.runExclusive("map pack import") {
+            input.use { source -> synchronized(lock) {
+                require(name.length in 1..160 && maxBytes > 0)
+                val extension = name.substringAfterLast('.').lowercase()
+                require(extension in listOf("pmtiles", "mbtiles")) { "Choose a .pmtiles or .mbtiles file" }
+                check(directory.isDirectory || directory.mkdirs())
+                val pending = File.createTempFile("import-", ".pending", directory)
+                try {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var total = 0L
+                    pending.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= maxBytes) { "Map pack exceeds the import limit" }
+                            digest.update(buffer, 0, count)
+                            out.write(buffer, 0, count)
+                        }
+                        out.fd.sync()
+                    }
+                    val format = validateHeader(extension, pending.inputStream().use { stream ->
+                        val buffer = ByteArray(127)
+                        var count = 0
+                        while (count < buffer.size) {
+                            val n = stream.read(buffer, count, buffer.size - count)
+                            if (n < 0) break
+                            count += n
+                        }
+                        buffer.copyOf(count)
+                    })
+                    val id = digest.digest().joinToString("") { "%02x".format(it) }
+                    packs().firstOrNull { it.id == id }?.let { return@synchronized it }
+                    require(unlimited(entitlement()) || packs().isEmpty()) { "Free edition supports one offline pack" }
+                    val details = inspect(pending, format)
+                    GeoCoordinate(details.centerLat, details.centerLon)
+                    require(details.zoom.isFinite() && details.zoom in 0.0..22.0)
+                    require(!details.vector || details.layers.isNotEmpty()) { "Vector pack has no declared source layers" }
+                    require(details.layers.size <= 100 && details.layers.all { it.length in 1..128 })
+                    val pack = OfflineMapPack(id, name, extension, details)
+                    val target = File(directory, "$id.$extension")
+                    Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    val metadata = File(directory, "$id.pack.json")
+                    val staging = File(directory, "$id.pack.json.pending")
+                    try {
+                        staging.outputStream().use { out ->
+                            out.write(Json.encodeToString(pack).toByteArray(Charsets.UTF_8))
+                            out.fd.sync()
+                        }
+                        Files.move(staging.toPath(), metadata.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    } catch (failure: Exception) {
+                        target.delete()
+                        throw failure
+                    } finally { staging.delete() }
+                    pack
+                } finally { pending.delete() }
+            } }
+        }
 
     companion object {
         private val lock = Any()

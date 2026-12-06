@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.ai
 
+import com.huntingdog.core.HeavyTransferGuard
 import java.io.File
 import java.io.DataInputStream
 import java.io.FileOutputStream
@@ -66,94 +67,97 @@ class GgufModelStore(
 ) {
     @Synchronized
     fun importLocal(spec: GgufModelSpec, source: InputStream, progress: (ModelTransferProgress) -> Unit = {}): File =
-        source.use { install(spec, it, spec.sizeBytes, progress) }
+        HeavyTransferGuard.runExclusive("GGUF model import") {
+            source.use { install(spec, it, spec.sizeBytes, progress) }
+        }
 
     @Synchronized
-    fun download(spec: GgufModelSpec, address: String, progress: (ModelTransferProgress) -> Unit = {}): File {
-        requireAccess()
-        val uri = requireHttps(address)
-        // A-P2-18: the licence gate runs before any network connection is
-        // opened, and before the address is fetched. A non-commercial licence
-        // in the Pro flavour is refused here, not after bytes have moved.
-        require(!isProEdition() || spec.commercialOk) {
-            "Model licence '${spec.weightLicense}' is not cleared for commercial use; the Pro edition cannot download it"
-        }
-        check(directory.isDirectory || directory.mkdirs()) { "Model directory unavailable" }
-        val deadlineMs = nowMillis() + totalTimeoutMs
-        // A-P2-20: Range resume onto the deterministic `.partial` file for
-        // this spec. The stored prefix is re-hashed from disk (see
-        // `hashPartial`); the server's word for the offset is never trusted —
-        // a 206 response must carry a Content-Range starting exactly at the
-        // re-hashed offset, and the final SHA-256 still covers every byte.
-        val partial = File(directory, spec.filename + PARTIAL_SUFFIX)
-        val magic = ByteArray(4)
-        var resumed = 0L
-        var digest = MessageDigest.getInstance("SHA-256")
-        if (partial.isFile) {
-            val seeded = hashPartial(partial, spec, magic)
-            if (seeded != null) {
-                resumed = seeded.offset
-                digest = seeded.digest
-            } else {
-                // Unusable prefix (overlong or unreadable): discard it and
-                // restart from zero rather than trusting partial bytes.
-                partial.delete()
-                digest = MessageDigest.getInstance("SHA-256")
-            }
-        }
-        if (resumed == spec.sizeBytes) {
-            // The whole model is already on disk from an interrupted
-            // transfer; verify it locally and install it without any network.
-            require(magic.contentEquals("GGUF".toByteArray(Charsets.US_ASCII))) { "Invalid GGUF magic" }
-            require(hex(digest.digest()) == spec.sha256) { "Model SHA-256 mismatch" }
+    fun download(spec: GgufModelSpec, address: String, progress: (ModelTransferProgress) -> Unit = {}): File =
+        HeavyTransferGuard.runExclusive("GGUF model download") {
             requireAccess()
-            val target = File(directory, spec.filename)
-            Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            return target
-        }
-        if (nowMillis() > deadlineMs) {
-            throw InterruptedIOException("Model download exceeded the total deadline of ${totalTimeoutMs}ms")
-        }
-        val connection = connectionFactory(uri)
-        connection.connectTimeout = READ_TIMEOUT_MS
-        connection.readTimeout = READ_TIMEOUT_MS
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        if (resumed > 0) connection.setRequestProperty("Range", "bytes=$resumed-")
-        try {
-            val code = connection.responseCode
-            require(connection.contentEncoding == null || connection.contentEncoding.equals("identity", true)) { "Encoded model response rejected" }
-            if (resumed > 0 && code == 206) {
-                val rangeStart = parseContentRangeStart(connection.getHeaderField("Content-Range"))
-                require(rangeStart == resumed) {
-                    "Server resumed at ${rangeStart ?: "unknown"}, expected $resumed; refusing to trust the offset"
-                }
-                val remaining = connection.contentLengthLong.takeIf { it >= 0 }
-                require(remaining == null || remaining == spec.sizeBytes - resumed) {
-                    "Content-Length does not match the remaining model size"
-                }
-                return connection.inputStream.use {
-                    install(spec, it, spec.sizeBytes, progress, partial, resumed, digest, magic, deadlineMs)
+            val uri = requireHttps(address)
+            // A-P2-18: the licence gate runs before any network connection is
+            // opened, and before the address is fetched. A non-commercial licence
+            // in the Pro flavour is refused here, not after bytes have moved.
+            require(!isProEdition() || spec.commercialOk) {
+                "Model licence '${spec.weightLicense}' is not cleared for commercial use; the Pro edition cannot download it"
+            }
+            check(directory.isDirectory || directory.mkdirs()) { "Model directory unavailable" }
+            val deadlineMs = nowMillis() + totalTimeoutMs
+            // A-P2-20: Range resume onto the deterministic `.partial` file for
+            // this spec. The stored prefix is re-hashed from disk (see
+            // `hashPartial`); the server's word for the offset is never trusted —
+            // a 206 response must carry a Content-Range starting exactly at the
+            // re-hashed offset, and the final SHA-256 still covers every byte.
+            val partial = File(directory, spec.filename + PARTIAL_SUFFIX)
+            val magic = ByteArray(4)
+            var resumed = 0L
+            var digest = MessageDigest.getInstance("SHA-256")
+            if (partial.isFile) {
+                val seeded = hashPartial(partial, spec, magic)
+                if (seeded != null) {
+                    resumed = seeded.offset
+                    digest = seeded.digest
+                } else {
+                    // Unusable prefix (overlong or unreadable): discard it and
+                    // restart from zero rather than trusting partial bytes.
+                    partial.delete()
+                    digest = MessageDigest.getInstance("SHA-256")
                 }
             }
-            require(code == 200) { "Download requires a direct HTTPS 200 response; redirects are not followed" }
-            if (resumed > 0) {
-                // The server ignored the Range request: discard the prefix
-                // and restart from zero rather than appending to a stale one.
-                partial.delete()
-                digest = MessageDigest.getInstance("SHA-256")
-                magic.fill(0)
-                resumed = 0
+            if (resumed == spec.sizeBytes) {
+                // The whole model is already on disk from an interrupted
+                // transfer; verify it locally and install it without any network.
+                require(magic.contentEquals("GGUF".toByteArray(Charsets.US_ASCII))) { "Invalid GGUF magic" }
+                require(hex(digest.digest()) == spec.sha256) { "Model SHA-256 mismatch" }
+                requireAccess()
+                val target = File(directory, spec.filename)
+                Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                return@runExclusive target
             }
-            val length = connection.contentLengthLong.takeIf { it >= 0 }
-            require(length == null || length == spec.sizeBytes) { "Content-Length does not match expected model size" }
-            return connection.inputStream.use {
-                install(spec, it, length, progress, partial, resumed, digest, magic, deadlineMs)
+            if (nowMillis() > deadlineMs) {
+                throw InterruptedIOException("Model download exceeded the total deadline of ${totalTimeoutMs}ms")
             }
-        } finally {
-            connection.disconnect()
+            val connection = connectionFactory(uri)
+            connection.connectTimeout = READ_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            if (resumed > 0) connection.setRequestProperty("Range", "bytes=$resumed-")
+            try {
+                val code = connection.responseCode
+                require(connection.contentEncoding == null || connection.contentEncoding.equals("identity", true)) { "Encoded model response rejected" }
+                if (resumed > 0 && code == 206) {
+                    val rangeStart = parseContentRangeStart(connection.getHeaderField("Content-Range"))
+                    require(rangeStart == resumed) {
+                        "Server resumed at ${rangeStart ?: "unknown"}, expected $resumed; refusing to trust the offset"
+                    }
+                    val remaining = connection.contentLengthLong.takeIf { it >= 0 }
+                    require(remaining == null || remaining == spec.sizeBytes - resumed) {
+                        "Content-Length does not match the remaining model size"
+                    }
+                    return@runExclusive connection.inputStream.use {
+                        install(spec, it, spec.sizeBytes, progress, partial, resumed, digest, magic, deadlineMs)
+                    }
+                }
+                require(code == 200) { "Download requires a direct HTTPS 200 response; redirects are not followed" }
+                if (resumed > 0) {
+                    // The server ignored the Range request: discard the prefix
+                    // and restart from zero rather than appending to a stale one.
+                    partial.delete()
+                    digest = MessageDigest.getInstance("SHA-256")
+                    magic.fill(0)
+                    resumed = 0
+                }
+                val length = connection.contentLengthLong.takeIf { it >= 0 }
+                require(length == null || length == spec.sizeBytes) { "Content-Length does not match expected model size" }
+                return@runExclusive connection.inputStream.use {
+                    install(spec, it, length, progress, partial, resumed, digest, magic, deadlineMs)
+                }
+            } finally {
+                connection.disconnect()
+            }
         }
-    }
 
     // Re-hashes the stored `.partial` prefix from disk and captures its GGUF
     // magic bytes. Returns the offset and the digest seeded with the stored

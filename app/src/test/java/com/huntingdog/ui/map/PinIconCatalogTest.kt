@@ -14,7 +14,7 @@ class PinIconCatalogTest {
         PinType.entries.forEach { type ->
             assertTrue(type.name, PinIconCatalog.drawableFor(type) != 0)
         }
-        assertEquals(8, PinIconCatalog.referencedDrawables.size)
+        assertEquals(8, PinType.entries.map(PinIconCatalog::drawableFor).toSet().size)
     }
 
     @Test fun catalogCoversTheBundledTacticalPinArt() {
@@ -28,7 +28,7 @@ class PinIconCatalogTest {
             R.drawable.ic_pin_water,
             R.drawable.ic_pin_scout
         )
-        assertEquals(expected, PinIconCatalog.referencedDrawables)
+        assertEquals(expected, PinType.entries.map(PinIconCatalog::drawableFor).toSet())
     }
 
     @Test fun symbolIdsAreStableAndDistinct() {
