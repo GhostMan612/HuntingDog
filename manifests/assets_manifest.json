@@ -1,6 +1,4 @@
 {
-  "schema_version": "1.1.0",
-  "project": "HuntingDog",
   "launcher_icons": {
     "free": "app/src/free/res/mipmap-*/ic_launcher.png",
     "pro": "app/src/pro/res/mipmap-*/ic_launcher.png",
@@ -9,6 +7,26 @@
       "store_listings/play_icon_pro_512.png"
     ]
   },
+  "project": "HuntingDog",
+  "provenance": {
+    "groups": {
+      "launcher_icons": {
+        "license": "unrecorded \u2014 not under an open licence until confirmed",
+        "provenance": "Project-created launcher/store icons; author unrecorded."
+      },
+      "screens_and_orbs": {
+        "license": "unrecorded \u2014 not under an open licence until confirmed",
+        "provenance": "Splash/menu/backdrop art and Hound voice-orb images; author and source unrecorded."
+      },
+      "tactical_pins": {
+        "license": "unrecorded \u2014 not under an open licence until confirmed",
+        "provenance": "Tactical pin glyphs; author and source unrecorded."
+      }
+    },
+    "note": "Plan E (A-P3-32): authorship and licence of the bundled image assets were never recorded when the assets were added. Until Glenn confirms provenance per asset, treat every asset below as project-held with no open licence, and do not redistribute it outside the app. Per-asset table: docs/ASSETS_LICENSES.md. This object is excluded from the asset verifier's path walk (see tools/verify_assets_manifest.py).",
+    "status": "unrecorded"
+  },
+  "schema_version": "1.1.0",
   "screens_and_orbs": [
     "app/src/main/res/drawable-nodpi/bg_splash_title.jpg",
     "app/src/main/res/drawable-nodpi/bg_splash_title_night.jpg",

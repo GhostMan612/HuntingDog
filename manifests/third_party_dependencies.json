@@ -1,0 +1,247 @@
+{
+  "components": [
+    {
+      "group": "com.android.application",
+      "license": "Apache License 2.0",
+      "name": "Android Gradle Plugin",
+      "notes": "Build toolchain (root build.gradle.kts).",
+      "plugin_id": "com.android.application",
+      "spdx": "Apache-2.0",
+      "type": "toolchain",
+      "version": "9.1.1"
+    },
+    {
+      "group": "org.jetbrains.kotlin",
+      "license": "Apache License 2.0",
+      "name": "Kotlin Compose Gradle plugin",
+      "notes": "Build toolchain (root build.gradle.kts).",
+      "plugin_id": "org.jetbrains.kotlin.plugin.compose",
+      "spdx": "Apache-2.0",
+      "type": "toolchain",
+      "version": "2.2.10"
+    },
+    {
+      "group": "org.jetbrains.kotlin",
+      "license": "Apache License 2.0",
+      "name": "Kotlin Serialization Gradle plugin",
+      "notes": "Build toolchain (root build.gradle.kts).",
+      "plugin_id": "org.jetbrains.kotlin.plugin.serialization",
+      "spdx": "Apache-2.0",
+      "type": "toolchain",
+      "version": "2.2.10"
+    },
+    {
+      "group": "com.google.devtools.ksp",
+      "license": "Apache License 2.0",
+      "name": "Kotlin Symbol Processing",
+      "notes": "Build toolchain (root build.gradle.kts); Room compiler runs under KSP.",
+      "plugin_id": "com.google.devtools.ksp",
+      "spdx": "Apache-2.0",
+      "type": "toolchain",
+      "version": "2.3.9"
+    },
+    {
+      "group": "androidx.compose",
+      "license": "Apache License 2.0",
+      "name": "compose-bom",
+      "notes": "Bill of materials pinning the Compose libraries (androidx.compose.ui:ui, material3, material-icons-core, ui-tooling, ui-test-junit4, ui-test-manifest), which resolve through this BOM without their own version pins in app/build.gradle.kts. Those libraries are covered by this entry; their individual resolved versions are whatever BOM 2026.11.01 pins, and are not restated here.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2026.11.01"
+    },
+    {
+      "group": "androidx.core",
+      "license": "Apache License 2.0",
+      "name": "core-ktx",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.15.0"
+    },
+    {
+      "group": "androidx.activity",
+      "license": "Apache License 2.0",
+      "name": "activity-compose",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.10.1"
+    },
+    {
+      "group": "androidx.lifecycle",
+      "license": "Apache License 2.0",
+      "name": "lifecycle-runtime-compose",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2.9.0"
+    },
+    {
+      "group": "androidx.lifecycle",
+      "license": "Apache License 2.0",
+      "name": "lifecycle-viewmodel-compose",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2.9.0"
+    },
+    {
+      "group": "org.jetbrains.kotlinx",
+      "license": "Apache License 2.0",
+      "name": "kotlinx-serialization-json",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.8.0"
+    },
+    {
+      "group": "org.jetbrains.kotlinx",
+      "license": "Apache License 2.0",
+      "name": "kotlinx-coroutines-android",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.10.1"
+    },
+    {
+      "group": "org.jetbrains.kotlinx",
+      "license": "Apache License 2.0",
+      "name": "kotlinx-coroutines-test",
+      "notes": "JVM test only.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.10.1"
+    },
+    {
+      "group": "androidx.room",
+      "license": "Apache License 2.0",
+      "name": "room-runtime",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2.7.2"
+    },
+    {
+      "group": "androidx.room",
+      "license": "Apache License 2.0",
+      "name": "room-ktx",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2.7.2"
+    },
+    {
+      "group": "androidx.room",
+      "license": "Apache License 2.0",
+      "name": "room-compiler",
+      "notes": "KSP only; not shipped in the APK.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "2.7.2"
+    },
+    {
+      "group": "net.zetetic",
+      "license": "BSD-style (SQLCipher Community Edition licence)",
+      "name": "sqlcipher-android",
+      "spdx": "BSD-3-Clause",
+      "type": "library",
+      "version": "4.21.0"
+    },
+    {
+      "group": "org.bouncycastle",
+      "license": "Bouncy Castle licence (MIT-style)",
+      "name": "bcprov-jdk18on",
+      "spdx": "MIT",
+      "type": "library",
+      "version": "1.81"
+    },
+    {
+      "group": "org.maplibre.gl",
+      "license": "BSD 2-Clause License",
+      "name": "android-sdk",
+      "spdx": "BSD-2-Clause",
+      "type": "library",
+      "version": "11.8.0"
+    },
+    {
+      "group": "androidx.camera",
+      "license": "Apache License 2.0",
+      "name": "camera-core",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.3.4"
+    },
+    {
+      "group": "androidx.camera",
+      "license": "Apache License 2.0",
+      "name": "camera-camera2",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.3.4"
+    },
+    {
+      "group": "androidx.camera",
+      "license": "Apache License 2.0",
+      "name": "camera-lifecycle",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.3.4"
+    },
+    {
+      "group": "androidx.camera",
+      "license": "Apache License 2.0",
+      "name": "camera-view",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.3.4"
+    },
+    {
+      "group": "com.google.zxing",
+      "license": "Apache License 2.0",
+      "name": "core",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "3.5.3"
+    },
+    {
+      "group": "junit",
+      "license": "Eclipse Public License 1.0",
+      "name": "junit",
+      "notes": "JVM test only.",
+      "spdx": "EPL-1.0",
+      "type": "library",
+      "version": "4.13.2"
+    },
+    {
+      "group": "org.xerial",
+      "license": "Apache License 2.0",
+      "name": "sqlite-jdbc",
+      "notes": "JVM test only.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "3.46.1.0"
+    },
+    {
+      "group": "androidx.test",
+      "license": "Apache License 2.0",
+      "name": "runner",
+      "notes": "Android test only.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.6.2"
+    },
+    {
+      "group": "androidx.test.ext",
+      "license": "Apache License 2.0",
+      "name": "junit",
+      "notes": "Android test only.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.2.1"
+    },
+    {
+      "group": "ggml-org",
+      "license": "MIT License",
+      "name": "llama.cpp",
+      "notes": "Native dependency, fetched at build time by CMake FetchContent (app/src/main/cpp/CMakeLists.txt, GIT_TAG b8999); not vendored. Provides the GGUF inference runtime linked into libhound_llama.so.",
+      "spdx": "MIT",
+      "type": "native",
+      "version": "b8999"
+    }
+  ],
+  "notes": "Plan E (A-P2-17): the pinned inventory behind THIRD_PARTY_LICENSES.md, NOTICE, and the generated CycloneDX SBOM (tools/generate_sbom.py). Every dependency declared in build.gradle.kts / app/build.gradle.kts (and the llama.cpp tag in app/src/main/cpp/CMakeLists.txt) must appear here with its licence; CI runs tools/generate_sbom.py --check and fails the build otherwise. Versions are pinned exactly \u2014 no dynamic ranges.",
+  "project": "HuntingDog",
+  "schema_version": "1.0.0"
+}

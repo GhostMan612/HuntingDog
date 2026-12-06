@@ -12,6 +12,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.huntingdog.BuildConfig
 import com.huntingdog.data.atlas.AndroidAtlas
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.PublicLand
@@ -151,7 +152,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mindMutable = MutableStateFlow(HoundMindState())
     val mind = mindMutable.asStateFlow()
     private val personas = PersonaStore(File(application.noBackupFilesDir, "persona"))
-    private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess)
+    // Plan E (A-P2-18): the model store knows the edition so the Pro flavour
+    // can refuse non-commercial weight licences at download time.
+    private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess,
+        isProEdition = { BuildConfig.IS_PRO_EDITION })
     private var manualWind: Double? = null
     private val tools = HoundToolRouter(
         { checkNotNull(atlas) { "Reference pack unavailable. Verify with MN DNR." } },
@@ -411,18 +415,23 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         refreshHoundModels()
     }
 
-    fun downloadHoundModel(address: String, sha256: String, expectedSize: String) = houndAction {
-        val spec = houndModelSpec(sha256, expectedSize)
+    // Plan E (A-P2-18): downloads carry the publisher's weight licence. The
+    // UI requires a named licence; the store refuses a non-commercial licence
+    // in the Pro flavour before any connection is opened. Local import keeps
+    // the UNKNOWN default: it is a user-supplied file, not a download, and
+    // carries no licence claim.
+    fun downloadHoundModel(address: String, sha256: String, expectedSize: String, weightLicense: String, commercialOk: Boolean) = houndAction {
+        val spec = houndModelSpec(sha256, expectedSize, weightLicense, commercialOk)
         runInterruptible {
             modelStore.download(spec, address) { progress -> mindMutable.update { it.copy(transfer = progress) } }
         }
         refreshHoundModels()
     }
 
-    private fun houndModelSpec(sha256: String, size: String): GgufModelSpec {
+    private fun houndModelSpec(sha256: String, size: String, weightLicense: String = "UNKNOWN", commercialOk: Boolean = false): GgufModelSpec {
         val bytes = size.toLong()
         val advice = HardwareTierAdvisor.advise(houndHardware(), bytes)
-        return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim())
+        return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim(), weightLicense.trim(), commercialOk)
     }
 
     private fun refreshHoundModels() {
