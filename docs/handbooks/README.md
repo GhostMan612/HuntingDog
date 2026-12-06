@@ -9,3 +9,10 @@ Fit here — strongest fit. Packs 4/5 plumbing is BUILT: `FieldSensorRepository.
 Decisions for Glenn: D5 HuntingDog — add the Pack 4 filter (≤ 25 m accuracy + 5 m distance filter on `FieldSensorRepository`), and declare a location FGS service or drop the orphaned FGS permissions; D7 WorkManager adoption — who goes first (LexiForge GGUF downloads, HuntingDog offline sync/indexing, IndiOSINT ledger checkpoints, or defer); D8 thermal shedding ladder — adopt for HuntingDog field sessions + LexiForge GGUF inference, or reference-only (the ADB drill `thermalservice override-status 3` makes it testable on Glenn's Moto G without a heat gun); D1 LA-M1 detector vs fixed 2 (LexiForge).
 
 Working notes (tuned to this repo): `~/workspace/research_notes/android-background-sensors-thermal-master-handbook-notes.md` on Phoenix's side.
+
+## v1.1 (5 Dec 2026) — Patched
+
+- **LA-M1 fallback FIXED in-book (v1 §12 C15).** Pack 6 §6.1 P-core detector fallback now reads `return 2 // Safe fallback: NEVER cores/2 (returns 4 on 2P+6E SoCs!)`, and Pack 10 Prompt 1 now reads "(fallback = 2, never cores/2; counting cores ≥ 85% max clock, clamped 1..4)". Prompt 1 is now the complete LA-M1 work order. The book changed in exactly two sites (the fallback snippet and Prompt 1); everything else is content-identical to v1.
+- Repo side still live: `DEFAULT_N_THREADS = 4` (`LocalGgufLlmProvider.kt:129`) and `safeThreadsFor=(cores/2).coerceIn(2,4)` (`DeviceSpecInspector.kt:56`) are still where they were, test-locked. The fix the book now prints is the shape LA-P1 should take — fixed 2, or the v1.1 detector exactly as printed. Either way the test lock has to change.
+- Still wrong in v1.1: C12 (BOOT_COMPLETED blocklist still omits dataSync/phoneCall/mediaProjection), C13 (thermal poll rate still inconsistent), C14 (API 36 headroom-listener level unconfirmed), C17 (85% threshold still a tuning constant), C20 (Golden Rule 10 still printed as "0."). Repo findings C1–C11 stand unchanged.
+- Lens: delta track, not a full re-audit.
