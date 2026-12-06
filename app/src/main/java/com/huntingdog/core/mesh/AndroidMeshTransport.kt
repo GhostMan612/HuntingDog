@@ -927,13 +927,10 @@ class AndroidMeshTransport(
         val channel = ensureWifiChannel(manager)
             ?: return Result.failure(IllegalStateException("Wi-Fi Direct channel unavailable"))
         var info: WifiP2pInfo? = null
-        val existingGroup = boundedMeshRetry {
-            requestGroupInfoOnce(manager, channel)
-        }
+        val existingGroup = requestGroupInfoOnce(manager, channel)
         if (existingGroup != null) {
-            val connectionInfo = boundedMeshRetry {
+            val connectionInfo =
                 requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
-            }
             if (connectionInfo != null) {
                 if (!connectionInfo.isGroupOwner || peerInWifiGroup(existingGroup, address)) {
                     info = connectionInfo
@@ -1064,7 +1061,7 @@ class AndroidMeshTransport(
     private suspend fun requestConnectionInfoOnce(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel
-    ): WifiP2pInfo? = withTimeoutOrNull(5_000) {
+    ): WifiP2pInfo? = withTimeoutOrNull(2_000) {
         suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
             val requested = runCatching {
                 manager.requestConnectionInfo(channel) { connectionInfo ->
@@ -1082,7 +1079,7 @@ class AndroidMeshTransport(
     private suspend fun requestGroupInfoOnce(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel
-    ): WifiP2pGroup? = withTimeoutOrNull(5_000) {
+    ): WifiP2pGroup? = withTimeoutOrNull(2_000) {
         suspendCancellableCoroutine<WifiP2pGroup?> { continuation ->
             val requested = runCatching {
                 manager.requestGroupInfo(channel) { group ->
