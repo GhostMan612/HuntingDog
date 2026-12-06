@@ -85,7 +85,7 @@ class PlanCTransportTest {
         val key = resolveReassemblyKey(
             "AA:BB:CC:DD:EE:FF",
             mapOf("aabbcc" to "AA:BB:CC:DD:EE:FF")
-        ) ?: fail("expected an advertised key")
+        ) ?: error("expected an advertised key")
         assertNull(buffer.offer(key, 1, 2, "B".toByteArray(Charsets.UTF_8), 0L))
         assertEquals(
             "AB",
@@ -120,7 +120,7 @@ class PlanCTransportTest {
         val payload = "hello".toByteArray(Charsets.UTF_8)
         val framed = ByteBuffer.allocate(4 + payload.size).putInt(payload.size).put(payload).array()
         val bytes = readWifiPacket(DataInputStream(ByteArrayInputStream(framed)))
-            ?: fail("expected a packet")
+            ?: error("expected a packet")
         assertArrayEquals(payload, bytes)
     }
 
