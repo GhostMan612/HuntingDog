@@ -24,6 +24,11 @@ CREATE TABLE dnr_hunting_seasons (season_id TEXT, species TEXT);
 
 
 def build_db(path, rows):
+    # Rebuild from scratch: a second build on the same path (simulating
+    # seed drift) must not fail on CREATE TABLE for the existing file.
+    path = Path(path)
+    if path.exists():
+        path.unlink()
     conn = sqlite3.connect(path)
     try:
         conn.executescript(SCHEMA)
