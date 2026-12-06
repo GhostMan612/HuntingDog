@@ -17,6 +17,12 @@ OUT_DB = REPO_ROOT / "app" / "src" / "main" / "assets" / "db" / "atlas_ref_seed.
 
 def build_seed(output: Path = OUT_DB) -> Path:
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    # Plan E (A-P3-33): the seed manifest must record its licence/terms.
+    # Fail closed when either field is missing rather than building an
+    # asset whose licence record is absent.
+    for field in ("license", "terms_url"):
+        if not isinstance(manifest.get(field), str) or not manifest[field].strip():
+            raise ValueError(f"Seed manifest is missing required licence field: {field}")
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     # This is fixed pack revision metadata, NOT a regulation verification date.
     datetime.datetime.fromisoformat(manifest["built_at_utc"].replace("Z", "+00:00"))

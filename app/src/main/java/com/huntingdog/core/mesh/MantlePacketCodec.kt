@@ -77,11 +77,15 @@ internal data class MantleEnvelope(
 
 data class DecodedMantlePacket(val header: MantleEnvelopeHeader, val payload: MantlePayload)
 
+// Plan E (A-P3-15): `MantleAccessPolicy.canReceive()` was deleted here. It
+// always returned true, had zero callers, and §9 of
+// docs/RELEASE_AUDIT_v0_1_0.md falsely claimed WO-009 had deleted it. Receiving
+// is ungated by design (Free can receive and verify packets); only sending
+// requires the Pro feature. See the §9 Plan E correction note in that doc for
+// the zero-ref grep table re-run at 3602a6e.
 object MantleAccessPolicy {
     fun canSend(snapshot: EntitlementSnapshot): Boolean =
         snapshot.hasAccess(ProFeature.SOVEREIGN_MANTLE_MESH_SYNC)
-
-    fun canReceive(): Boolean = true
 }
 
 object MantlePacketCodec {
