@@ -2,8 +2,8 @@
 
 **Verdict: PASS** (see per-direction rows; failures are recorded verbatim, never omitted).
 
-- Capture timestamp (UTC): `2026-12-06T13:03:13.157981+00:00`
-- Tested source commit (git HEAD): `3e64d3bbe26523a15fa1fabb6fda14fd01be9590`
+- Capture timestamp (UTC): `2026-12-06T13:18:59.281844+00:00`
+- Tested source commit (git HEAD): `b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef`
 - Packages: Pro debug + androidTest APKs installed `-r` on both devices (signer-preserved, app data untouched).
 - Crypto on the wire: canonical CBOR, Ed25519 signatures, X25519 + AES-256-GCM, replay ledger — identical to the QR path.
 
@@ -22,7 +22,7 @@
 | wifi_direct | True | True |
 | camera | True | True |
 | ble_multiple_advertisement | true | true |
-| source_commit | 3e64d3bbe26523a15fa1fabb6fda14fd01be9590 | 3e64d3bbe26523a15fa1fabb6fda14fd01be9590 |
+| source_commit | b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef | b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef |
 
 - Serials: `ZT4222BMWN` / `7040016025040287`
 
@@ -37,7 +37,7 @@
 | Mode | Sender → Receiver | Discovered | Send | Received | Packet match | Secret absent |
 | --- | --- | --- | --- | --- | --- | --- |
 | BLE | ZT4222BMWN → 7040016025040287 | cf59f1668a12 (Bluetooth partner) | OK | OK | OK | OK |
-| BLE | 7040016025040287 → ZT4222BMWN | ff0695f686b4 (Bluetooth partner) | FAILED (BLE connection failed) | FAILED | NO | NO |
+| BLE | 7040016025040287 → ZT4222BMWN | ff0695f686b4 (Bluetooth partner) | OK | OK | OK | OK |
 | WIFI | ZT4222BMWN → 7040016025040287 | 5a:f6:84:45:de:0c (GhostMan - B160V) | OK | OK | OK | OK |
 | WIFI | 7040016025040287 → ZT4222BMWN | 7e:d9:5f:5a:0c:17 (Ghost Moto G) | FAILED (Wi-Fi Direct group was not formed) | FAILED | NO | NO |
 
