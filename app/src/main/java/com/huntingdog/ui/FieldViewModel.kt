@@ -897,6 +897,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         voice.setForeground(false)
         meshTransport.setForeground(false)
+        // Plan C (A-P3-6): cancel the transport coroutine scope so no transport
+        // work outlives the ViewModel. close() also runs the synchronous radio
+        // teardown (the suspending stopDiscovery() cannot be awaited here).
+        meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
         database?.close()

@@ -18,6 +18,7 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
@@ -58,8 +59,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -204,6 +208,72 @@ internal fun parseArpP2pIpv4(lines: List<String>): String? {
     return candidates.singleOrNull()
 }
 
+// Plan C (audit re-verification 2026-12-06) — the constants and pure helpers
+// below are the JVM-testable half of the transport fixes. They live at top
+// level (not in the companion) so the unit tests can reach them.
+
+/** Plan C (A-P2-2): total deadline for one Wi-Fi Direct packet, whole body. */
+internal const val WIFI_SOCKET_TOTAL_TIMEOUT_MS = 10_000L
+/** Plan C (A-P2-2): per-read socket timeout, unchanged from the old literal. */
+internal const val WIFI_SOCKET_PER_READ_TIMEOUT_MS = 10_000
+/** Plan C (A-P2-8): discovery auto-stop window. Default 10 minutes; the value
+ * itself is Glenn's to tune — this builds the mechanism, not the decision. */
+internal const val DISCOVERY_TIMEOUT_MS = 10 * 60 * 1000L
+/** Plan C (P1#5 / A-P2-7): message for a startDiscovery that changes nothing
+ * because the requested bearers are already active. */
+internal const val DISCOVERY_ALREADY_ACTIVE_MESSAGE =
+    "Mesh discovery is already active for the requested radios."
+
+/**
+ * Plan C (P1#5 / A-P2-7): the bearers a startDiscovery call still needs to
+ * start are the requested ones that are not already active. A second
+ * identical start therefore starts nothing and re-registers nothing.
+ */
+internal fun pendingBearers(requested: Set<MeshBearer>, active: Set<MeshBearer>): Set<MeshBearer> =
+    requested - active
+
+/**
+ * Plan C (A-P2-3 reassembly half): resolve the advertised key a BLE address is
+ * known by, or null when the address never advertised a known peer key.
+ * [addressByAdvertisedKey] maps advertised-key hex -> Bluetooth address, with
+ * address -> address fallback entries for devices that advertised the service
+ * UUID without manufacturer data; only the former count as a known peer key.
+ * Callers drop chunks when this returns null — an address alone is spoofable,
+ * the advertised key is the peer binding.
+ */
+internal fun resolveReassemblyKey(address: String, addressByAdvertisedKey: Map<String, String>): String? =
+    addressByAdvertisedKey.entries.firstOrNull { it.value == address && it.key != address }?.key
+
+/**
+ * Plan C (A-P2-5): serialises BLE sends. One Mutex for the whole send
+ * (including its retry) so two concurrent sendBle calls can never overwrite
+ * each other's in-flight GATT connection.
+ */
+internal class BleSendGate {
+    private val mutex = Mutex()
+    suspend fun <T> withSend(block: suspend () -> T): T = mutex.withLock { block() }
+}
+
+/**
+ * Plan C (A-P2-2): read one length-prefixed Wi-Fi Direct packet with a TOTAL
+ * deadline, in addition to the per-read socket timeout the caller sets. The
+ * per-read timeout bounds each individual read; this bounds the whole packet,
+ * so a sender dripping one byte at a time can no longer hold a handler slot
+ * indefinitely. Returns null when the length prefix is out of range.
+ */
+internal suspend fun readWifiPacket(input: DataInputStream, timeoutMs: Long = WIFI_SOCKET_TOTAL_TIMEOUT_MS): ByteArray? =
+    withTimeout(timeoutMs) {
+        val length = input.readInt()
+        if (length !in 1..MantlePacketCodec.MAX_PACKET_BYTES) return@withTimeout null
+        val bytes = ByteArray(length)
+        input.readFully(bytes)
+        bytes
+    }
+
+/** Plan C (A-P2-8): the auto-stop message, naming the window that elapsed. */
+internal fun discoveryAutoStopMessage(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): String =
+    "Mesh discovery stopped automatically after ${timeoutMs / 60_000} minutes. Start it again when you need to pair."
+
 class AndroidMeshTransport(
     context: Context,
     private val localPeerIdProvider: () -> String = { "" }
@@ -220,15 +290,42 @@ class AndroidMeshTransport(
     private val messageMutable = MutableStateFlow("Mesh radios are stopped. Discovery is foreground-only and user initiated.")
     val capabilityMessage = messageMutable.asStateFlow()
 
+    // Plan C (A-P3-5): generation is written on Main (start/stopDiscovery)
+    // but read on Binder threads (onScanResult) and the IO server job, and
+    // foreground is written from the UI thread and read on IO. @Volatile so
+    // the generation discipline P1#5 relies on is actually visible across
+    // threads. StateFlow writes are thread-safe by construction and the
+    // remaining mutable maps stay behind synchronized blocks.
+    @Volatile
     private var foreground = false
+    @Volatile
     private var generation = 0
     private var scannerCallback: ScanCallback? = null
     private var advertiserCallback: AdvertiseCallback? = null
     private var gattServerCallback: BluetoothGattServerCallback? = null
     private var gattServer: BluetoothGattServer? = null
-    private var gattClient: BluetoothGatt? = null
+    // Plan C (A-P2-5): in-flight BLE GATT connections, tracked in a set keyed
+    // by send — not one nullable gattClient field — so a concurrent send or a
+    // discovery stop can never tear down another send's connection. Guarded
+    // by synchronized(this); stopDiscovery() deliberately never touches it.
+    private val inFlightBleGatt = mutableSetOf<BluetoothGatt>()
+    private val bleSendGate = BleSendGate()
+    private var discoveryTimeoutJob: Job? = null
+    // Plan C (P1#3 / A-P1-3): set when the Wi-Fi listener bind fails and
+    // cleared on the next startWifiServer() attempt. discoverPeers success
+    // must not mark Wi-Fi active while this is set. Written on the IO server
+    // job, read on Main — @Volatile for the same reason as generation.
+    @Volatile
+    private var wifiListenerFailed = false
+    // Plan C (A-P3-7): set when ensureGattServer() fails; the
+    // advertise-success callback must not mark BLE active while this is set.
+    // Reset at the start of every startBle().
+    @Volatile
+    private var bleGattFailed = false
     private var wifiChannel: WifiP2pManager.Channel? = null
     private var wifiReceiver: BroadcastReceiver? = null
+    // Plan C (A-P3-5): written from the IO server job, closed from Main.
+    @Volatile
     private var wifiServerSocket: ServerSocket? = null
     private var wifiServerJob: Job? = null
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
@@ -239,14 +336,38 @@ class AndroidMeshTransport(
         if (!active) scope.launch { stopDiscovery() }
     }
 
+    /**
+     * Plan C (A-P3-6): restores the close() WO-009 deleted. Cancels the
+     * transport coroutine scope so no transport work outlives the ViewModel,
+     * then runs the same synchronous radio teardown stopDiscovery() performs
+     * (onCleared() cannot suspend, so the suspending stopDiscovery() cannot
+     * be awaited there). Called from FieldViewModel.onCleared(). Idempotent.
+     * In-flight BLE sends are NOT torn down here (A-P2-5): each send owns its
+     * GATT connection and disconnects/closes it in sendBleAttempt.finish().
+     */
+    fun close() {
+        scope.cancel()
+        runCatching { stopDiscoveryLocked() }
+    }
+
     override suspend fun startDiscovery(bearers: Set<MeshBearer>) {
         withContext(Dispatchers.Main.immediate) {
             if (!foreground) {
                 messageMutable.value = "Mesh discovery requires the app to be in the foreground."
                 return@withContext
             }
+            // Plan C (P1#5 / A-P2-7): a second start for bearers that are
+            // already active is a no-op. Without this, a second Wi-Fi start
+            // re-registers the receiver and calls discoverPeers while
+            // discovery is running, which the framework reports as a failure
+            // ("Wi-Fi Direct discovery failed") even though nothing is wrong.
+            val pending = pendingBearers(bearers, activeMutable.value)
+            if (pending.isEmpty()) {
+                messageMutable.value = DISCOVERY_ALREADY_ACTIVE_MESSAGE
+                return@withContext
+            }
             generation++
-            bearers.forEach { bearer ->
+            pending.forEach { bearer ->
                 when (bearer) {
                     MeshBearer.BLE -> startBle()
                     MeshBearer.WIFI_DIRECT -> startWifiDirect()
@@ -254,50 +375,75 @@ class AndroidMeshTransport(
                     MeshBearer.MESHTASTIC_LORA -> messageMutable.value = "Meshtastic LoRa hardware is not attached or advertised by this build."
                 }
             }
+            scheduleDiscoveryTimeout()
+        }
+    }
+
+    /**
+     * Plan C (A-P2-8): discovery auto-stops after DISCOVERY_TIMEOUT_MS with a
+     * message. A later start (generation bump) or a manual stop cancels the
+     * pending auto-stop; a restart schedules a fresh window.
+     */
+    private fun scheduleDiscoveryTimeout() {
+        discoveryTimeoutJob?.cancel()
+        val startedGeneration = generation
+        discoveryTimeoutJob = scope.launch {
+            delay(DISCOVERY_TIMEOUT_MS)
+            if (generation != startedGeneration) return@launch
+            if (activeMutable.value.isEmpty()) return@launch
+            stopDiscovery()
+            messageMutable.value = discoveryAutoStopMessage()
         }
     }
 
     override suspend fun stopDiscovery() {
-        withContext(Dispatchers.Main.immediate) {
-            generation++
-            stopBle()
-            runCatching { gattClient?.disconnect() }
-            runCatching { gattClient?.close() }
-            wifiServerJob?.cancel()
-            runCatching { wifiServerSocket?.close() }
-            wifiManager()?.let { manager ->
-                wifiChannel?.let { channel ->
-                    runCatching {
-                        manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() = Unit
-                            override fun onFailure(reason: Int) = Unit
-                        })
-                    }
-                    runCatching {
-                        manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() = Unit
-                            override fun onFailure(reason: Int) = Unit
-                        })
-                    }
+        withContext(Dispatchers.Main.immediate) { stopDiscoveryLocked() }
+    }
+
+    private fun stopDiscoveryLocked() {
+        generation++
+        discoveryTimeoutJob?.cancel()
+        discoveryTimeoutJob = null
+        stopBle()
+        // Plan C (A-P2-5): in-flight BLE sends are deliberately NOT
+        // disconnected here. Each send owns its GATT connection and closes it
+        // when it finishes (sendBleAttempt.finish()); stopping discovery must
+        // not fail a send the user only meant to stop discovering for.
+        // Cancelling the transport scope (close()) cancels the send coroutine,
+        // whose cancellation handler disconnects/closes its GATT connection.
+        wifiServerJob?.cancel()
+        runCatching { wifiServerSocket?.close() }
+        wifiManager()?.let { manager ->
+            wifiChannel?.let { channel ->
+                runCatching {
+                    manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() = Unit
+                        override fun onFailure(reason: Int) = Unit
+                    })
+                }
+                runCatching {
+                    manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() = Unit
+                        override fun onFailure(reason: Int) = Unit
+                    })
                 }
             }
-            wifiReceiver?.let { receiver -> runCatching { application.unregisterReceiver(receiver) } }
-            synchronized(this@AndroidMeshTransport) {
-                scannerCallback = null
-                advertiserCallback = null
-                gattServerCallback = null
-                gattServer = null
-                gattClient = null
-                wifiReceiver = null
-                wifiServerSocket = null
-                wifiServerJob = null
-                bleAddressByAdvertisedKey.clear()
-            }
-            bleReassemblyBuffer.clear()
-            discoveredMutable.value = emptyList()
-            activeMutable.value = emptySet()
-            messageMutable.value = "Mesh discovery stopped. No Bluetooth or Wi-Fi Direct radio work continues in the background."
         }
+        wifiReceiver?.let { receiver -> runCatching { application.unregisterReceiver(receiver) } }
+        synchronized(this@AndroidMeshTransport) {
+            scannerCallback = null
+            advertiserCallback = null
+            gattServerCallback = null
+            gattServer = null
+            wifiReceiver = null
+            wifiServerSocket = null
+            wifiServerJob = null
+            bleAddressByAdvertisedKey.clear()
+        }
+        bleReassemblyBuffer.clear()
+        discoveredMutable.value = emptyList()
+        activeMutable.value = emptySet()
+        messageMutable.value = "Mesh discovery stopped. No Bluetooth or Wi-Fi Direct radio work continues in the background."
     }
 
     override suspend fun sendEncrypted(peerId: String, packet: SignedMeshPacket): Result<Unit> {
@@ -329,6 +475,7 @@ class AndroidMeshTransport(
 
     private fun startBle() {
         if (scannerCallback != null || advertiserCallback != null || gattServer != null) stopBle()
+        bleGattFailed = false
         if (!hasBlePermissions()) {
             messageMutable.value = "Bluetooth permission is required for BLE mesh discovery. Grant nearby-device permission or use QR packs."
             return
@@ -374,8 +521,18 @@ class AndroidMeshTransport(
                 }
             }
             this.scannerCallback = scannerCallback
+            // Plan C (P1#6 BLE leg): the hardware ScanFilter service-UUID
+            // filter is restored. WO-012 dropped it for a per-result callback
+            // check, which wakes the scanner for every BLE advertisement.
+            // The service UUID still lives in the advertisement packet — only
+            // the manufacturer key moved into the scan response — so the
+            // hardware filter still matches. The callback check above stays
+            // as a second layer. Device note: if a device finds no peers with
+            // the filter where the unfiltered scan worked, the filter is the
+            // first suspect; verify on the Moto G.
+            val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
             adapter.bluetoothLeScanner?.startScan(
-                emptyList(),
+                listOf(filter),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scannerCallback
             )
@@ -387,8 +544,14 @@ class AndroidMeshTransport(
             val callback = object : AdvertiseCallback() {
                 override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
                     if (generation == currentGeneration) {
-                        activeMutable.value = activeMutable.value + MeshBearer.BLE
-                        messageMutable.value = "BLE discovery is active in the foreground. Stop it when pairing is complete."
+                        // Plan C (A-P3-7): a GATT failure must not be
+                        // overwritten by a late advertise-success callback.
+                        if (bleGattFailed) {
+                            messageMutable.value = bleGattFailureMessage()
+                        } else {
+                            activeMutable.value = activeMutable.value + MeshBearer.BLE
+                            messageMutable.value = "BLE discovery is active in the foreground. Stop it when pairing is complete."
+                        }
                     }
                 }
 
@@ -424,9 +587,25 @@ class AndroidMeshTransport(
         } catch (_: Exception) {
             messageMutable.value = "BLE advertising could not start. QR packs remain available."
         }
-        if (started) ensureGattServer(adapter)
+        if (started) {
+            // Plan C (A-P3-7): do not report BLE active when the GATT server
+            // failed — without it this device cannot receive BLE packets.
+            // Advertising and scanning continue (the send path still works);
+            // only the active/receivable claim is withheld.
+            if (!ensureGattServer(adapter)) {
+                bleGattFailed = true
+                activeMutable.value = activeMutable.value - MeshBearer.BLE
+                messageMutable.value = bleGattFailureMessage()
+            }
+        }
         if (!started) stopBle()
     }
+
+    private fun bleGattFailureMessage(): String =
+        "BLE GATT server failed to start, so BLE discovery is not active: this device cannot receive BLE packets. QR packs remain available."
+
+    private fun wifiBindFailureMessage(): String =
+        "Wi-Fi Direct listener could not start — port $WIFI_PORT is in use. Wi-Fi Direct discovery is not active; QR packs remain available."
 
     private fun startWifiDirect() {
         if (!hasWifiPermissions()) {
@@ -483,12 +662,30 @@ class AndroidMeshTransport(
             }
         }
         startWifiServer()
+        // Plan C (A-P2-7): stop any in-progress peer discovery first, so a
+        // re-start never issues discoverPeers while discovery is already
+        // running (the framework reports that as a failure). Idempotent:
+        // stopping when nothing is running is a swallowed no-op.
+        runCatching {
+            manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = Unit
+                override fun onFailure(reason: Int) = Unit
+            })
+        }
         try {
             manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     if (generation == currentGeneration) {
-                        activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
-                        messageMutable.value = "Wi-Fi Direct discovery is active in the foreground. Stop it when pairing is complete."
+                        // Plan C (A-P1-3): discoverPeers success must not
+                        // claim Wi-Fi Direct is active when the listener bind
+                        // failed — the device could list peers but never
+                        // receive a Wi-Fi packet.
+                        if (wifiListenerFailed) {
+                            messageMutable.value = wifiBindFailureMessage()
+                        } else {
+                            activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
+                            messageMutable.value = "Wi-Fi Direct discovery is active in the foreground. Stop it when pairing is complete."
+                        }
                     }
                 }
 
@@ -509,7 +706,15 @@ class AndroidMeshTransport(
         val callback = object : BluetoothGattServerCallback() {
             override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    bleReassemblyBuffer.remove(device?.address)
+                    // Plan C (A-P2-3): assemblies are keyed by advertised
+                    // key now, so drop the assembly under its key, not the
+                    // raw address. An address with no advertised key drops
+                    // nothing (remove(null) is a no-op).
+                    val address = device?.address.orEmpty()
+                    val key = synchronized(this@AndroidMeshTransport) {
+                        resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
+                    }
+                    bleReassemblyBuffer.remove(key)
                 }
             }
 
@@ -581,10 +786,23 @@ class AndroidMeshTransport(
 
     private fun handleBleWrite(address: String, value: ByteArray) {
         if (value.size < 4) return
+        // Plan C (A-P2-3 reassembly half): key reassembly by advertised key,
+        // not by Bluetooth address. Chunks from an address that never
+        // advertised a known peer key are dropped — an address alone is
+        // spoofable, and any nearby device could otherwise write chunks into
+        // another peer's in-progress assembly. The normal flow advertises
+        // before connecting GATT, so a genuine peer is always known here; a
+        // device advertising the service UUID without manufacturer data can no
+        // longer deliver BLE packets (it was list noise; the send path already
+        // requires the advertised key). The GATT encryption bits (P3-g) are
+        // NOT changed here — they need a two-device re-run.
+        val reassemblyKey = synchronized(this@AndroidMeshTransport) {
+            resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
+        } ?: return
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
         val complete = bleReassemblyBuffer.offer(
-            address, sequence, total, value.copyOfRange(4, value.size), SystemClock.elapsedRealtimeNanos()
+            reassemblyKey, sequence, total, value.copyOfRange(4, value.size), SystemClock.elapsedRealtimeNanos()
         ) ?: return
         runCatching { QrPinPackCodec.encode(complete, MeshBearer.BLE) }
             .onSuccess { packet ->
@@ -603,14 +821,19 @@ class AndroidMeshTransport(
                 ?: bleAddressByAdvertisedKey[peerId]
         } ?: return Result.failure(IllegalStateException("BLE partner has not been discovered in this foreground session"))
         val device = adapter.getRemoteDevice(address)
-        var lastFailure: Result<Unit>? = null
-        repeat(2) { attempt ->
-            val result = sendBleAttempt(device, bytes)
-            if (result.isSuccess) return result
-            lastFailure = result
-            if (attempt == 0) delay(1_000)
+        // Plan C (A-P2-5): serialise the whole send, retry included, so
+        // concurrent sends can never overwrite each other's in-flight GATT
+        // connection.
+        return bleSendGate.withSend {
+            var lastFailure: Result<Unit>? = null
+            repeat(2) { attempt ->
+                val result = sendBleAttempt(device, bytes)
+                if (result.isSuccess) return@withSend result
+                lastFailure = result
+                if (attempt == 0) delay(1_000)
+            }
+            lastFailure ?: Result.failure(IllegalStateException("BLE send failed"))
         }
-        return lastFailure ?: Result.failure(IllegalStateException("BLE send failed"))
     }
 
     private suspend fun sendBleAttempt(
@@ -626,9 +849,12 @@ class AndroidMeshTransport(
                 var mtu = 23
                 fun finish(result: Result<Unit>) {
                     if (continuation.isActive) continuation.resume(result)
-                    runCatching { gatt?.disconnect() }
-                    runCatching { gatt?.close() }
-                    if (gattClient === gatt) gattClient = null
+                    val finished = gatt
+                    runCatching { finished?.disconnect() }
+                    runCatching { finished?.close() }
+                    if (finished != null) {
+                        synchronized(this@AndroidMeshTransport) { inFlightBleGatt -= finished }
+                    }
                 }
                 fun writeNext() {
                     val currentGatt = gatt ?: return finish(Result.failure(IllegalStateException("BLE connection closed")))
@@ -714,11 +940,11 @@ class AndroidMeshTransport(
                     return@suspendCancellableCoroutine
                 }
                 gatt = created
-                gattClient = created
+                synchronized(this@AndroidMeshTransport) { inFlightBleGatt += created }
                 continuation.invokeOnCancellation {
                     runCatching { created.disconnect() }
                     runCatching { created.close() }
-                    if (gattClient === created) gattClient = null
+                    synchronized(this@AndroidMeshTransport) { inFlightBleGatt -= created }
                 }
             }
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
@@ -730,23 +956,51 @@ class AndroidMeshTransport(
         wifiServerJob?.cancel()
         runCatching { wifiServerSocket?.close() }
         wifiServerSocket = null
+        wifiListenerFailed = false
         wifiServerJob = scope.launch {
             // The Wi-Fi Direct group address is assigned dynamically by the platform, so the
             // listener binds all local interfaces for the foreground discovery window only and
             // is closed by stopDiscovery(). Every connection is length-capped, handler-capped,
             // and signature-checked downstream before anything is recorded.
-            val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull() ?: return@launch
+            // NOTE (Plan C, P1#3): binding 0.0.0.0 instead of the P2P interface is
+            // UNCHANGED here — bind scope and pre-auth are Glenn's threat-model
+            // call, not this plan's. What this plan does fix is the silence:
+            // a bind failure is now surfaced and Wi-Fi is never marked active.
+            val serverGeneration = generation
+            val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull()
+            if (server == null) {
+                // Plan C (P1#3 / A-P1-3): surface the bind failure and do not
+                // mark the bearer active. discoverPeers may already have
+                // succeeded (or succeed later) — remove the bearer either way,
+                // and the onSuccess handler checks wifiListenerFailed before
+                // adding it.
+                wifiListenerFailed = true
+                if (generation == serverGeneration) {
+                    activeMutable.value = activeMutable.value - MeshBearer.WIFI_DIRECT
+                    messageMutable.value = wifiBindFailureMessage()
+                }
+                return@launch
+            }
             wifiServerSocket = server
             val permits = Semaphore(WIFI_MAX_HANDLERS)
             try {
                 while (currentCoroutineContext().isActive) {
-                    permits.acquire()
+                    // Plan C (P1#3): acquire the permit AFTER accept()
+                    // returns. The old order acquired before accept(), so the
+                    // accept-wait permanently held one of the 4 permits and
+                    // only 3 handlers could ever run.
                     val socket = try {
                         server.accept()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         break
+                    }
+                    try {
+                        permits.acquire()
+                    } catch (cancelled: CancellationException) {
+                        runCatching { socket.close() }
+                        throw cancelled
                     }
                     launch {
                         try {
@@ -769,12 +1023,14 @@ class AndroidMeshTransport(
         try {
             withContext(Dispatchers.IO) {
                 socket.use {
-                    it.soTimeout = 10_000
+                    it.soTimeout = WIFI_SOCKET_PER_READ_TIMEOUT_MS
                     val input = DataInputStream(it.getInputStream().buffered())
-                    val length = input.readInt()
-                    if (length !in 1..MantlePacketCodec.MAX_PACKET_BYTES) return@withContext
-                    val bytes = ByteArray(length)
-                    input.readFully(bytes)
+                    // Plan C (A-P2-2): readWifiPacket enforces the total
+                    // connection deadline (10 s) around the whole packet, not
+                    // just each read. A timeout cancels this handler; the
+                    // socket is closed by use{} and the permit released by
+                    // the caller.
+                    val bytes = readWifiPacket(input) ?: return@withContext
                     runCatching { QrPinPackCodec.encode(bytes, MeshBearer.WIFI_DIRECT) }
                         .onSuccess { packet ->
                             if (!incomingMutable.tryEmit(packet)) {
