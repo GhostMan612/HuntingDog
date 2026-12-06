@@ -25,6 +25,7 @@ import com.huntingdog.data.vault.*
 import kotlinx.serialization.json.*
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.*
 import org.maplibre.android.storage.FileSource
@@ -57,7 +58,11 @@ fun NativeMapCanvas(
     pack: OfflineMapPack?,
     onDrop: (Double, Double) -> Unit, onSelect: (String) -> Unit, modifier: Modifier = Modifier,
     reconWaypoints: List<ReconWaypoint> = emptyList(),
-    reconHome: GeoCoordinate? = null
+    reconHome: GeoCoordinate? = null,
+    userLocation: GeoCoordinate? = null,
+    locationAccuracyM: Float? = null,
+    headingDeg: Double? = null,
+    centerSignal: Long = 0L
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -70,6 +75,7 @@ fun NativeMapCanvas(
                 MapLibre.getInstance(context)
                 FileSource.getInstance(context).setResourceTransform { _, url ->
                     if (url.startsWith("asset://") || url.startsWith("file://") ||
+                        url.startsWith("https://") ||
                         url.startsWith("pmtiles://file://") || url.startsWith("mbtiles:///")) url
                     else "asset://map/blocked-resource"
                 }
@@ -136,6 +142,8 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("vault-tracks"))
             style.addSource(GeoJsonSource("recon-points"))
             style.addSource(GeoJsonSource("recon-path"))
+            style.addSource(GeoJsonSource("user-location"))
+            style.addSource(GeoJsonSource("user-heading"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
@@ -151,6 +159,14 @@ fun NativeMapCanvas(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            style.addLayer(CircleLayer("location-accuracy", "user-location").withProperties(
+                circleColor("#448AFF"), circleOpacity(0.18f),
+                circleRadius(Expression.get("radius"))))
+            style.addLayer(LineLayer("location-heading", "user-heading").withProperties(
+                lineColor("#1976D2"), lineWidth(3f)))
+            style.addLayer(CircleLayer("location-puck", "user-location").withProperties(
+                circleColor("#1976D2"), circleRadius(9f),
+                circleStrokeColor("#FFFFFF"), circleStrokeWidth(2f)))
             loaded = style
             failure = null
         }
@@ -211,6 +227,52 @@ fun NativeMapCanvas(
             emptyList()
         }
         style.getSourceAs<GeoJsonSource>("recon-path")?.setGeoJson(collection(pathFeature))
+    }
+    LaunchedEffect(loaded, userLocation, locationAccuracyM, headingDeg) {
+        val style = loaded ?: return@LaunchedEffect
+        if (userLocation == null) {
+            style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(emptyList()))
+            style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(emptyList()))
+            return@LaunchedEffect
+        }
+        val zoom = map?.cameraPosition?.zoom ?: 15.0
+        val metersPerPixel = 156543.03392 * kotlin.math.cos(Math.toRadians(userLocation.lat)) /
+            Math.pow(2.0, zoom)
+        val radiusPx = ((locationAccuracyM ?: 25f) / metersPerPixel.toFloat()).coerceIn(10f, 220f)
+        style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(listOf(
+            feature(point(userLocation.lat, userLocation.lon), buildJsonObject { put("radius", radiusPx) })
+        )))
+        val headingFeatures = if (headingDeg != null && headingDeg.isFinite()) {
+            val bearingRad = Math.toRadians(headingDeg)
+            val tipLat = userLocation.lat + (120.0 * kotlin.math.cos(bearingRad)) / 111320.0
+            val tipLon = userLocation.lon + (120.0 * kotlin.math.sin(bearingRad)) /
+                (111320.0 * kotlin.math.cos(Math.toRadians(userLocation.lat)))
+            listOf(feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray {
+                    add(buildJsonArray { add(userLocation.lon); add(userLocation.lat) })
+                    add(buildJsonArray { add(tipLon); add(tipLat) })
+                })
+            }))
+        } else {
+            emptyList()
+        }
+        style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(headingFeatures))
+    }
+    var centeredOnFix by remember { mutableStateOf(false) }
+    var lastCenterSignal by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(map, userLocation, centerSignal) {
+        val readyMap = map ?: return@LaunchedEffect
+        val loc = userLocation ?: return@LaunchedEffect
+        val requested = centerSignal != lastCenterSignal
+        if (!centeredOnFix || requested) {
+            val zoom = readyMap.cameraPosition.zoom.coerceAtLeast(15.0)
+            readyMap.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(loc.lat, loc.lon), zoom), 600
+            )
+            centeredOnFix = true
+            lastCenterSignal = centerSignal
+        }
     }
     Box(modifier) {
         if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())

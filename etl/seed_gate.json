@@ -1,11 +1,11 @@
 {
   "asset": "app/src/main/assets/db/atlas_ref_seed.db",
   "committed_bytes_note": "Byte hash of the committed asset at 3602a6e (verified 2026-12-06). Recorded for reference only: a fresh rebuild no longer reproduces these exact bytes (SQLite version-stamp drift, see the old audit), so the byte hash must NOT be used as the drift gate. The dump hash above is the gate.",
-  "committed_bytes_sha256": "62afeb579ae9714503db0efa578ebef79afc1189a4f2ad0334d6801452e749ae",
-  "dump_sha256": "3215c5c6215f18e53193ba776b13e7a3ea6be5bbdf52ac8738a38aaebbd8f0b5",
+  "committed_bytes_sha256": "09eaf56f72269e692243cbfd5ae150f294deae070064c4e97824f2d1ce349afb",
+  "dump_sha256": "fee6436223fe072e4d27290b1cfcbbedbe9b64445159433062820e3bc1cd4765",
   "method": "SHA-256 over the canonical sqlite3 .dump text (Python sqlite3 iterdump, one statement per line, LF-terminated). Version-independent: the SQLite file-header version stamp is not part of the dump, so a rebuild with a newer SQLite that only changes the stamp still matches.",
   "pinned_at_commit": "3602a6e",
   "pinned_at_utc": "2026-12-06",
-  "pinned_with_sqlite_version": "3.45.1",
+  "pinned_with_sqlite_version": "3.50.4",
   "repin": "After a deliberate seed-content change, rebuild the asset and re-pin in the same PR with: python3 tools/verify_seed_gate.py --repin"
 }

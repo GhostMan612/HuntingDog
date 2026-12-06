@@ -102,7 +102,7 @@ def build_seed(output: Path = OUT_DB) -> Path:
         assert fishing_n == 3, f"Expected 3 fishing regs, got {fishing_n}"
         assert lands_n == 2, f"Expected 2 public lands, got {lands_n}"
         assert fts_hits == 1, f"Expected 1 FTS5 hit for tourniquet, got {fts_hits}"
-        assert conn.execute("SELECT COUNT(*) FROM survival_guides").fetchone()[0] == 4
+        assert conn.execute("SELECT COUNT(*) FROM survival_guides").fetchone()[0] == 14
         for term in ("hypothermia", "purification"):
             assert conn.execute(
                 "SELECT COUNT(*) FROM survival_guides_fts WHERE survival_guides_fts MATCH ?", (term,)
@@ -110,7 +110,7 @@ def build_seed(output: Path = OUT_DB) -> Path:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn.close()
-    print(f"Built & verified {output} (seasons=4, fishing=3, lands=2, survival=4, fts5_queries=3)")
+    print(f"Built & verified {output} (seasons=4, fishing=3, lands=2, survival=14, fts5_queries=3)")
     return output
 
 

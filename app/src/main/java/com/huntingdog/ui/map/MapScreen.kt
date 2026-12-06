@@ -3,8 +3,13 @@
 
 package com.huntingdog.ui.map
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -43,9 +48,47 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     val context = LocalContext.current
     var packId by remember { mutableStateOf<String?>(null) }
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    val style = remember(pack, nightVisionMode) {
-        runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
-            .getOrElse { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }
+    var layerMode by remember { mutableStateOf(MapLayerMode.STREET) }
+    val style = remember(layerMode, pack, nightVisionMode) {
+        if (layerMode == MapLayerMode.OFFLINE) {
+            runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
+                .getOrElse { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }
+        } else {
+            LiveMapStyle.json(layerMode, nightVisionMode)
+        }
+    }
+    var centerSignal by remember { mutableLongStateOf(0L) }
+    var lastKnownLoc by remember { mutableStateOf<GeoCoordinate?>(null) }
+    var lastKnownAccuracy by remember { mutableStateOf<Float?>(null) }
+    fun queryLastKnown() {
+        runCatching {
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val loc = manager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: manager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            if (loc != null) {
+                lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
+                lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
+            }
+        }
+    }
+    val locationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            queryLastKnown()
+            model.sensors.refreshPermissions()
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(
+                context, Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        ) queryLastKnown()
+    }
+    val telemetryLocation = if (telemetry.latitude != null && telemetry.longitude != null) {
+        GeoCoordinate(telemetry.latitude, telemetry.longitude)
+    } else {
+        lastKnownLoc
     }
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
@@ -82,19 +125,57 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         Box(Modifier.fillMaxWidth().weight(1f)) {
         val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
-            wind.toDoubleOrNull(), activeStandId, now, pack,
+            wind.toDoubleOrNull(), activeStandId, now, if (layerMode == MapLayerMode.OFFLINE) pack else null,
             onDrop = { lat, lon -> editing = null; dropLat = lat; dropLon = lon; sheet = true },
             onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
             modifier = Modifier.fillMaxSize(),
             reconWaypoints = activeRecon?.waypoints ?: emptyList(),
-            reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) })
+            reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) },
+            userLocation = telemetryLocation,
+            locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
+            headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
+            centerSignal = centerSignal)
+        Row(
+            Modifier.align(Alignment.TopStart).padding(8.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MapLayerMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = layerMode == mode,
+                    onClick = { layerMode = mode },
+                    label = { Text(mode.label) }
+                )
+            }
+        }
+        Button(
+            onClick = {
+                if (ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_FINE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    if (telemetryLocation == null) queryLastKnown()
+                    model.sensors.refreshPermissions()
+                    centerSignal++
+                } else {
+                    locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+            },
+            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
+        ) { Text("Center on Me") }
         FloatingActionButton(onClick = { houndSheet = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
             Image(painterResource(if (nightVisionMode) R.drawable.ic_hound_voice_orb_night else R.drawable.ic_hound_voice_orb),
                 contentDescription = "Open Hound Voice Orb", modifier = Modifier.size(56.dp))
         }
         }
-        Text(if (pack == null) "No tile pack installed. Local markers only."
-            else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (layerMode == MapLayerMode.OFFLINE) {
+                if (pack == null) "Offline layers: no tile pack installed. Local markers only."
+                else "Offline: ${pack.name}"
+            } else {
+                "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
+            },
+            style = MaterialTheme.typography.bodySmall
+        )
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !state.vaultLoading && state.vaultError == null, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
             TextButton(onClick = { toolsSheet = true }) { Text("Map tools") }
@@ -180,8 +261,8 @@ private fun MapToolsSheet(
             modifier = Modifier.fillMaxWidth().height(96.dp)
         )
         Text("Map tools", style = MaterialTheme.typography.titleLarge)
-        Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
-            else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        Text(if (pack == null) "Live tiles load over HTTPS on the map. Import an offline pack for zero-network terrain."
+            else "Offline pack available: ${pack.name}", style = MaterialTheme.typography.bodySmall)
         Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
         pack?.details?.attribution?.takeIf { it.isNotBlank() }
             ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

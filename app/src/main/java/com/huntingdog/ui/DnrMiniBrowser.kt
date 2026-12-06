@@ -1,0 +1,198 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.ui
+
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.net.URI
+
+object DnrUrlPolicy {
+    fun isAllowed(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase() ?: return false
+        return host == "dnr.state.mn.us" ||
+            host.endsWith(".dnr.state.mn.us") ||
+            host.endsWith(".state.mn.us")
+    }
+
+    fun hostOf(url: String?): String? =
+        runCatching { URI(url.orEmpty().trim()).host }.getOrNull()
+}
+
+@Composable
+fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var currentUrl by remember(url) { mutableStateOf(url) }
+    var pageTitle by remember(url) { mutableStateOf("") }
+    var canBack by remember { mutableStateOf(false) }
+    var canForward by remember { mutableStateOf(false) }
+    var blockedMessage by remember(url) { mutableStateOf<String?>(null) }
+    var offlineError by remember(url) { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val webView = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            webChromeClient = object : WebChromeClient() {
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) pageTitle = title
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val target = request?.url?.toString().orEmpty()
+                    if (DnrUrlPolicy.isAllowed(target)) {
+                        blockedMessage = null
+                        offlineError = false
+                        currentUrl = target
+                        return false
+                    }
+                    blockedMessage =
+                        "Blocked: only official Minnesota DNR HTTPS pages open in this in-app browser."
+                    return true
+                }
+
+                override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: android.graphics.Bitmap?) {
+                    if (!startedUrl.isNullOrBlank()) currentUrl = startedUrl
+                    offlineError = false
+                }
+
+                override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                    if (!finishedUrl.isNullOrBlank()) currentUrl = finishedUrl
+                    canBack = view?.canGoBack() == true
+                    canForward = view?.canGoForward() == true
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    if (request?.isForMainFrame == true) offlineError = true
+                }
+            }
+        }
+    }
+    LaunchedEffect(webView, url) {
+        if (DnrUrlPolicy.isAllowed(url)) {
+            webView.loadUrl(url)
+        } else {
+            blockedMessage =
+                "Blocked: only official Minnesota DNR HTTPS pages open in this in-app browser."
+        }
+    }
+    DisposableEffect(webView) {
+        onDispose {
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        enabled = canBack,
+                        onClick = { webViewRef?.goBack() }
+                    ) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
+                    IconButton(
+                        enabled = canForward,
+                        onClick = { webViewRef?.goForward() }
+                    ) { Icon(Icons.Default.ArrowForward, contentDescription = "Forward") }
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Reload")
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Text(
+                            pageTitle.ifBlank { DnrUrlPolicy.hostOf(currentUrl) ?: "Minnesota DNR" },
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1
+                        )
+                        Text(
+                            DnrUrlPolicy.hostOf(currentUrl) ?: currentUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                blockedMessage?.let { message ->
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+                if (offlineError) {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab.")
+                        TextButton(onClick = {
+                            offlineError = false
+                            webViewRef?.reload()
+                        }) { Text("Retry") }
+                    }
+                } else {
+                    AndroidView(
+                        factory = { webViewRef = webView; webView },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}

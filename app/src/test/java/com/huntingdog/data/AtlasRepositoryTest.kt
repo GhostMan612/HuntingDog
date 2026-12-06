@@ -36,9 +36,14 @@ class AtlasRepositoryTest {
     }
     @Test fun publicLandsLoadFromPack() { assertEquals(2, atlas.publicLands().size) }
     @Test fun publicLandsIncludeAgencyAndAccessNotes() { atlas.publicLands().forEach { assertTrue(it.agency.isNotBlank() && it.notes.isNotBlank()) } }
-    @Test fun allFourSurvivalGuidesLoad() { assertEquals(4, atlas.survivalGuides().size) }
+    @Test fun allFourteenSurvivalGuidesLoad() { assertEquals(14, atlas.survivalGuides().size) }
+
+    @Test fun expandedCategoriesArePresent() {
+        val categories = atlas.survivalGuides().map { it.category }.toSet()
+        assertTrue(categories.containsAll(listOf("SHELTER_COLD", "FIRECRAFT", "WATER_ICE", "FIRST_AID", "NAVIGATION", "CAMPCRAFT")))
+    }
     @Test fun tourniquetFindsHemorrhageGuide() { assertEquals("surv-bleeding", atlas.survivalGuides("tourniquet").single().id) }
-    @Test fun hypothermiaFindsColdWaterGuide() { assertEquals("surv-hypothermia", atlas.survivalGuides("hypothermia").single().id) }
+    @Test fun hypothermiaFindsColdWaterGuide() { assertTrue(atlas.survivalGuides("hypothermia").map { it.id }.contains("surv-hypothermia")) }
     @Test fun purificationFindsWaterGuide() { assertEquals("surv-water-purify", atlas.survivalGuides("purification").single().id) }
     @Test fun prefixSearchWorks() { assertEquals("surv-bleeding", atlas.survivalGuides("tourni").single().id) }
     @Test fun multipleTermsAreConjoined() { assertEquals("surv-bleeding", atlas.survivalGuides("tourniquet pressure").single().id) }
@@ -65,7 +70,7 @@ class AtlasRepositoryTest {
     @Test fun fixedPackMetadataIsNotAReviewDate() {
         val row = query.rows("SELECT built_at_utc, version FROM meta_pack").single()
         assertEquals("2026-12-03T00:00:00Z", row["built_at_utc"])
-        assertEquals("0.2.0-seed", row["version"])
+        assertEquals("0.3.0-seed", row["version"])
     }
     @Test fun readOnlyAtlasRejectsWrites() {
         assertThrows(SQLException::class.java) {

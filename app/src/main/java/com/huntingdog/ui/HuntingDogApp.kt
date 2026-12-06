@@ -17,13 +17,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -45,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
@@ -59,6 +65,7 @@ import com.huntingdog.BuildConfig
 import com.huntingdog.R
 import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
+import com.huntingdog.data.atlas.SurvivalCategories
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
@@ -71,13 +78,17 @@ internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
     tab == "Map" || tab == "Settings" || meshSheetOpen
 
 @Composable
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
     var meshSheet by remember { mutableStateOf(false) }
+    var dnrUrl by remember { mutableStateOf<String?>(null) }
+    var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
+    var survivalMenuExpanded by remember { mutableStateOf(false) }
+    var expandedGuideIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val uiContext = LocalContext.current
     val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
@@ -117,7 +128,6 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
-    val uriHandler = LocalUriHandler.current
     val tabs = listOf("Map" to Icons.Default.Place, "Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
         "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
 
@@ -171,10 +181,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 Text(regulation.limits)
                                 Text(regulation.notes)
                                 Text("Source: ${regulation.sourceUrl}", style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { uriHandler.openUri(regulation.sourceUrl) }) { Text("View official source") }
+                                TextButton(onClick = { dnrUrl = regulation.sourceUrl }) { Text("View official source") }
                             }
                         }
-                        item { TextButton(onClick = { uriHandler.openUri(AtlasRepository.LAKEFINDER_URL) }) { Text("MN DNR LakeFinder (online)") } }
+                        item { TextButton(onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }) { Text("MN DNR LakeFinder (online)") } }
                         item { Text("Public lands • verify access and closures", style = MaterialTheme.typography.titleLarge) }
                         items(state.lands, key = { it.id }) { land ->
                             FieldCard { Text(land.name); Text(land.agency); Text(land.notes) }
@@ -187,17 +197,76 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             label = { Text("Search survival guides") }, modifier = Modifier.fillMaxWidth(),
                             enabled = !state.referenceLoading && state.referenceError == null
                         ) }
+                        item {
+                            Box {
+                                OutlinedTextField(
+                                    value = survivalCategory,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Category") },
+                                    trailingIcon = {
+                                        IconButton(onClick = { survivalMenuExpanded = true }) {
+                                            Icon(
+                                                Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "Choose survival category"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                DropdownMenu(
+                                    expanded = survivalMenuExpanded,
+                                    onDismissRequest = { survivalMenuExpanded = false }
+                                ) {
+                                    SurvivalCategories.options(state.guides).forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option) },
+                                            onClick = {
+                                                survivalCategory = option
+                                                survivalMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (state.referenceLoading) item { CircularProgressIndicator() }
                         state.referenceError?.let { item { Text(it) } }
-                        if (!state.referenceLoading && state.referenceError == null && state.guides.isEmpty()) {
+                        val visibleGuides = SurvivalCategories.filter(state.guides, survivalCategory)
+                        if (!state.referenceLoading && state.referenceError == null && visibleGuides.isEmpty()) {
                             item { Text("No matching guides.") }
                         }
-                        items(state.guides, key = { it.id }) { guide ->
+                        items(visibleGuides, key = { it.id }) { guide ->
+                            val expanded = guide.id in expandedGuideIds
                             FieldCard {
-                                Text(guide.title, style = MaterialTheme.typography.titleMedium)
-                                Text(guide.category)
-                                Text(guide.steps)
-                                Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(guide.title, style = MaterialTheme.typography.titleMedium)
+                                        Text(guide.category, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text("Priority ${guide.priorityLevel}") }
+                                    )
+                                    IconButton(onClick = {
+                                        expandedGuideIds = if (expanded) {
+                                            expandedGuideIds - guide.id
+                                        } else {
+                                            expandedGuideIds + guide.id
+                                        }
+                                    }) {
+                                        Icon(
+                                            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = if (expanded) "Collapse guide" else "Expand guide"
+                                        )
+                                    }
+                                }
+                                if (expanded) {
+                                    guide.steps.split("\n").filter { it.isNotBlank() }.forEach { step ->
+                                        Text(step, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -274,14 +343,15 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
-                        item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
-                        item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }
+                        item { Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
+                        item { Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.") }
                     }
                 }
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
             }
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
+        dnrUrl?.let { url -> DnrMiniBrowserScreen(url) { dnrUrl = null } }
     }
 }
 

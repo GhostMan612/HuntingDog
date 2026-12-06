@@ -1,7 +1,7 @@
 {
   "pack_id": "mn-dnr-seed-2026",
   "state_code": "MN",
-  "version": "0.2.0-seed",
+  "version": "0.3.0-seed",
   "built_at_utc": "2026-12-03T00:00:00Z",
   "effective_year": 2026,
   "source_url": "https://www.dnr.state.mn.us/regulations/hunting/index.html",
@@ -170,7 +170,7 @@
     },
     {
       "guide_id": "surv-water-purify",
-      "category": "WATER",
+      "category": "WATER_ICE",
       "title": "Backcountry Water Purification",
       "priority_level": 2,
       "steps_markdown": "1. Pre-filter turbid water through clean cloth to remove sediment.\n2. Bring water to a rolling boil for at least 1 minute (3 minutes above 6,500 ft).\n3. Alternatively use a 0.1-micron filter followed by chemical treatment if viral risk exists.",
@@ -183,6 +183,86 @@
       "priority_level": 1,
       "steps_markdown": "1. Sit down immediately and calm breathing.\n2. Think: review last known waypoint, compass bearing, and daylight remaining.\n3. Observe weather, shelter materials, and water.\n4. Plan: stay put if injured or dusk is approaching; use 3 whistle blasts every 15 minutes.",
       "warnings": "Wandering after dark dramatically increases injury risk and search radius."
+    },
+    {
+      "guide_id": "surv-debris-shelter",
+      "category": "SHELTER_COLD",
+      "title": "Debris Hut Shelter",
+      "priority_level": 2,
+      "steps_markdown": "1. Pick a dry, level site out of wind and away from standing deadfall; clear a body-sized rectangle.\n2. Lay a thick bed of dry leaves, pine boughs, or grass at least a hand's depth — insulation below you matters most.\n3. Build a ribcage frame from flexible saplings bent over the bed, then weave cross sticks so debris can be layered on.\n4. Pile debris leaves or brush from the bottom up until the hut sheds wind and light; leave only a low crawl-in entrance.\n5. Add a reflective tarp or space blanket inside if available and block wind at the entrance with a pack.",
+      "warnings": "Never shelter under leaning dead trees or hung branches ('widow makers'); re-check overhead before sleeping."
+    },
+    {
+      "guide_id": "surv-winter-prevention",
+      "category": "SHELTER_COLD",
+      "title": "MN Winter Layering & Hypothermia Prevention",
+      "priority_level": 1,
+      "steps_markdown": "1. Dress in a wicking base layer, insulating mid layer, and windproof shell; avoid cotton, which loses insulation when wet.\n2. Vent layers before you sweat during exertion, then add insulation immediately when you stop.\n3. Keep head, neck, wrists, and feet covered; change wet socks at the first halt.\n4. Eat and drink regularly — shivering and fine motor control fail early in cold stress.\n5. Watch partners for the umbles (stumbles, mumbles, fumbles, grumbles): stop, insulate, and rewarm at the first signs.\n6. Rewarm gradually with dry insulation and warm sweet fluids only if fully alert; seek emergency care for confusion or stopped shivering.",
+      "warnings": "Hypothermia can develop above freezing in wind and rain; Minnesota shoulder seasons are high risk."
+    },
+    {
+      "guide_id": "surv-fire-wet-wood",
+      "category": "FIRECRAFT",
+      "title": "Wet-Wood Fire Starting & Feather Sticks",
+      "priority_level": 2,
+      "steps_markdown": "1. Split logs to expose dry interior wood; harvest standing dead wood where legal and safe.\n2. Shave dry curls from split sticks to build a feather stick with the knife spine braced safely away from your body.\n3. Prepare a tinder nest of dry inner bark, fine shavings, or cattail fluff and feather sticks on a fire platform off wet ground.\n4. Strike sparks into the tinder, shield the ember from wind, and blow gently until flame catches.\n5. Feed pencil-thin kindling first, then wrist-thick splits; keep the fire small until the fuel bed is established.",
+      "warnings": "Check Minnesota burn bans and land-manager rules before any open fire; keep water or soil at hand to extinguish."
+    },
+    {
+      "guide_id": "surv-ferro-fire-lays",
+      "category": "FIRECRAFT",
+      "title": "Ferro Rod Technique & Fire Lays",
+      "priority_level": 2,
+      "steps_markdown": "1. Prepare tinder and lay out kindling before striking: teepee, lean-to, or cross-stack lays raise fuel off damp ground.\n2. Brace the ferro rod at a low angle over the tinder and scrape sharply down the rod with the striker edge so sparks shower the nest.\n3. Work the ember with gentle breaths from the side until tinder flames.\n4. Add kindling one piece at a time without smothering the flame, building to wrist-thick fuel.\n5. Keep a reserve of dry tinder in a waterproof container so the next start does not depend on conditions.",
+      "warnings": "Shave sparks with controlled strokes toward the tinder only; cold sparks still burn eyes and skin."
+    },
+    {
+      "guide_id": "surv-ice-safety",
+      "category": "WATER_ICE",
+      "title": "Lake Ice Thickness & Self-Rescue",
+      "priority_level": 1,
+      "steps_markdown": "1. Treat clear lake ice under 4 inches as unsafe for foot travel; 4 inches of clear ice is a common minimum reference, and snow ice, currents, inlets, and pressure cracks weaken any thickness.\n2. Test with an ice spade or auger as you travel, stay off ice over moving water, and spread weight low if the surface flexes or cracks.\n3. If you fall through: kick to horizontal like swimming, pull onto the shelf with forearms, roll away from the hole, and do not stand until well clear.\n4. Strip wet clothing in shelter, insulate, and rewarm gradually; cold-water immersion can cause shock after exit.\n5. Carry ice picks, a throw rope, and a partner's reach aid; never travel alone on early or late ice.",
+      "warnings": "No thickness number guarantees safety on Minnesota lakes with currents and snow-covered weak spots; verify conditions locally."
+    },
+    {
+      "guide_id": "surv-frostbite-tick",
+      "category": "FIRST_AID",
+      "title": "Frostbite Care & Tick / Lyme Checks",
+      "priority_level": 2,
+      "steps_markdown": "1. For frostbite, move to shelter and rewarm in warm (not hot) water around 100-102 F if refreezing can be prevented; handle tissue gently and do not rub.\n2. Separate frostbitten fingers or toes with dry gauze, elevate, and protect from pressure while seeking care.\n3. After any tick habitat exposure, do a full-body tick check including scalp, armpits, waistline, and groin; shower and tumble-dry field clothes on high heat.\n4. Remove an attached tick with fine tweezers gripped at the skin, pulling straight up with steady pressure; clean the bite and note the date.\n5. Watch for an expanding bull's-eye rash, fever, or joint pain in the following weeks and seek medical evaluation promptly.",
+      "warnings": "Never rewarm frostbitten tissue if it may refreeze during evacuation; refreezing causes far worse damage."
+    },
+    {
+      "guide_id": "surv-compass-resection",
+      "category": "NAVIGATION",
+      "title": "Compass Resection, Pace Count & Terrain Association",
+      "priority_level": 2,
+      "steps_markdown": "1. From a known or estimable position, sight a distinct landmark and take its magnetic bearing.\n2. Move to a second, well-separated point and take a second bearing to a different landmark.\n3. Plot both bearing lines on your map (apply declination); their intersection is your position.\n4. Track distance between points with a calibrated pace count so resection geometry stays honest.\n5. Confirm with terrain association: compare contour shapes, drainages, and ridgelines around you rather than trusting one bearing.",
+      "warnings": "Power lines, steel tools, and vehicle roofs distort compass readings; hold the compass away from metal."
+    },
+    {
+      "guide_id": "surv-signaling",
+      "category": "NAVIGATION",
+      "title": "Whistle, Mirror & Ground-to-Air Signals",
+      "priority_level": 3,
+      "steps_markdown": "1. Carry and use a pealess whistle: three blasts, pause, repeat — carry sound far beyond a shout.\n2. Flash a signal mirror or bright metal at aircraft or distant searchers by aiming reflected light in short sweeps.\n3. Build a high-contrast ground-to-air signal (contrasting tarps, trampled snow shapes, or brush letters at least 10 feet tall) in the open.\n4. Use three fires or three light flashes in a triangle as the universal distress pattern.\n5. Conserve signals for when aircraft or searchers are audible or visible; stay with your signal site when signaling.",
+      "warnings": "Three signals repeated intentionally mean distress; do not use them casually."
+    },
+    {
+      "guide_id": "surv-knots-campcraft",
+      "category": "CAMPCRAFT",
+      "title": "Knots, Campcraft & Field Hygiene",
+      "priority_level": 3,
+      "steps_markdown": "1. Bowline: form a small loop, pass the working end up through it, around the standing part, and back down — a fixed loop that does not slip.\n2. Clove hitch: two wraps around a post with the working end tucked under the second wrap — fast for starting lashings, but dress it tight.\n3. Taut-line hitch: secure a tarp or ridgeline with two wraps and a locking hitch so tension can be adjusted without retying.\n4. Trucker's hitch: add a half-hitch bight for mechanical advantage when tensioning loads, then lock with half hitches.\n5. Practice campcraft hygiene: latrine at least 200 feet from water and camp, hand washing with soap after toilet and before eating, and food stored inaccessible to animals.",
+      "warnings": "Dress and test every knot under load before trusting it; a poorly tied hitch can spill a load or drop a tarp in wind."
+    },
+    {
+      "guide_id": "surv-wildlife-safety",
+      "category": "CAMPCRAFT",
+      "title": "Bear & Wildlife Safety",
+      "priority_level": 2,
+      "steps_markdown": "1. Store food, trash, and scented items away from sleeping areas in bear-resistant containers or a proper hang where required.\n2. Make noise on blind trail corners and windy creek bottoms so animals can move away first.\n3. If you encounter a bear: stop, speak calmly, appear large, back away slowly, and never run or approach cubs.\n4. Give moose, deer with fawns, and any cornered animal a wide berth; limping or aggressive wildlife should be reported, not approached.\n5. Check for ticks after grass and brush travel (see the frostbite and tick guide) and keep dogs leashed in wildlife habitat.",
+      "warnings": "Never feed wildlife; feeding trains animals to approach people and roads."
     }
   ]
 }
