@@ -43,7 +43,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    val (style, styleError): Pair<String, String?> = remember(pack, nightVisionMode) {
+    val (style, styleError) = remember(pack, nightVisionMode) {
         runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
             .fold(
                 onSuccess = { it to null },

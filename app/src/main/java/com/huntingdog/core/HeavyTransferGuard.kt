@@ -22,7 +22,12 @@ import java.util.concurrent.Semaphore
  * failure, so a failed transfer never wedges later ones.
  */
 object HeavyTransferGuard {
-    private val semaphore = Semaphore(1, true)
+    // @PublishedApi internal (not private): runExclusive is a public inline
+    // function, so its inlined body may only touch public-API or
+    // @PublishedApi declarations. The semaphore stays out of the public API
+    // surface while remaining visible to the inlined body.
+    @PublishedApi
+    internal val semaphore = Semaphore(1, true)
 
     inline fun <T> runExclusive(owner: String, block: () -> T): T {
         if (!semaphore.tryAcquire()) {
