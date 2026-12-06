@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.huntingdog.core.map.CompassTapeMath
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.TrapCheckStatus
@@ -96,6 +97,13 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     } else {
         lastKnownLoc
     }
+    var smoothedHeading by remember { mutableStateOf(0.0) }
+    val rawHeading = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg
+    LaunchedEffect(rawHeading) {
+        if (rawHeading != null && rawHeading.isFinite()) {
+            smoothedHeading = CompassTapeMath.smoothHeadingDegrees(smoothedHeading, rawHeading, 0.25)
+        }
+    }
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
@@ -145,8 +153,19 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
             headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
             centerSignal = centerSignal)
+        TacticalCompassTape(
+            headingDeg = smoothedHeading,
+            userLocation = telemetryLocation,
+            pins = state.pins,
+            reconWaypoints = activeRecon?.waypoints ?: emptyList(),
+            focusedPinId = activeStandId,
+            nightVisionMode = nightVisionMode,
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+        )
         Row(
-            Modifier.align(Alignment.TopStart).padding(8.dp).horizontalScroll(rememberScrollState()),
+            Modifier.align(Alignment.TopStart).padding(start = 8.dp, end = 8.dp, top = 80.dp)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MapLayerMode.entries.forEach { mode ->
