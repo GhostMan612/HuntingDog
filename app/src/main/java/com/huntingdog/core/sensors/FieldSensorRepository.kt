@@ -22,7 +22,11 @@ import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
+import kotlin.math.asin
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class FieldTelemetry(
     val gnssState: String = "STOPPED",
@@ -53,6 +57,45 @@ internal fun deriveGnssState(
     !hasLocation -> "SEARCHING"
     !fresh -> "STALE"
     else -> "FIX"
+}
+
+// Plan A (A-P2-14): the book's acceptFix gate, as plain values so it is
+// JVM-testable without android.location. A fix is accepted only when it is
+// in range, accurate to 25 m or better, moved at least 5 m from the previous
+// accepted fix, plausible in speed (55 m/s cap), and stamped after it.
+// Unknown accuracy fails closed. Spike fixes must never reach an SOS pack.
+internal data class FixSample(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float?,
+    val elapsedRealtimeNanos: Long
+)
+
+internal const val ACCEPT_FIX_MAX_ACCURACY_METERS = 25f
+internal const val ACCEPT_FIX_MIN_DISTANCE_METERS = 5.0
+internal const val ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND = 55.0
+
+internal fun haversineDistanceMeters(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): Double {
+    val earthRadiusMeters = 6_371_000.0
+    val dLat = Math.toRadians(toLat - fromLat)
+    val dLon = Math.toRadians(toLon - fromLon)
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(Math.toRadians(fromLat)) * cos(Math.toRadians(toLat)) * sin(dLon / 2) * sin(dLon / 2)
+    return 2 * earthRadiusMeters * asin(sqrt(a.coerceIn(0.0, 1.0)))
+}
+
+internal fun acceptFix(previous: FixSample?, candidate: FixSample): Boolean {
+    if (!candidate.latitude.isFinite() || candidate.latitude !in -90.0..90.0 ||
+        !candidate.longitude.isFinite() || candidate.longitude !in -180.0..180.0) return false
+    val accuracy = candidate.accuracyMeters ?: return false
+    if (!accuracy.isFinite() || accuracy > ACCEPT_FIX_MAX_ACCURACY_METERS) return false
+    val prev = previous ?: return true
+    val dtSeconds = (candidate.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1_000_000_000.0
+    if (dtSeconds <= 0.0) return false
+    val distanceMeters = haversineDistanceMeters(prev.latitude, prev.longitude, candidate.latitude, candidate.longitude)
+    if (distanceMeters < ACCEPT_FIX_MIN_DISTANCE_METERS) return false
+    if (distanceMeters / dtSeconds > ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND) return false
+    return true
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -86,6 +129,7 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
         var locationRegistered = false
         var gnssRegistered = false
         var fix: Location? = null
+        var lastAcceptedFix: FixSample? = null
         var satellites = 0
         var heading: Double? = null
         var headingAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE
@@ -200,13 +244,23 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                 if (!mock && location.elapsedRealtimeNanos >= sessionStartedNanos &&
                     location.provider == LocationManager.GPS_PROVIDER && location.latitude.isFinite() &&
                     location.latitude in -90.0..90.0 && location.longitude.isFinite() && location.longitude in -180.0..180.0) {
-                    fix = Location(location)
-                    publish(true)
+                    val sample = FixSample(
+                        location.latitude, location.longitude,
+                        location.takeIf { it.hasAccuracy() }?.accuracy,
+                        location.elapsedRealtimeNanos
+                    )
+                    // A-P2-14: reject spike / jitter / implausible fixes here, before
+                    // they can become the coordinates an SOS pack carries.
+                    if (acceptFix(lastAcceptedFix, sample)) {
+                        lastAcceptedFix = sample
+                        fix = Location(location)
+                        publish(true)
+                    }
                 }
             }
             override fun onProviderEnabled(provider: String) { publish(true) }
             override fun onProviderDisabled(provider: String) {
-                if (provider == LocationManager.GPS_PROVIDER) { fix = null; satellites = 0 }
+                if (provider == LocationManager.GPS_PROVIDER) { fix = null; lastAcceptedFix = null; satellites = 0 }
                 publish(true)
             }
             @Deprecated("Legacy location callback")
