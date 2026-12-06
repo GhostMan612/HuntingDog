@@ -3,7 +3,6 @@
 
 package com.huntingdog.core.mesh
 
-import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -25,8 +24,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
@@ -43,6 +45,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -58,7 +61,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -196,6 +202,31 @@ internal fun p2pCandidateIps(goIpv4: String?): List<String> {
     return listOf("$base.2", "$base.3")
 }
 
+internal const val MESH_RETRY_MAX_ATTEMPTS = 5
+internal const val MESH_RETRY_BACKOFF_MS = 1_000L
+
+internal suspend fun <T> boundedMeshRetry(
+    maxAttempts: Int = MESH_RETRY_MAX_ATTEMPTS,
+    backoffMs: Long = MESH_RETRY_BACKOFF_MS,
+    block: suspend (attempt: Int) -> T?
+): T? {
+    require(maxAttempts >= 1) { "bounded retry requires at least one attempt" }
+    var attempt = 0
+    while (attempt < maxAttempts) {
+        val value = try {
+            block(attempt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (value != null) return value
+        attempt++
+        if (attempt < maxAttempts) delay(backoffMs)
+    }
+    return null
+}
+
 internal fun parseArpP2pIpv4(lines: List<String>): String? {
     val candidates = lines.drop(1).mapNotNull { line ->
         val parts = line.trim().split(Regex("\\s+"))
@@ -236,6 +267,9 @@ class AndroidMeshTransport(
     // the device cannot receive on it. Written on IO, read on Main.
     @Volatile
     private var wifiListenerFailed = false
+    // WO-012B: GATT client teardown (main 0b77b6a).
+    private var gattClientDisconnected: CompletableDeferred<Unit>? = null
+    private val bleConnectMutex = Mutex()
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
     private val bleReassemblyBuffer = BleReassemblyBuffer()
 
@@ -266,25 +300,47 @@ class AndroidMeshTransport(
         withContext(Dispatchers.Main.immediate) {
             generation++
             stopBle()
-            runCatching { gattClient?.disconnect() }
-            runCatching { gattClient?.close() }
-            wifiServerJob?.cancel()
-            runCatching { wifiServerSocket?.close() }
-            wifiManager()?.let { manager ->
-                wifiChannel?.let { channel ->
-                    runCatching {
-                        manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() = Unit
-                            override fun onFailure(reason: Int) = Unit
-                        })
-                    }
-                    runCatching {
-                        manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() = Unit
-                            override fun onFailure(reason: Int) = Unit
-                        })
-                    }
+            gattClient?.let { client ->
+                val disconnected = gattClientDisconnected
+                if (disconnected != null) {
+                    closeGattAfterDisconnect(client, disconnected)
+                } else {
+                    runCatching { client.disconnect() }
+                    runCatching { client.close() }
                 }
+            }
+            gattClient = null
+            gattClientDisconnected = null
+            wifiServerJob?.cancel()
+            wifiServerJob = null
+            runCatching { wifiServerSocket?.close() }
+            wifiServerSocket = null
+            val channel = wifiChannel
+            val manager = wifiManager()
+            if (manager != null && channel != null) {
+                runCatching {
+                    manager.stopPeerDiscovery(channel, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() = Unit
+                        override fun onFailure(reason: Int) = Unit
+                    })
+                }
+                runCatching {
+                    manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            closeWifiChannel(channel)
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            closeWifiChannel(channel)
+                        }
+                    })
+                }.onFailure {
+                    closeWifiChannel(channel)
+                }
+                wifiChannel = null
+            } else if (channel != null) {
+                closeWifiChannel(channel)
+                wifiChannel = null
             }
             wifiReceiver?.let { receiver -> runCatching { application.unregisterReceiver(receiver) } }
             synchronized(this@AndroidMeshTransport) {
@@ -293,6 +349,8 @@ class AndroidMeshTransport(
                 gattServerCallback = null
                 gattServer = null
                 gattClient = null
+                gattClientDisconnected = null
+                wifiChannel = null
                 wifiReceiver = null
                 wifiServerSocket = null
                 wifiServerJob = null
@@ -335,13 +393,14 @@ class AndroidMeshTransport(
 
     private fun startBle() {
         if (scannerCallback != null || advertiserCallback != null || gattServer != null) stopBle()
-        if (!hasBlePermissions()) {
-            messageMutable.value = "Bluetooth permission is required for BLE mesh discovery. Grant nearby-device permission or use QR packs."
-            return
-        }
         val adapter = bluetoothAdapter()
         if (adapter == null) {
             messageMutable.value = "Bluetooth adapter unavailable on this device. QR packs remain available."
+            return
+        }
+        val permissionState = blePermissionState(adapter)
+        if (permissionState != MeshPermissionState.READY) {
+            messageMutable.value = MeshPermissionPolicy.userMessage(permissionState, MeshRadioKind.BLE)
             return
         }
         if (!adapter.isEnabled) {
@@ -434,18 +493,20 @@ class AndroidMeshTransport(
         if (!started) stopBle()
     }
 
-    private fun startWifiDirect() {
-        if (!hasWifiPermissions()) {
-            messageMutable.value = "Nearby Wi-Fi permission is required for Wi-Fi Direct discovery. QR packs remain available."
-            return
-        }
+    private suspend fun startWifiDirect() {
         val manager = wifiManager()
         if (manager == null) {
             messageMutable.value = "Wi-Fi Direct is unavailable on this device. QR packs remain available."
             return
         }
-        val channel = wifiChannel ?: manager.initialize(application, Looper.getMainLooper(), null)
-        wifiChannel = channel
+        val permissionState = wifiPermissionState()
+        if (permissionState != MeshPermissionState.READY) {
+            messageMutable.value = MeshPermissionPolicy.userMessage(
+                permissionState, MeshRadioKind.WIFI_DIRECT
+            )
+            return
+        }
+        val channel = ensureWifiChannel(manager)
         if (channel == null) {
             messageMutable.value = "Wi-Fi Direct channel could not be created. QR packs remain available."
             return
@@ -507,6 +568,9 @@ class AndroidMeshTransport(
                     }
                 }
             })
+        } catch (_: SecurityException) {
+            messageMutable.value =
+                "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
         } catch (_: Exception) {
             messageMutable.value = "Wi-Fi Direct discovery could not start. QR packs remain available."
         }
@@ -603,8 +667,19 @@ class AndroidMeshTransport(
             }
     }
 
-    private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> {
-        if (!hasBlePermissions()) return Result.failure(IllegalStateException("Bluetooth permission is required"))
+    private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> =
+        bleConnectMutex.withLock { sendBleSerialized(peerId, bytes) }
+
+    private suspend fun sendBleSerialized(peerId: String, bytes: ByteArray): Result<Unit> {
+        if (!hasBlePermissions()) {
+            return Result.failure(
+                IllegalStateException(
+                    MeshPermissionPolicy.userMessage(
+                        blePermissionState(bluetoothAdapter()), MeshRadioKind.BLE
+                    ).ifBlank { "Bluetooth permission is required" }
+                )
+            )
+        }
         val adapter = bluetoothAdapter() ?: return Result.failure(IllegalStateException("Bluetooth adapter unavailable"))
         val advertisedKey = BleAdvertisedKey.hexForPeer(peerId)
         val address = synchronized(this) {
@@ -626,18 +701,33 @@ class AndroidMeshTransport(
         device: android.bluetooth.BluetoothDevice,
         bytes: ByteArray
     ): Result<Unit> {
-        return withTimeoutOrNull(20_000) {
+        var cleanupJob: Job? = null
+        val result = withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 var gatt: BluetoothGatt? = null
                 var characteristic: BluetoothGattCharacteristic? = null
                 var chunks: List<ByteArray> = emptyList()
                 var index = 0
                 var mtu = 23
+                val disconnected = CompletableDeferred<Unit>()
+                val finished = AtomicBoolean(false)
                 fun finish(result: Result<Unit>) {
-                    if (continuation.isActive) continuation.resume(result)
-                    runCatching { gatt?.disconnect() }
-                    runCatching { gatt?.close() }
-                    if (gattClient === gatt) gattClient = null
+                    if (!finished.compareAndSet(false, true)) return
+                    val current = gatt
+                    cleanupJob = scope.launch {
+                        if (current != null) {
+                            runCatching { current.disconnect() }
+                            withTimeoutOrNull(2_000) { disconnected.await() }
+                            runCatching { current.close() }
+                            synchronized(this@AndroidMeshTransport) {
+                                if (gattClient === current) {
+                                    gattClient = null
+                                    gattClientDisconnected = null
+                                }
+                            }
+                        }
+                        if (continuation.isActive) continuation.resume(result)
+                    }
                 }
                 fun writeNext() {
                     val currentGatt = gatt ?: return finish(Result.failure(IllegalStateException("BLE connection closed")))
@@ -669,6 +759,9 @@ class AndroidMeshTransport(
                 }
                 val callback = object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                        if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            disconnected.complete(Unit)
+                        }
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             finish(Result.failure(IllegalStateException("BLE connection failed")))
                         } else if (newState == BluetoothProfile.STATE_CONNECTED) {
@@ -724,13 +817,28 @@ class AndroidMeshTransport(
                 }
                 gatt = created
                 gattClient = created
+                gattClientDisconnected = disconnected
                 continuation.invokeOnCancellation {
-                    runCatching { created.disconnect() }
-                    runCatching { created.close() }
-                    if (gattClient === created) gattClient = null
+                    finish(Result.failure(IllegalStateException("BLE send cancelled")))
                 }
             }
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
+        cleanupJob?.join()
+        return result
+    }
+
+    private fun closeGattAfterDisconnect(gatt: BluetoothGatt, disconnected: CompletableDeferred<Unit>) {
+        runCatching { gatt.disconnect() }
+        scope.launch {
+            withTimeoutOrNull(2_000) { disconnected.await() }
+            runCatching { gatt.close() }
+            synchronized(this@AndroidMeshTransport) {
+                if (gattClient === gatt) {
+                    gattClient = null
+                    gattClientDisconnected = null
+                }
+            }
+        }
     }
 
     private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> = chunkBlePacket(bytes, mtu)
@@ -823,34 +931,67 @@ class AndroidMeshTransport(
     }
 
     private suspend fun sendWifiDirect(address: String, bytes: ByteArray): Result<Unit> {
-        if (!hasWifiPermissions()) return Result.failure(IllegalStateException("Nearby Wi-Fi permission is required"))
+        val permissionState = wifiPermissionState()
+        if (permissionState != MeshPermissionState.READY) {
+            return Result.failure(
+                IllegalStateException(
+                    MeshPermissionPolicy.userMessage(permissionState, MeshRadioKind.WIFI_DIRECT)
+                )
+            )
+        }
         val manager = wifiManager() ?: return Result.failure(IllegalStateException("Wi-Fi Direct unavailable"))
-        val channel = wifiChannel ?: manager.initialize(application, Looper.getMainLooper(), null)?.also {
-            wifiChannel = it
-        } ?: return Result.failure(IllegalStateException("Wi-Fi Direct channel unavailable"))
-        val info = withTimeoutOrNull(20_000) {
-            suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
-                val config = WifiP2pConfig().apply {
-                    deviceAddress = address
-                    wps.setup = android.net.wifi.WpsInfo.PBC
-                    groupOwnerIntent = 0
+        val channel = ensureWifiChannel(manager)
+            ?: return Result.failure(IllegalStateException("Wi-Fi Direct channel unavailable"))
+        var info: WifiP2pInfo? = null
+        val existingGroup = requestGroupInfoOnce(manager, channel)
+        if (existingGroup != null) {
+            val connectionInfo =
+                requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
+            if (connectionInfo != null) {
+                if (!connectionInfo.isGroupOwner || peerInWifiGroup(existingGroup, address)) {
+                    info = connectionInfo
+                } else {
+                    removeWifiGroup(manager, channel)
                 }
-                manager.connect(channel, config, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        runCatching {
-                            manager.requestConnectionInfo(channel) { connectionInfo ->
-                                if (continuation.isActive) continuation.resume(connectionInfo)
-                            }
-                        }.onFailure {
-                            if (continuation.isActive) continuation.resume(null)
-                        }
-                    }
-
-                    override fun onFailure(reason: Int) {
-                        if (continuation.isActive) continuation.resume(null)
-                    }
-                })
             }
+        }
+        if (info == null) {
+            info = withTimeoutOrNull(20_000) {
+                suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
+                    val config = WifiP2pConfig().apply {
+                        deviceAddress = address
+                        wps.setup = android.net.wifi.WpsInfo.PBC
+                        groupOwnerIntent = 0
+                    }
+                    val connected = runCatching {
+                        manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {
+                                scope.launch {
+                                    val connectionInfo = boundedMeshRetry {
+                                        requestConnectionInfoOnce(manager, channel)
+                                            ?.takeIf { it.groupFormed }
+                                    }
+                                    if (continuation.isActive) continuation.resume(connectionInfo)
+                                }
+                            }
+
+                            override fun onFailure(reason: Int) {
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                        })
+                    }
+                    if (connected.exceptionOrNull() is SecurityException) {
+                        messageMutable.value =
+                            "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+                        if (continuation.isActive) continuation.resume(null)
+                    } else if (connected.isFailure && continuation.isActive) {
+                        continuation.resume(null)
+                    }
+                }
+            }
+        }
+        if (info == null) {
+            info = createExplicitWifiGroup(manager, channel, address)
         }
         if (info == null || !info.groupFormed) {
             return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
@@ -889,6 +1030,7 @@ class AndroidMeshTransport(
                 withContext(Dispatchers.IO) {
                     Socket().use { socket ->
                         socket.connect(InetSocketAddress(target, WIFI_PORT), 10_000)
+                        socket.soTimeout = 10_000
                         val output = DataOutputStream(socket.getOutputStream().buffered())
                         output.writeInt(bytes.size)
                         output.write(bytes)
@@ -905,6 +1047,158 @@ class AndroidMeshTransport(
             lastFailure = attempt.exceptionOrNull()
         }
         return Result.failure(lastFailure ?: IllegalStateException("Wi-Fi Direct send failed"))
+    }
+
+    private suspend fun ensureWifiChannel(manager: WifiP2pManager): WifiP2pManager.Channel? {
+        wifiChannel?.let { return it }
+        return boundedMeshRetry {
+            val channel = try {
+                manager.initialize(application, Looper.getMainLooper(), null)
+            } catch (_: SecurityException) {
+                messageMutable.value =
+                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (channel != null) {
+                wifiChannel = channel
+                channel
+            } else {
+                wifiChannel?.let { stale ->
+                    if (Build.VERSION.SDK_INT >= 27) runCatching { stale.close() }
+                }
+                wifiChannel = null
+                null
+            }
+        }
+    }
+
+    private suspend fun requestConnectionInfoOnce(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel
+    ): WifiP2pInfo? = withTimeoutOrNull(2_000) {
+        suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
+            val requested = runCatching {
+                manager.requestConnectionInfo(channel) { connectionInfo ->
+                    if (continuation.isActive) continuation.resume(connectionInfo)
+                }
+            }
+            if (requested.exceptionOrNull() is SecurityException) {
+                messageMutable.value =
+                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+            }
+            if (requested.isFailure && continuation.isActive) continuation.resume(null)
+        }
+    }
+
+    private suspend fun requestGroupInfoOnce(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel
+    ): WifiP2pGroup? = withTimeoutOrNull(2_000) {
+        suspendCancellableCoroutine<WifiP2pGroup?> { continuation ->
+            val requested = runCatching {
+                manager.requestGroupInfo(channel) { group ->
+                    if (continuation.isActive) continuation.resume(group)
+                }
+            }
+            if (requested.exceptionOrNull() is SecurityException) {
+                messageMutable.value =
+                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+            }
+            if (requested.isFailure && continuation.isActive) continuation.resume(null)
+        }
+    }
+
+    private fun peerInWifiGroup(group: WifiP2pGroup, address: String): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
+        val clients = runCatching { group.clientList }.getOrNull() ?: return false
+        return clients.any { it.deviceAddress.equals(address, ignoreCase = true) }
+    }
+
+    private suspend fun createWifiGroupOnce(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel
+    ): Boolean = withTimeoutOrNull(5_000) {
+        suspendCancellableCoroutine<Boolean> { continuation ->
+            val created = runCatching {
+                manager.createGroup(channel, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        if (continuation.isActive) continuation.resume(true)
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        if (continuation.isActive) continuation.resume(false)
+                    }
+                })
+            }
+            if (created.exceptionOrNull() is SecurityException) {
+                messageMutable.value =
+                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+            }
+            if (created.isFailure && continuation.isActive) continuation.resume(false)
+        }
+    } ?: false
+
+    private suspend fun removeWifiGroup(manager: WifiP2pManager, channel: WifiP2pManager.Channel): Boolean =
+        withTimeoutOrNull(5_000) {
+            suspendCancellableCoroutine<Boolean> { continuation ->
+                val removed = runCatching {
+                    manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            if (continuation.isActive) continuation.resume(true)
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    })
+                }
+                if (removed.exceptionOrNull() is SecurityException) {
+                    messageMutable.value =
+                        "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+                }
+                if (removed.isFailure && continuation.isActive) continuation.resume(false)
+            }
+        } ?: false
+
+    private fun closeWifiChannel(channel: WifiP2pManager.Channel) {
+        if (Build.VERSION.SDK_INT >= 27) runCatching { channel.close() }
+        synchronized(this) {
+            if (wifiChannel === channel) wifiChannel = null
+        }
+    }
+
+    private suspend fun createExplicitWifiGroup(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel,
+        peerAddress: String
+    ): WifiP2pInfo? {
+        val formed = boundedMeshRetry {
+            if (!createWifiGroupOnce(manager, channel)) {
+                null
+            } else {
+                requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
+            }
+        }
+        if (formed == null) {
+            messageMutable.value =
+                "Wi-Fi Direct explicit group could not be formed. Falling back to peer negotiation."
+            return null
+        }
+        if (!formed.isGroupOwner) return formed
+        val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
+        messageMutable.value =
+            "Wi-Fi Direct group owner active at $goIp. Waiting for the partner to join the group."
+        val joined = boundedMeshRetry {
+            val group = requestGroupInfoOnce(manager, channel) ?: return@boundedMeshRetry null
+            if (peerInWifiGroup(group, peerAddress)) formed else null
+        }
+        if (joined != null) return formed
+        messageMutable.value =
+            "Wi-Fi Direct group owner at $goIp; partner did not join. Falling back to peer negotiation."
+        removeWifiGroup(manager, channel)
+        return null
     }
 
     private fun stopBle() {
@@ -939,20 +1233,47 @@ class AndroidMeshTransport(
 
     private fun advertisedKeyForPeer(peerId: String): ByteArray = BleAdvertisedKey.bytesForPeer(peerId)
 
-    private fun hasBlePermissions(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) {
-            return ContextCompat.checkSelfPermission(
-                application, Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        return listOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_ADVERTISE
-        ).all { permission ->
+    private fun grantedRadioPermissions(): Set<String> =
+        MeshPermissionPolicy.allRuntimePermissions.filter { permission ->
             ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
-        }
+        }.toSet()
+
+    private fun locationToggleEnabled(): Boolean {
+        val manager = application.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 28) {
+                manager.isLocationEnabled
+            } else {
+                @Suppress("DEPRECATION")
+                manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        }.getOrDefault(false)
     }
+
+    private fun blePermissionState(adapter: BluetoothAdapter?): MeshPermissionState =
+        MeshPermissionPolicy.evaluate(
+            Build.VERSION.SDK_INT,
+            MeshRadioKind.BLE,
+            grantedRadioPermissions(),
+            locationToggleEnabled(),
+            adapter?.isEnabled == true
+        )
+
+    private fun wifiPermissionState(): MeshPermissionState {
+        val wifi = application.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        return MeshPermissionPolicy.evaluate(
+            Build.VERSION.SDK_INT,
+            MeshRadioKind.WIFI_DIRECT,
+            grantedRadioPermissions(),
+            locationToggleEnabled(),
+            wifi?.isWifiEnabled == true
+        )
+    }
+
+    private fun hasBlePermissions(): Boolean =
+        blePermissionState(bluetoothAdapter()) == MeshPermissionState.READY
 
     private fun p2p0Ipv4(): String? = runCatching {
         java.net.NetworkInterface.getNetworkInterfaces()?.toList()
@@ -965,15 +1286,6 @@ class AndroidMeshTransport(
     private fun arpIpForMac(macAddress: String): String? {
         val lines = runCatching { java.io.File("/proc/net/arp").readLines() }.getOrNull() ?: return null
         return parseArpIpv4(lines, macAddress) ?: parseArpP2pIpv4(lines)
-    }
-
-    private fun hasWifiPermissions(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
-            Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        return ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun bluetoothAdapter(): BluetoothAdapter? =

@@ -4,8 +4,12 @@
 package com.huntingdog.ui.mesh
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.core.mesh.MeshPermissionPolicy
+import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
 import java.time.Instant
 
@@ -44,20 +50,31 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     var selectedRadioKey by remember { mutableStateOf("") }
     var confirmWifiRecipient by remember { mutableStateOf(false) }
     var permissionTick by remember { mutableIntStateOf(0) }
-    val radioPermissions = remember {
-        buildList {
-            if (Build.VERSION.SDK_INT >= 31) {
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-                add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            }
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
-            if (Build.VERSION.SDK_INT < 33) add(Manifest.permission.ACCESS_FINE_LOCATION)
+    val grantedRadioPermissions = MeshPermissionPolicy.allRuntimePermissions.filter {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }.toSet()
+    val missingPermissions = MeshPermissionPolicy.missingPermissions(
+        Build.VERSION.SDK_INT,
+        setOf(MeshRadioKind.BLE, MeshRadioKind.WIFI_DIRECT),
+        grantedRadioPermissions
+    )
+    val locationManager =
+        context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    val systemLocationEnabled = runCatching {
+        if (Build.VERSION.SDK_INT >= 28) {
+            locationManager?.isLocationEnabled == true
+        } else {
+            @Suppress("DEPRECATION")
+            locationManager?.let {
+                it.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    it.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            } == true
         }
-    }
-    val missingPermissions = radioPermissions.filter {
-        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-    }
+    }.getOrDefault(false)
+    val locationToggleBlocked =
+        (MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.BLE) ||
+            MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.WIFI_DIRECT)) &&
+            !systemLocationEnabled
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -166,6 +183,20 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         Text("Enable nearby radio permissions (${missingPermissions.size})")
                     }
                     Text("Permission state ${permissionTick + 1}.")
+                }
+                if (locationToggleBlocked) {
+                    Text("Android Location is off. Bluetooth and Wi-Fi Direct partner discovery need Location turned on. QR packs work without it.")
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Open Location settings")
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
