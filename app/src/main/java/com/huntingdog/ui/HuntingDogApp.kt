@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -181,7 +182,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, topBar = {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 IconButton(onClick = { settingsDrawerOpen = true }) {
