@@ -950,12 +950,12 @@ class AndroidMeshTransport(
                     val connected = runCatching {
                         manager.connect(channel, config, object : WifiP2pManager.ActionListener {
                             override fun onSuccess() {
-                                runCatching {
-                                    manager.requestConnectionInfo(channel) { connectionInfo ->
-                                        if (continuation.isActive) continuation.resume(connectionInfo)
+                                scope.launch {
+                                    val connectionInfo = boundedMeshRetry {
+                                        requestConnectionInfoOnce(manager, channel)
+                                            ?.takeIf { it.groupFormed }
                                     }
-                                }.onFailure {
-                                    if (continuation.isActive) continuation.resume(null)
+                                    if (continuation.isActive) continuation.resume(connectionInfo)
                                 }
                             }
 
