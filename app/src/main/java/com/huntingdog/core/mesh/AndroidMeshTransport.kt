@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -62,8 +63,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -260,15 +261,50 @@ internal class BleSendGate {
  * per-read timeout bounds each individual read; this bounds the whole packet,
  * so a sender dripping one byte at a time can no longer hold a handler slot
  * indefinitely. Returns null when the length prefix is out of range.
+ *
+ * The deadline is enforced by checking elapsed time before and after every
+ * blocking read chunk — NOT by withTimeout (CI run #82): coroutine
+ * cancellation is cooperative and cannot interrupt a thread blocked in
+ * InputStream.read(), so withTimeout around blocking reads let a dripping
+ * sender finish the packet and return it normally instead of timing out.
+ * Throws TimeoutCancellationException once the deadline has passed, so the
+ * caller's handler is cancelled exactly as a withTimeout expiry would have
+ * cancelled it (TimeoutCancellationException is a CancellationException).
  */
-internal suspend fun readWifiPacket(input: DataInputStream, timeoutMs: Long = WIFI_SOCKET_TOTAL_TIMEOUT_MS): ByteArray? =
-    withTimeout(timeoutMs) {
-        val length = input.readInt()
-        if (length !in 1..MantlePacketCodec.MAX_PACKET_BYTES) return@withTimeout null
-        val bytes = ByteArray(length)
-        input.readFully(bytes)
-        bytes
+internal suspend fun readWifiPacket(input: DataInputStream, timeoutMs: Long = WIFI_SOCKET_TOTAL_TIMEOUT_MS): ByteArray? {
+    val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+    fun checkDeadline() {
+        if (System.nanoTime() > deadlineNanos) {
+            throw TimeoutCancellationException("Wi-Fi packet read exceeded total deadline of $timeoutMs ms")
+        }
     }
+    val lengthBytes = ByteArray(4)
+    readFullyBeforeDeadline(input, lengthBytes, ::checkDeadline)
+    val length = ((lengthBytes[0].toInt() and 0xFF) shl 24) or
+        ((lengthBytes[1].toInt() and 0xFF) shl 16) or
+        ((lengthBytes[2].toInt() and 0xFF) shl 8) or
+        (lengthBytes[3].toInt() and 0xFF)
+    if (length !in 1..MantlePacketCodec.MAX_PACKET_BYTES) return null
+    val bytes = ByteArray(length)
+    readFullyBeforeDeadline(input, bytes, ::checkDeadline)
+    return bytes
+}
+
+/**
+ * Plan C (A-P2-2): read exactly [bytes.size] bytes, checking the total
+ * deadline before and after every blocking read chunk. Throws EOFException if
+ * the stream ends early, exactly as DataInputStream.readFully does.
+ */
+private fun readFullyBeforeDeadline(input: DataInputStream, bytes: ByteArray, checkDeadline: () -> Unit) {
+    var offset = 0
+    while (offset < bytes.size) {
+        checkDeadline()
+        val read = input.read(bytes, offset, bytes.size - offset)
+        if (read < 0) throw EOFException("Wi-Fi packet ended after $offset of ${bytes.size} bytes")
+        offset += read
+        checkDeadline()
+    }
+}
 
 /** Plan C (A-P2-8): the auto-stop message, naming the window that elapsed. */
 internal fun discoveryAutoStopMessage(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): String =

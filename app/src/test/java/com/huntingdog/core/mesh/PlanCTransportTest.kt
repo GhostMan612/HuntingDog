@@ -137,9 +137,11 @@ class PlanCTransportTest {
     @Test fun wifiPacketTotalDeadlineFiresOnDrippingSender() = runBlocking {
         // One byte every 100 ms; the whole 8-byte frame takes ~800 ms, but the
         // 200 ms total deadline must fire instead of waiting the drip out.
-        // The blocking reads finish first (~800 ms) and the timeout is then
-        // delivered as TimeoutCancellationException — the point is that the
-        // packet is rejected, not returned, once the deadline has passed.
+        // The deadline is checked after every blocking read chunk, so the read
+        // aborts as TimeoutCancellationException once 200 ms have passed —
+        // the packet is rejected, not returned, once the deadline has passed.
+        // (withTimeout cannot do this: coroutine cancellation cannot interrupt
+        // a thread blocked in InputStream.read() — CI run #82.)
         val payload = ByteArray(4) { 1 }
         val framed = ByteBuffer.allocate(8).putInt(4).put(payload).array()
         try {
