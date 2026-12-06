@@ -99,11 +99,20 @@ class MeshIdentity private constructor(
             }.generateKeyPair()
             val edPrivate = edPair.private as org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
             val xPrivate = xPair.private as X25519PrivateKeyParameters
-            return create(
-                clean,
-                edPrivate.getEncoded().copyOf(),
-                xPrivate.getEncoded().copyOf()
-            )
+            // P3-d: zero the transient getEncoded() originals. Only the copies
+            // are retained; the originals must not linger in memory.
+            val edEncoded = edPrivate.getEncoded()
+            val xEncoded = xPrivate.getEncoded()
+            try {
+                return create(
+                    clean,
+                    edEncoded.copyOf(),
+                    xEncoded.copyOf()
+                )
+            } finally {
+                edEncoded.fill(0)
+                xEncoded.fill(0)
+            }
         }
 
         fun fromSeeds(displayName: String, ed25519Seed: ByteArray, x25519Seed: ByteArray): MeshIdentity =
@@ -234,7 +243,45 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
             }
             return identity
         }
-        val stored = Json.decodeFromString<StoredMeshIdentity>(readStored().decodeToString())
+        // P1#2: validity-based .bak fallback. AtomicFile.openRead() falls back
+        // to .bak only when the base is ABSENT; a present-but-torn base (crash
+        // mid-write) used to throw out of the parse/decrypt/require sequence
+        // below with an intact .bak never consulted. Any failure of the base
+        // now retries from the .bak file directly (AtomicFile exposes no API
+        // for this, so the File computed above is opened explicitly). A
+        // successful .bak recovery immediately re-materialises the base, so
+        // the .bak is never the only good copy. The same fallback covers the
+        // v1->v2 upgrade rewrite inside loadStored: a crash there strands a
+        // torn v2 base with a good v1 .bak, and the next load recovers it and
+        // re-runs the upgrade.
+        val baseExisted = file.baseFile.exists()
+        var recoveredFromBackup = !baseExisted
+        val (identity, upgradeWroteBase) = try {
+            loadStored(readStored())
+        } catch (baseFailure: Exception) {
+            val backupFile = backup?.takeIf { it.exists() } ?: throw baseFailure
+            try {
+                loadStored(backupFile.readBytes())
+            } catch (backupFailure: Exception) {
+                backupFailure.addSuppressed(baseFailure)
+                throw backupFailure
+            }.also { recoveredFromBackup = true }
+        }
+        if (recoveredFromBackup && !upgradeWroteBase) {
+            rematerialise(identity)
+        }
+        return identity
+    }
+
+    /**
+     * Parses, decrypts and validates one stored identity blob.
+     * Returns the identity plus whether the v1->v2 upgrade rewrite already
+     * wrote the base (in which case the caller must not write it again).
+     * Throws on JSON parse failure, decrypt failure, a bad seed length, or a
+     * public-key mismatch, so the caller can fall back to the .bak copy.
+     */
+    private fun loadStored(bytes: ByteArray): Pair<MeshIdentity, Boolean> {
+        val stored = Json.decodeFromString<StoredMeshIdentity>(bytes.decodeToString())
         require(stored.version == 1 || stored.version == 2) { "Unsupported mesh identity version" }
         val seeds = decrypt(decode(stored.sealedSeeds), useAad = stored.version == 2)
         try {
@@ -253,8 +300,27 @@ class AndroidMeshIdentityStore(context: Context) : MeshIdentityStore {
                         sealedSeeds = encode(encrypt(seeds, useAad = true))
                     )
                 )
+                return identity to true
             }
-            return identity
+            return identity to false
+        } finally {
+            seeds.fill(0)
+        }
+    }
+
+    /** Re-writes the base file from a recovered identity (v2, AAD-bound). */
+    private fun rematerialise(identity: MeshIdentity) {
+        val seeds = identity.seedBytesForStorage()
+        try {
+            writeStored(
+                StoredMeshIdentity(
+                    version = 2,
+                    displayName = identity.displayName,
+                    ed25519PublicKey = encode(identity.ed25519PublicKey),
+                    x25519PublicKey = encode(identity.x25519PublicKey),
+                    sealedSeeds = encode(encrypt(seeds, useAad = true))
+                )
+            )
         } finally {
             seeds.fill(0)
         }

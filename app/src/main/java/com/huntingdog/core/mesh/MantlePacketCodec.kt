@@ -124,8 +124,14 @@ object MantlePacketCodec {
         )
         val plaintext = encodePayload(payload)
         val key = deriveKey(sender.agree(recipient.x25519PublicKey), header)
-        val ciphertext = aesEncrypt(key, nonce, aad(header), plaintext)
-        key.fill(0)
+        // P3-d: the derived key is zeroed in finally, mirroring decode().
+        // Previously fill(0) ran only on the success path, so a cipher
+        // failure inside aesEncrypt left the key in memory.
+        val ciphertext = try {
+            aesEncrypt(key, nonce, aad(header), plaintext)
+        } finally {
+            key.fill(0)
+        }
         val signature = sender.sign(signingInput(header, nonce, ciphertext))
         val envelope = MantleEnvelope(header, nonce.copyOf(), ciphertext, signature)
         return encodeEnvelope(envelope).also { require(it.size <= MAX_PACKET_BYTES) { "Mesh packet exceeds 64 KiB" } }
@@ -363,19 +369,27 @@ object MantlePacketCodec {
         )))
 
     private fun deriveKey(sharedSecret: ByteArray, header: MantleEnvelopeHeader): ByteArray {
-        val packetId = MeshKeyMaterial.unhex(header.packetId.replace("-", ""))
-        val saltDigest = MessageDigest.getInstance("SHA-256").apply {
-            update("huntingdog.mantle.v1".toByteArray(Charsets.UTF_8))
-            update(packetId)
-            update(MeshKeyMaterial.unhex(header.senderPeerId))
-            update(MeshKeyMaterial.unhex(header.recipientPeerId))
-            update(header.packetType.ordinal.toByte())
-        }.digest()
-        val prk = hmacSha256(saltDigest, sharedSecret)
-        val info = "HuntingDog Mantle AES-256-GCM v1".toByteArray(Charsets.UTF_8)
-        val okm = hmacSha256(prk, info + 1.toByte())
-        prk.fill(0)
-        return okm
+        // P3-d: the X25519 shared secret is zeroed in finally, on the success
+        // path and on every failure path (e.g. a malformed header). This
+        // covers both call sites (encode and decode) at once; the secret
+        // originates in MeshKeyMaterial.agree() and is retained nowhere else.
+        try {
+            val packetId = MeshKeyMaterial.unhex(header.packetId.replace("-", ""))
+            val saltDigest = MessageDigest.getInstance("SHA-256").apply {
+                update("huntingdog.mantle.v1".toByteArray(Charsets.UTF_8))
+                update(packetId)
+                update(MeshKeyMaterial.unhex(header.senderPeerId))
+                update(MeshKeyMaterial.unhex(header.recipientPeerId))
+                update(header.packetType.ordinal.toByte())
+            }.digest()
+            val prk = hmacSha256(saltDigest, sharedSecret)
+            val info = "HuntingDog Mantle AES-256-GCM v1".toByteArray(Charsets.UTF_8)
+            val okm = hmacSha256(prk, info + 1.toByte())
+            prk.fill(0)
+            return okm
+        } finally {
+            sharedSecret.fill(0)
+        }
     }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
