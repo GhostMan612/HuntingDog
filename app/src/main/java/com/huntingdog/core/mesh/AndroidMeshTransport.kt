@@ -231,6 +231,11 @@ class AndroidMeshTransport(
     private var wifiReceiver: BroadcastReceiver? = null
     private var wifiServerSocket: ServerSocket? = null
     private var wifiServerJob: Job? = null
+    // Plan A (A-P1-3): set when the Wi-Fi Direct listener cannot bind, so the
+    // discoverPeers success callback never reports Wi-Fi Direct active while
+    // the device cannot receive on it. Written on IO, read on Main.
+    @Volatile
+    private var wifiListenerFailed = false
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
     private val bleReassemblyBuffer = BleReassemblyBuffer()
 
@@ -291,6 +296,7 @@ class AndroidMeshTransport(
                 wifiReceiver = null
                 wifiServerSocket = null
                 wifiServerJob = null
+                wifiListenerFailed = false
                 bleAddressByAdvertisedKey.clear()
             }
             bleReassemblyBuffer.clear()
@@ -486,14 +492,17 @@ class AndroidMeshTransport(
         try {
             manager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    if (generation == currentGeneration) {
+                    // Plan A (A-P1-3): peer discovery succeeding must not report
+                    // Wi-Fi Direct active while its listener failed to bind —
+                    // the device would list peers it can never receive from.
+                    if (generation == currentGeneration && !wifiListenerFailed) {
                         activeMutable.value = activeMutable.value + MeshBearer.WIFI_DIRECT
                         messageMutable.value = "Wi-Fi Direct discovery is active in the foreground. Stop it when pairing is complete."
                     }
                 }
 
                 override fun onFailure(reason: Int) {
-                    if (generation == currentGeneration) {
+                    if (generation == currentGeneration && !wifiListenerFailed) {
                         messageMutable.value = "Wi-Fi Direct discovery failed with code $reason. QR packs remain available."
                     }
                 }
@@ -730,19 +739,42 @@ class AndroidMeshTransport(
         wifiServerJob?.cancel()
         runCatching { wifiServerSocket?.close() }
         wifiServerSocket = null
+        wifiListenerFailed = false
         wifiServerJob = scope.launch {
             // The Wi-Fi Direct group address is assigned dynamically by the platform, so the
             // listener binds all local interfaces for the foreground discovery window only and
             // is closed by stopDiscovery(). Every connection is length-capped, handler-capped,
             // and signature-checked downstream before anything is recorded.
-            val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull() ?: return@launch
-            wifiServerSocket = server
+            // Plan A (A-P1-3): a bind failure used to return silently while peer
+            // discovery still reported Wi-Fi Direct active — a device that could
+            // never receive. Now it retries once (a stale socket still releasing
+            // the port), then surfaces the failure, and Wi-Fi Direct is never
+            // added to activeBearers while the listener is down. The message
+            // reaches MeshSheet through capabilityMessage / transportMessage.
+            var server: ServerSocket? = null
+            var attempts = 0
+            while (server == null && attempts < 2) {
+                server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull()
+                if (server == null) {
+                    attempts++
+                    if (attempts < 2) {
+                        delay(500)
+                    } else {
+                        wifiListenerFailed = true
+                        activeMutable.value = activeMutable.value - MeshBearer.WIFI_DIRECT
+                        messageMutable.value = "Wi-Fi Direct listener could not start — port $WIFI_PORT is in use. " +
+                            "Wi-Fi Direct receive is unavailable; QR packs remain available."
+                    }
+                }
+            }
+            val bound = server ?: return@launch
+            wifiServerSocket = bound
             val permits = Semaphore(WIFI_MAX_HANDLERS)
             try {
                 while (currentCoroutineContext().isActive) {
                     permits.acquire()
                     val socket = try {
-                        server.accept()
+                        bound.accept()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -759,8 +791,8 @@ class AndroidMeshTransport(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } finally {
-                runCatching { server.close() }
-                if (wifiServerSocket === server) wifiServerSocket = null
+                runCatching { bound.close() }
+                if (wifiServerSocket === bound) wifiServerSocket = null
             }
         }
     }

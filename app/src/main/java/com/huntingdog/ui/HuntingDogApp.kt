@@ -68,7 +68,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
-    tab == "Map" || tab == "Settings" || meshSheetOpen
+    // Plan A (P1#1): sensors also start when the Vault tab opens, so a cold
+    // fix has time to arrive before the user opens the Mesh sheet and makes an SOS.
+    tab == "Map" || tab == "Settings" || tab == "Vault" || meshSheetOpen
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -93,9 +95,13 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         verification?.let { tab = it.tab; redLight = it.night }
     }
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner, model, tab, meshSheet) {
+    // Plan A (A-P2-12): mesh + Hound foreground follow the app lifecycle ONLY.
+    // The old effect was keyed on tab/meshSheet, so every tab hop disposed it,
+    // called setMeshForeground(false), and silently killed active discovery
+    // (and TTS). Discovery now ends only on real backgrounding or when the
+    // Mesh sheet is dismissed (MeshSheet's own onDispose still stops it).
+    DisposableEffect(owner, model) {
         fun sync() {
-            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
             model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
@@ -104,9 +110,22 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         sync()
         onDispose {
             owner.lifecycle.removeObserver(observer)
-            model.sensors.setForeground(false)
             model.setHoundForeground(false)
             model.setMeshForeground(false)
+        }
+    }
+    // Sensors stay tab-gated in their own effect: they run on Map / Settings /
+    // Vault and while the Mesh sheet is open, and stop on other tabs.
+    DisposableEffect(owner, model, tab, meshSheet) {
+        fun sync() {
+            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
+        }
+        val observer = LifecycleEventObserver { _, _ -> sync() }
+        owner.lifecycle.addObserver(observer)
+        sync()
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            model.sensors.setForeground(false)
         }
     }
     var search by rememberSaveable { mutableStateOf("") }

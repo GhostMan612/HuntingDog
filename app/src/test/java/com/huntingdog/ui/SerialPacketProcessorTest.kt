@@ -48,4 +48,31 @@ class SerialPacketProcessorTest {
         advanceUntilIdle()
         processor.stop()
     }
+
+    // Plan A (A-P1-2): the manual/QR receive path routes through this same queue.
+    // A packet offered while an earlier one is still being processed must queue
+    // and be processed in order — never vanish the way the old meshAction
+    // busy-drop silently discarded it.
+    @Test fun receiveOfferedWhileBusyQueuesInsteadOfDropping() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val processed = mutableListOf<String>()
+        val processor = SerialPacketProcessor { text ->
+            if (text == "first") gate.await()
+            processed += text
+        }
+        processor.start(this)
+        val offered = async {
+            processor.offer("first")
+            // The receive path uses tryOffer: while the first packet is in flight
+            // this must still be accepted into the queue.
+            assertTrue(processor.tryOffer("second"))
+        }
+        advanceUntilIdle()
+        assertTrue(processed.isEmpty())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        offered.await()
+        assertEquals(listOf("first", "second"), processed)
+        processor.stop()
+    }
 }
