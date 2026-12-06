@@ -29,7 +29,7 @@ Residual notes (non-blocking):
 | Extraction blocked both paths | `res/xml/data_extraction_rules.xml`: `cloud-backup` and `device-transfer` exclude root/file/database/sharedpref/external. Device test `applicationDisablesBackup`. |
 | Cleartext off | `usesCleartextTraffic=false`; release hygiene verifier asserts it in merged manifests. |
 | Map resource allowlist | `NativeMapCanvas` `FileSource.setResourceTransform` passes only `asset://`, `file://`, `pmtiles://file://`, `mbtiles:///`; everything else is rewritten to a blocked asset. Bundled styles contain no remote glyphs/sprites/tiles. |
-| Model downloads | `GgufModelStore`: credential-free HTTPS only, direct 200 (no redirects), `Accept-Encoding: identity`, 30 s connect/per-read timeouts (no total-call timeout), expected-size + `GGUF` magic + SHA-256 verified before atomic move into `noBackupFilesDir/models/`; re-verified before load. No placeholder URLs or weights in git (`*.gguf` ignored; none tracked). |
+| Model downloads | `GgufModelStore`: credential-free HTTPS only, direct 200 (no redirects), `Accept-Encoding: identity`, 30 s connect/per-read timeouts plus a 10-minute total download deadline, Range resume onto the `<model>.partial` file with re-verified offset hashing, expected-size + `GGUF` magic + SHA-256 verified before atomic move into `noBackupFilesDir/models/`; re-verified before load. No placeholder URLs or weights in git (`*.gguf` ignored; none tracked). Pro refuses non-commercial weight licences at download time (see `GgufModelSpec.weightLicense`/`commercialOk`, Plan E). |
 | App network endpoints | Grep finds only the GPX namespace constant (`http://www.topografix.com/GPX/1/1`, an identifier, not a fetch), the MN DNR LakeFinder `https://` link opened by user action, and the HTTPS model downloader. `INTERNET` permission exists solely for the opt-in model download. |
 | Debug deep link isolation | `huntingdog://verify` intent filter exists only in `app/src/debug/AndroidManifest.xml`. `verify_release_hygiene.py` fails if it (or `android:scheme="huntingdog"`) appears in merged `freeRelease`/`proRelease` manifests — **passed** on the local unsigned release builds. |
 
@@ -54,7 +54,7 @@ Remediated during this audit:
 - `docs/ARCHITECTURE.md`: `HoundAiEngine` now describes the narrow runtime bridge (native adapter not bundled) and no-backup persona path; `MantleMeshTransport` no longer claims Meshtastic LoRa; Room v3 and WO-004 acceptance corrected.
 - `docs/WORK_ORDERS.md`: WO-006/WO-007 results marked accepted with merge commits; WO-008 authorization/scope/exit recorded.
 
-Verified still accurate: seed counts/hashes (4 seasons, 3 fishing, 2 lands, 4 guides; SHA-256 `62afeb57…`), fail-closed **Verify with MN DNR** labels, WO-004 Moto receipt (TEE raw level 1, StrongBox not advertised), WO-005 native-boundary honesty, WO-006 two-device radio boundary, WO-007 deferred drone assets. No placeholder URLs, dead assets, or overclaimed capabilities were found.
+Verified still accurate: seed counts/hashes (4 seasons, 3 fishing, 2 lands, 4 guides; committed-bytes SHA-256 `62afeb57…`, version-independent `.dump` SHA-256 `3215c5c6…` — see the §9 Plan E correction), fail-closed **Verify with MN DNR** labels, WO-004 Moto receipt (TEE raw level 1, StrongBox not advertised), WO-005 native-boundary honesty, WO-006 two-device radio boundary, WO-007 deferred drone assets. No placeholder URLs, dead assets, or overclaimed capabilities were found.
 
 ## 6. Release builds (R8) — PASS (unsigned)
 
@@ -107,7 +107,7 @@ The adversarial deep audit (`ADVERSARIAL_AUDIT_2026-12-05.md`, commit `e78434d`)
 | P1-6 Unscoped BLE scan + unbound radio sends | Service-UUID scan filter; dedupe by `(bearer, key)` only; BLE advertised-key recipient match and Wi-Fi explicit confirmation required (`RadioRecipientBinding`) | `RadioRecipientBindingTest`; MeshSheet confirmation dialog |
 | P1-7 Received payloads ephemeral | `refreshDecodedLedger()` decodes stored ledger entries on ready/receive; MeshSheet shows decoded summaries | `MeshVaultDeviceTest.receivedTextSosAndStandPayloadsPersistAndDecodeAfterReopen` |
 | P1-8 R8 release runtime unproven | ProGuard wholesale keeps replaced with targeted keeps; CI signs minified release APKs with a runner-ephemeral keystore and runs `tools/smoke_release_apks.py` (launch + all-tab UIAutomator navigation + pid-scoped logcat scan) on the API 35 emulator; same script passed locally on Moto | CI run `47521295956` attempt 2 (both jobs PASS, incl. "Minified release runtime gate"); Moto smoke both editions |
-| P2 dead drone/parcel + orphaned methods | Deleted (`core/drone/*`, `ParcelLayerProvider`, `refreshPersonaPrefix`, `canReceive`, `meshPeerById`, `ledgerById`, `requirePinCapacity`, `nativeAvailable/Loaded`, `AndroidMeshTransport.close()`) | Grep zero-ref; JVM/device suites green; asset verifier still passes (drone assets remain `deferred_wo006b`) |
+| P2 dead drone/parcel + orphaned methods | Deleted (`core/drone/*`, `ParcelLayerProvider`, `refreshPersonaPrefix`, `meshPeerById`, `ledgerById`, `requirePinCapacity`, `nativeAvailable/Loaded`, `AndroidMeshTransport.close()`); `MantleAccessPolicy.canReceive()` NOT deleted by WO-009 — it survived at `MantlePacketCodec.kt:84` (zero callers) until Plan E deleted it (see Plan E correction note below) | Grep zero-ref at 3602a6e (table below); JVM/device suites green; asset verifier still passes (drone assets remain `deferred_wo006b`) |
 | P2 dead deps/permissions | Navigation3, Free billing-ktx, `ui-tooling-preview`, `FOREGROUND_SERVICE[_LOCATION]` removed; Free merged release manifest measurably BILLING/ProxyBilling/FG-free | Hygiene verifier + manifest inspection |
 | P2 phantom `ProFeature` values | Enum trimmed to the two enforced features; `hasAccess(feature)` exhaustive over them | `EntitlementSnapshotTest` + provider tests green |
 | P2 unpersisted settings | `UiPreferences` in `noBackupFilesDir` (AtomicFile, `.bak`-aware load) | `UiPreferencesTest` |
@@ -118,6 +118,49 @@ The adversarial deep audit (`ADVERSARIAL_AUDIT_2026-12-05.md`, commit `e78434d`)
 | P3 triggers missing on migrated DBs | Guards installed `IF NOT EXISTS` in `onCreate`, `onOpen`, and both migrations | `SpatialVaultTest.reopenedVaultWithoutTriggersRegainsSecretGuards` |
 | P3 weak gates/tooling | JVM floor 200; hygiene keystore check fail-closed incl. `.pem`/`.key`/`key.properties`; CI push branches `wo-008-*`/`wo-009-*`; physical harness C:-compatible (`validate_qa_paths`, LOCALAPPDATA adb fallback) | Python suites 22 passed incl. new fail-closed/path tests; CI |
 | P3 doc overclaims | README/ARCHITECTURE/WORK_ORDERS corrected (flora, drone logs/scaffold, parcel provider, Navigation 3, sensor foreground scope, WO-005 hold superseded); this cross-reference added | Doc inspection |
+
+### Plan E corrections (2026-12-06, main `3602a6e`)
+
+The §9 row above was wrong in one place, and the recorded seed hash was
+stale as a reproducibility identifier. Corrected here; the original row text
+is preserved above with the correction inline.
+
+**`canReceive()` (A-P3-15).** WO-009 did not delete
+`MantleAccessPolicy.canReceive()`. Zero-ref greps re-run at `3602a6e`
+(`grep -rn <symbol> app/src/`, plus a `core/drone/` directory check) give:
+
+| Symbol the §9 row names | Hits in `app/src/` at 3602a6e | Verdict |
+| --- | --- | --- |
+| `core/drone/*` | directory absent (`core/` holds only `ai`, `entitlement`, `map`, `mesh`, `recon`, `sensors`) | Deleted by WO-009 ✓ |
+| `ParcelLayerProvider` | 0 (docs-only mentions) | Deleted ✓ |
+| `refreshPersonaPrefix` | 0 (docs-only mentions) | Deleted ✓ |
+| `canReceive` | 1 — the definition itself (`MantlePacketCodec.kt:84`, `fun canReceive(): Boolean = true`); zero callers | NOT deleted by WO-009 — deleted by Plan E in this PR |
+| `meshPeerById` | 0 | Deleted ✓ |
+| `ledgerById` | 0 | Deleted ✓ |
+| `requirePinCapacity` | 0 in `app/src/` including tests | Deleted ✓ (the deep audit's "tests only" claim for `OfflineMapPackManager.requirePinCapacity` finds no hits at 3602a6e) |
+| `nativeAvailable` / `nativeLoaded` | 0 | Deleted ✓ |
+| `AndroidMeshTransport.close()` | no such method (only internal socket/GATT `close()` calls) | Deleted ✓ |
+
+One further correction to the deep audit itself: it claims a
+`MeshUiState.canReceive` member "defined, never read" — no such member
+exists in `MeshUiState.kt` at 3602a6e (the state holds `canSend`, not
+`canReceive`). The false §9 claim therefore rested on a single surviving
+method, not two. `docs/WORK_ORDERS.md` WO-009 Scope (P2) is annotated to
+match.
+
+**Seed hash.** The recorded hash `62afeb57…` (in §5, §7, and the WO-009
+evidence below) is the byte hash of the committed asset
+`app/src/main/assets/db/atlas_ref_seed.db` — re-verified still matching
+those bytes at `3602a6e` (2026-12-06) — but it is NOT the hash a fresh
+rebuild produces: the rebuild's bytes drift with the SQLite version stamp
+(3.45.1 vs 3.50.4 in the old audit), so `62afeb57…` cannot serve as the
+reproducibility identifier. The current verified value is the
+version-independent `sqlite3 .dump` SHA-256
+`3215c5c6215f18e53193ba776b13e7a3ea6be5bbdf52ac8738a38aaebbd8f0b5`
+(pinned with writer SQLite 3.45.1), recorded in `etl/seed_gate.json` and
+gated in CI by `tools/verify_seed_gate.py` (Plan E seed gate, option b),
+which hashes the committed asset without rebuilding it. The old
+`--verify-reproducible` step is unchanged and still runs after the gate.
 
 WO-009 evidence at tested source `af0b3ef`: seed `62afeb57…ae749ae`; Python **22 passed**; JVM **Free 256 / Pro 255** (CI artifacts re-verified: 0 fail/err/skip); unsigned release SHA-256 Free `9b0fa07b…39c62`, Pro `2925698c…658808` (locally debug-key-signed copies `ceff1787…9358` / `c8fc4fd0…53cc` used only for the Moto smoke); Moto G 2025 gate **38 Android tests/edition PASS** + distinct-PID restarts (Free `28336 → 28385`, Pro `29536 → 29580`) with embedded `SOURCE_COMMIT=af0b3ef…`; Moto minified-release smoke passed both editions; CI [`47521295956`](https://github.com/GhostMan612/HuntingDog/actions/runs/47521295956) attempt 2 PASS both jobs including the new ephemeral-signed release runtime gate (attempt 1: emulator `Process crashed` in the mesh tests, unchanged rerun passed — the recurring emulator instability, not a code assertion).
 

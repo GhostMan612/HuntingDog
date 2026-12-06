@@ -71,6 +71,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Plan E (A-P3-31): keep full native debug symbols so native
+            // crashes (SQLCipher/MapLibre/llama.cpp) are readable in Play
+            // Console. The mapping-upload step is intentionally NOT added
+            // here: it awaits Glenn's Play signing/AAB decision (A-P2-19),
+            // because there is no signing story to upload a mapping under.
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
         }
     }
 
