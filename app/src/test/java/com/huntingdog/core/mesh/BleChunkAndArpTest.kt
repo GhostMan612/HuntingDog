@@ -50,6 +50,14 @@ class BleChunkAndArpTest {
         assertNull(parseArpP2pIpv4(lines.subList(0, 2)))
     }
 
+    @Test fun p2pCandidateIpsDeriveLegacyClientAddresses() {
+        assertEquals(listOf("192.168.49.2", "192.168.49.3"), p2pCandidateIps("192.168.49.1"))
+        assertEquals(emptyList<String>(), p2pCandidateIps(null))
+        assertEquals(emptyList<String>(), p2pCandidateIps("not-an-ip"))
+        assertEquals(emptyList<String>(), p2pCandidateIps("192.168.49.999"))
+        assertEquals(emptyList<String>(), p2pCandidateIps("192.168.49"))
+    }
+
     @Test fun arpParsingFindsIpv4ForMacCaseInsensitively() {
         val lines = listOf(
             "IP address       HW type     Flags       HW address            Mask     Device",

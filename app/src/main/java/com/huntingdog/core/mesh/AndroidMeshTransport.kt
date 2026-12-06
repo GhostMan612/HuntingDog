@@ -188,6 +188,14 @@ internal fun parseArpIpv4(lines: List<String>, macAddress: String): String? {
     return null
 }
 
+internal fun p2pCandidateIps(goIpv4: String?): List<String> {
+    if (goIpv4 == null) return emptyList()
+    val parts = goIpv4.trim().split('.')
+    if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) return emptyList()
+    val base = parts.dropLast(1).joinToString(".")
+    return listOf("$base.2", "$base.3")
+}
+
 internal fun parseArpP2pIpv4(lines: List<String>): String? {
     val candidates = lines.drop(1).mapNotNull { line ->
         val parts = line.trim().split(Regex("\\s+"))
@@ -815,31 +823,56 @@ class AndroidMeshTransport(
         if (info == null || !info.groupFormed) {
             return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
         }
-        val targetAddress = if (info.isGroupOwner) {
-            var resolved: String? = null
-            repeat(10) {
-                resolved = arpIpForMac(address)
-                if (resolved == null) delay(500)
+        val targetAddresses = mutableListOf<String>()
+        if (info.isGroupOwner) {
+            var attempts = 0
+            while (attempts < 10 && targetAddresses.isEmpty()) {
+                arpIpForMac(address)?.let { targetAddresses += it }
+                if (targetAddresses.isEmpty()) {
+                    val goIp = info.groupOwnerAddress?.hostAddress ?: p2p0Ipv4()
+                    p2pCandidateIps(goIp).forEach { candidate ->
+                        if (candidate !in targetAddresses) targetAddresses += candidate
+                    }
+                }
+                if (targetAddresses.isEmpty()) delay(500)
+                attempts++
             }
-            resolved ?: return Result.failure(
-                IllegalStateException("Wi-Fi Direct group owner cannot resolve the peer address")
-            )
+            if (targetAddresses.isEmpty()) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Wi-Fi Direct group owner cannot resolve the peer address " +
+                            "(goIp=${info.groupOwnerAddress?.hostAddress}, p2p0=${p2p0Ipv4()})"
+                    )
+                )
+            }
         } else {
-            info.groupOwnerAddress?.hostAddress ?: return Result.failure(
+            val groupOwnerIp = info.groupOwnerAddress?.hostAddress ?: return Result.failure(
                 IllegalStateException("Wi-Fi Direct group owner address unavailable")
             )
+            targetAddresses += groupOwnerIp
         }
-        return runCatching {
-            withContext(Dispatchers.IO) {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(targetAddress, WIFI_PORT), 10_000)
-                    val output = DataOutputStream(socket.getOutputStream().buffered())
-                    output.writeInt(bytes.size)
-                    output.write(bytes)
-                    output.flush()
+        var lastFailure: Throwable? = null
+        for (target in targetAddresses) {
+            val attempt = try {
+                withContext(Dispatchers.IO) {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(target, WIFI_PORT), 10_000)
+                        val output = DataOutputStream(socket.getOutputStream().buffered())
+                        output.writeInt(bytes.size)
+                        output.write(bytes)
+                        output.flush()
+                    }
                 }
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure<Unit>(failure)
             }
+            if (attempt.isSuccess) return attempt
+            lastFailure = attempt.exceptionOrNull()
         }
+        return Result.failure(lastFailure ?: IllegalStateException("Wi-Fi Direct send failed"))
     }
 
     private fun stopBle() {
@@ -888,6 +921,14 @@ class AndroidMeshTransport(
             ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
         }
     }
+
+    private fun p2p0Ipv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.firstOrNull { it.name == "p2p0" }
+            ?.inetAddresses?.toList()
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
 
     private fun arpIpForMac(macAddress: String): String? {
         val lines = runCatching { java.io.File("/proc/net/arp").readLines() }.getOrNull() ?: return null
