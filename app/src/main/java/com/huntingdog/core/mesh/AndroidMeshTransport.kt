@@ -46,6 +46,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -151,6 +152,41 @@ internal class BleReassemblyBuffer(
             if (nowNanos - iterator.next().value.startedNanos > ttlNanos) iterator.remove()
         }
     }
+}
+
+internal fun chunkBlePacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
+    val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
+    val chunks = mutableListOf<ByteArray>()
+    var offset = 0
+    var sequence = 0
+    val total = ((bytes.size + payloadSize - 1) / payloadSize).coerceAtLeast(1)
+    require(total <= 0xFFFF)
+    while (offset < bytes.size) {
+        val end = minOf(bytes.size, offset + payloadSize)
+        val chunk = ByteArray(4 + end - offset)
+        chunk[0] = (sequence shr 8).toByte()
+        chunk[1] = sequence.toByte()
+        chunk[2] = (total shr 8).toByte()
+        chunk[3] = total.toByte()
+        bytes.copyInto(chunk, 4, offset, end)
+        chunks += chunk
+        offset = end
+        sequence++
+    }
+    if (chunks.isEmpty()) {
+        chunks += byteArrayOf(0, 0, 0, 1)
+    }
+    return chunks
+}
+
+internal fun parseArpIpv4(lines: List<String>, macAddress: String): String? {
+    val target = macAddress.trim().lowercase()
+    if (target.isBlank()) return null
+    for (line in lines.drop(1)) {
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size >= 4 && parts[3].equals(target, ignoreCase = true)) return parts[0]
+    }
+    return null
 }
 
 class AndroidMeshTransport(
@@ -655,30 +691,7 @@ class AndroidMeshTransport(
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
     }
 
-    private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
-        val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
-        val chunks = mutableListOf<ByteArray>()
-        var offset = 0
-        var sequence = 0
-        val total = ((bytes.size + payloadSize - 1) / payloadSize).coerceAtLeast(1)
-        require(total <= 0xFFFF)
-        while (offset < bytes.size) {
-            val end = minOf(bytes.size, offset + payloadSize)
-            val chunk = ByteArray(4 + end - offset)
-            chunk[0] = (sequence shr 8).toByte()
-            chunk[1] = sequence.toByte()
-            chunk[2] = (total shr 8).toByte()
-            chunk[3] = total.toByte()
-            bytes.copyInto(chunk, 4, offset, end)
-            chunks += chunk
-            offset = end
-            sequence++
-        }
-        if (chunks.isEmpty()) {
-            chunks += byteArrayOf(0, 0, 0, 1)
-        }
-        return chunks
-    }
+    private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> = chunkBlePacket(bytes, mtu)
 
     private fun startWifiServer() {
         wifiServerJob?.cancel()
@@ -777,15 +790,24 @@ class AndroidMeshTransport(
         if (info == null || !info.groupFormed) {
             return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
         }
-        if (info.isGroupOwner) {
-            return Result.failure(
-                IllegalStateException("This device became the Wi-Fi Direct group owner; use QR or BLE for this packet")
+        val targetAddress = if (info.isGroupOwner) {
+            var resolved: String? = null
+            repeat(10) {
+                resolved = arpIpForMac(address)
+                if (resolved == null) delay(500)
+            }
+            resolved ?: return Result.failure(
+                IllegalStateException("Wi-Fi Direct group owner cannot resolve the peer address")
+            )
+        } else {
+            info.groupOwnerAddress?.hostAddress ?: return Result.failure(
+                IllegalStateException("Wi-Fi Direct group owner address unavailable")
             )
         }
         return runCatching {
             withContext(Dispatchers.IO) {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress(info.groupOwnerAddress, WIFI_PORT), 10_000)
+                    socket.connect(InetSocketAddress(targetAddress, WIFI_PORT), 10_000)
                     val output = DataOutputStream(socket.getOutputStream().buffered())
                     output.writeInt(bytes.size)
                     output.write(bytes)
@@ -828,7 +850,11 @@ class AndroidMeshTransport(
     private fun advertisedKeyForPeer(peerId: String): ByteArray = BleAdvertisedKey.bytesForPeer(peerId)
 
     private fun hasBlePermissions(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return true
+        if (Build.VERSION.SDK_INT < 31) {
+            return ContextCompat.checkSelfPermission(
+                application, Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }
         return listOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT,
@@ -837,6 +863,9 @@ class AndroidMeshTransport(
             ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
         }
     }
+
+    private fun arpIpForMac(macAddress: String): String? =
+        runCatching { parseArpIpv4(java.io.File("/proc/net/arp").readLines(), macAddress) }.getOrNull()
 
     private fun hasWifiPermissions(): Boolean {
         val permission = if (Build.VERSION.SDK_INT >= 33) {

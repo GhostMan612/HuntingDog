@@ -60,7 +60,7 @@ def main() -> None:
             record = {"edition": edition, "application_id": app_id, "status": "running"}
             results["editions"].append(record)
             record["device_tests"] = instrumentation(
-                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest,com.huntingdog.LlamaBenchmarkDeviceTest", minimum_tests=35
+                app_id, "-e", "notClass", "com.huntingdog.VaultProcessRestartTest,com.huntingdog.PhysicalTelemetryProbeTest,com.huntingdog.LlamaBenchmarkDeviceTest,com.huntingdog.InteropTrustCardTest,com.huntingdog.InteropSendTest,com.huntingdog.InteropReceiveTest", minimum_tests=35
             )
             for required in (
                 "localMbtilesActuallyRendersRasterPixelsWithoutNetwork",
@@ -88,6 +88,8 @@ def main() -> None:
                 "droneMissionPersistsAcrossReopen",
                 "reconSheetReachableAndFreeIsReadOnly",
                 "djiBridgeFailsHonestlyWhenUnconfigured",
+                "qrScannerDecodesRenderedTrustCardAndPairs",
+                "qrScannerDecodesRenderedPackAndRejectsTampering",
             ):
                 if f"test={required}" not in record["device_tests"]:
                     raise RuntimeError(f"Required spatial gate did not run: {required}")
