@@ -63,7 +63,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -267,15 +266,18 @@ internal class BleSendGate {
  * cancellation is cooperative and cannot interrupt a thread blocked in
  * InputStream.read(), so withTimeout around blocking reads let a dripping
  * sender finish the packet and return it normally instead of timing out.
- * Throws TimeoutCancellationException once the deadline has passed, so the
+ * Throws CancellationException once the deadline has passed, so the
  * caller's handler is cancelled exactly as a withTimeout expiry would have
- * cancelled it (TimeoutCancellationException is a CancellationException).
+ * cancelled it. It is a plain CancellationException carrying the timeout
+ * message — TimeoutCancellationException's single-argument constructor is
+ * internal in kotlinx-coroutines 1.10.1, so it cannot be constructed here
+ * (CI run #86).
  */
 internal suspend fun readWifiPacket(input: DataInputStream, timeoutMs: Long = WIFI_SOCKET_TOTAL_TIMEOUT_MS): ByteArray? {
     val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
     fun checkDeadline() {
         if (System.nanoTime() > deadlineNanos) {
-            throw TimeoutCancellationException("Wi-Fi packet read exceeded total deadline of $timeoutMs ms")
+            throw CancellationException("Wi-Fi packet read exceeded total deadline of $timeoutMs ms")
         }
     }
     val lengthBytes = ByteArray(4)

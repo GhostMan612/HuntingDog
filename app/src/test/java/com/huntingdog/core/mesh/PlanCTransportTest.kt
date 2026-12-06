@@ -8,7 +8,7 @@ import java.io.DataInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -138,7 +138,10 @@ class PlanCTransportTest {
         // One byte every 100 ms; the whole 8-byte frame takes ~800 ms, but the
         // 200 ms total deadline must fire instead of waiting the drip out.
         // The deadline is checked after every blocking read chunk, so the read
-        // aborts as TimeoutCancellationException once 200 ms have passed —
+        // aborts as CancellationException once 200 ms have passed —
+        // (plain CancellationException, not TimeoutCancellationException:
+        // its single-arg constructor is internal in coroutines 1.10.1 —
+        // CI run #86; the deadline semantics are unchanged.)
         // the packet is rejected, not returned, once the deadline has passed.
         // (withTimeout cannot do this: coroutine cancellation cannot interrupt
         // a thread blocked in InputStream.read() — CI run #82.)
@@ -146,8 +149,8 @@ class PlanCTransportTest {
         val framed = ByteBuffer.allocate(8).putInt(4).put(payload).array()
         try {
             readWifiPacket(DataInputStream(DripInputStream(framed, 100)), timeoutMs = 200)
-            fail("Expected TimeoutCancellationException for a dripping sender")
-        } catch (timeout: TimeoutCancellationException) {
+            fail("Expected CancellationException for a dripping sender")
+        } catch (timeout: CancellationException) {
             // Expected: the total deadline fired instead of waiting out the drip.
         }
     }
