@@ -5,8 +5,12 @@ package com.huntingdog.ui
 
 import com.huntingdog.core.ai.GgufModelSpec
 import com.huntingdog.core.ai.HoundResponse
+import com.huntingdog.core.ai.MigrationOutcome
+import com.huntingdog.core.ai.MigrationPlan
 import com.huntingdog.core.ai.ModelTransferProgress
 import com.huntingdog.core.ai.PersonaStack
+import com.huntingdog.core.ai.SharedModelInfo
+import com.huntingdog.core.ai.SharedSuggestion
 
 data class HoundMindState(
     val access: Boolean = false,
@@ -19,6 +23,23 @@ data class HoundMindState(
     val models: List<GgufModelSpec> = emptyList(),
     val loadedModel: String? = null,
     val nativeTokenizer: Boolean = false,
+    // Shared GGUF store (spec §10): the folder the picker adopted, the scan,
+    // the suggester outcome, and the one-time migration prompt. All null/empty
+    // until the Model screen is first visited (FieldViewModel.refreshSharedStore).
+    /** Parent display name (e.g. "Documents") when a grant is held; null when never set up. */
+    val sharedFolderName: String? = null,
+    /** A grant is stored but the OS no longer holds it: the UI re-prompts (spec §10). */
+    val sharedGrantLost: Boolean = false,
+    val sharedModels: List<SharedModelInfo> = emptyList(),
+    val sharedSuggestion: SharedSuggestion? = null,
+    /** Filenames of unverified models unknown to any catalog/index: loading one
+     * needs an explicit user confirmation naming the file and its hash (spec §11). */
+    val sharedUnconfirmedFiles: Set<String> = emptySet(),
+    /** Filename of the loaded shared model, if any (legacy load uses [loadedModel]). */
+    val sharedLoadedModel: String? = null,
+    /** Pending one-time migration prompt, or null when there is nothing to ask about. */
+    val sharedMigrationPlan: MigrationPlan? = null,
+    val sharedMigrationResults: List<MigrationOutcome> = emptyList(),
     val transfer: ModelTransferProgress? = null,
     val response: HoundResponse? = null,
     val message: String = "Offline deterministic tools are available to entitled users. Load a verified GGUF model for native inference."

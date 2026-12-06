@@ -148,18 +148,28 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     val mind = mindMutable.asStateFlow()
     private val personas = PersonaStore(File(application.noBackupFilesDir, "persona"))
     private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess)
+    // Shared GGUF store (spec §2 D1–D3, §10): one SAF folder `.Sovereign_GGUFs`
+    // inside a user-picked parent, shared with the other Sovereign apps. The
+    // loader is wired into the engine with the SAME runtime instance the
+    // legacy path uses, so switching between a private-dir model and a shared
+    // model never loads two runtimes and never leaks an fd. No app-private
+    // download path exists anywhere in this module (spec §10).
+    private val llamaRuntime = NativeLlamaRuntime()
+    private val sharedStore = SharedGgufStore(application)
+    private val sharedLoader = SharedGgufLoader.create(application, sharedStore, llamaRuntime)
+    private val sharedMigration = SharedGgufMigration.create(application, sharedStore)
     private var manualWind: Double? = null
     private val tools = HoundToolRouter(
         { checkNotNull(atlas) { "Reference pack unavailable. Verify with MN DNR." } },
         { checkNotNull(vault) { "Encrypted vault unavailable" } },
         { entitlement.snapshot.value }, ::houndToolContext, ::rememberHoundPreference
     )
-    private val hound = LocalHoundAiEngine(NativeLlamaRuntime(), tools, personas, { path ->
+    private val hound = LocalHoundAiEngine(llamaRuntime, tools, personas, { path ->
         val spec = modelStore.installed().single { File(path).name == it.filename }
         require(modelStore.verifiedFile(spec).canonicalPath == File(path).canonicalPath)
         require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
         spec
-    })
+    }, sharedLoader = sharedLoader)
     val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
     private val meshMutable = MutableStateFlow(MeshUiState())
     val mesh = meshMutable.asStateFlow()
@@ -409,6 +419,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update {
             it.copy(
                 loadedModel = spec.filename,
+                sharedLoadedModel = null,
                 nativeTokenizer = true,
                 message = "Native model loaded with context ${spec.tier.contextTokens}."
             )
@@ -420,6 +431,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update {
             it.copy(
                 loadedModel = null,
+                sharedLoadedModel = null,
                 nativeTokenizer = false,
                 message = "Native model unloaded. Persona and encrypted vault were retained."
             )
@@ -440,6 +452,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         models = models,
                         loadedModel = null,
+                        sharedLoadedModel = null,
                         nativeTokenizer = false,
                         message = "Model removed. Persona and encrypted vault were retained."
                     )
@@ -455,6 +468,190 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // ---- Shared GGUF store (spec §10/§11, finish step) ----
+
+    /**
+     * Refreshes the shared-store section: grant state, parent display name,
+     * scan, suggestion, and the one-time migration prompt. Called on first
+     * Model screen visit, on Rescan, and after adopting a folder. The scan
+     * stream-hashes unindexed files (spec §5), so it runs on IO and is never
+     * run at app launch — only when the Model screen is actually visited.
+     * The migration prompt is surfaced only while a grant is held: without
+     * a shared folder there is nowhere to move a legacy model to, and
+     * [SharedGgufMigration.execute] would fail every move with the original
+     * kept. Only the shared fields are replaced, so a message set by another
+     * action is never clobbered by a late scan.
+     */
+    fun refreshSharedStore() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val hasGrant = sharedStore.hasGrant()
+                val grantLost = sharedStore.grantLost()
+                val folderName = if (hasGrant) {
+                    runCatching { sharedStore.parentFolder()?.name }.getOrNull()
+                } else {
+                    null
+                }
+                val models = if (hasGrant) {
+                    runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val suggestion = if (hasGrant) {
+                    runCatching { SharedModelSuggester.suggest(houndHardware(), models) }.getOrNull()
+                } else {
+                    null
+                }
+                // Unverified models unknown to any catalog/index: loading one
+                // needs an explicit user confirmation naming the file and its
+                // hash (spec §11). Computed here so the UI never has to guess
+                // whether the loader will ask — it shows the dialog exactly
+                // for these files, and loads the rest directly.
+                val index = if (hasGrant) {
+                    runCatching { sharedStore.readIndex() }.getOrDefault(SharedModelsIndex())
+                } else {
+                    SharedModelsIndex()
+                }
+                val unconfirmed = models
+                    .filter { info ->
+                        !info.verified &&
+                            SharedGgufLoaderLogic.expectedSha256(info, index, SharedModelCatalog.entries) == null &&
+                            SharedGgufIndex.isValidSha256(info.sha256)
+                    }
+                    .map { it.file }
+                    .toSet()
+                val plan = if (hasGrant) {
+                    runCatching { sharedMigration.pendingPlan() }.getOrNull()
+                        ?.takeIf { it.candidates.isNotEmpty() }
+                } else {
+                    null
+                }
+                SharedStoreSnapshot(grantLost, folderName, models, suggestion, unconfirmed, plan)
+            }
+            mindMutable.update {
+                it.copy(
+                    sharedFolderName = snapshot.folderName,
+                    sharedGrantLost = snapshot.grantLost,
+                    sharedModels = snapshot.models,
+                    sharedSuggestion = snapshot.suggestion,
+                    sharedUnconfirmedFiles = snapshot.unconfirmedFiles,
+                    sharedMigrationPlan = snapshot.plan
+                )
+            }
+        }
+    }
+
+    /**
+     * Adopts (or creates) `.Sovereign_GGUFs` under the picked parent tree
+     * (spec D2/§10): persists the grant and stores the tree URI. A null
+     * result means a same-named file blocks the folder or creation failed —
+     * surfaced as a message, never guessed around. The previous grant is
+     * left held: the stored URI is overwritten, and releasing the old
+     * permission could surprise a user who switches back.
+     */
+    fun adoptSharedStore(treeUri: Uri) = houndAction {
+        val adopted = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.adoptOrCreateStore(treeUri) }.getOrNull()
+        }
+        if (adopted == null) {
+            mindMutable.update {
+                it.copy(message = "Could not create $SHARED_GGUF_FOLDER_NAME under the picked folder — a file with that name may already exist there. Pick a different parent.")
+            }
+            return@houndAction
+        }
+        refreshSharedStore()
+        mindMutable.update {
+            it.copy(message = "Shared model folder ready. Models in it are shared with your other Sovereign apps.")
+        }
+    }
+
+    /**
+     * Loads a shared model via the fd path (spec §8/D5). [confirmedSha256]
+     * is the hash the user already confirmed in the unknown-hash dialog, or
+     * null when no confirmation was needed (verified or catalog-known file):
+     * the confirmation lambda answers true only for that exact hash, so a
+     * file that changed between the scan and the load is never confirmed by
+     * accident. The dialog itself lives in the UI and is resolved BEFORE
+     * this call — never mid-call (Piece 2 KDoc). Context tokens come from
+     * the tier advised for this device and this file size, mirroring the
+     * legacy [houndModelSpec] path; a null tier refuses with its reason.
+     * After a successful load the scan is refreshed so the index write-back
+     * (verified_at) shows up as a verified model.
+     */
+    fun loadSharedModel(info: SharedModelInfo, confirmedSha256: String? = null) = houndAction {
+        val advice = HardwareTierAdvisor.advise(houndHardware(), info.bytes)
+        val tokens = requireNotNull(advice.tier) { advice.reason }.contextTokens
+        hound.loadSharedModel(info, tokens) { _, hash ->
+            confirmedSha256 != null && hash.equals(confirmedSha256, ignoreCase = true)
+        }.getOrThrow()
+        mindMutable.update {
+            it.copy(
+                loadedModel = null,
+                sharedLoadedModel = info.file,
+                nativeTokenizer = true,
+                message = "Shared model ${info.name} loaded from the shared folder (fd path, no private copy). Context $tokens tokens."
+            )
+        }
+        refreshSharedStore()
+    }
+
+    /**
+     * Runs a decided migration plan (spec §9): [SharedGgufMigration.decide]
+     * then [execute]. A declined model is left alone and re-prompts only
+     * after an app update; a dismissed prompt records nothing and re-prompts
+     * on the next visit. Only the scan is refreshed afterwards — not the
+     * plan — so models left undecided do not pop the prompt back up
+     * immediately after Apply; they reappear on the next visit or Rescan.
+     */
+    fun runSharedMigration(plan: MigrationPlan, choices: Map<String, MigrationChoice>, moveAll: Boolean) = houndAction {
+        val decisions = sharedMigration.decide(plan, choices, moveAll)
+        val outcomes = sharedMigration.execute(plan, decisions)
+        mindMutable.update { it.copy(sharedMigrationResults = outcomes, sharedMigrationPlan = null) }
+        refreshSharedScanOnly()
+    }
+
+    /** Dismisses the migration prompt without recording any choice. */
+    fun dismissSharedMigration() {
+        mindMutable.update { it.copy(sharedMigrationPlan = null) }
+    }
+
+    /** Dismisses the migration results list. */
+    fun dismissSharedMigrationResults() {
+        mindMutable.update { it.copy(sharedMigrationResults = emptyList()) }
+    }
+
+    /** Scan + suggestion only, without touching the migration prompt. */
+    private fun refreshSharedScanOnly() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val hasGrant = sharedStore.hasGrant()
+                val models = if (hasGrant) {
+                    runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val suggestion = if (hasGrant) {
+                    runCatching { SharedModelSuggester.suggest(houndHardware(), models) }.getOrNull()
+                } else {
+                    null
+                }
+                models to suggestion
+            }
+            mindMutable.update {
+                it.copy(sharedModels = snapshot.first, sharedSuggestion = snapshot.second)
+            }
+        }
+    }
+
+    private data class SharedStoreSnapshot(
+        val grantLost: Boolean,
+        val folderName: String?,
+        val models: List<SharedModelInfo>,
+        val suggestion: SharedSuggestion?,
+        val unconfirmedFiles: Set<String>,
+        val plan: MigrationPlan?
+    )
 
     fun setMeshForeground(active: Boolean) {
         meshTransport.setForeground(active)
