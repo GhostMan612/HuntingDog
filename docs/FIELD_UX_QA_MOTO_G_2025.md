@@ -21,6 +21,12 @@
 - **Survival skills**: Category dropdown ("All categories" plus the six catalog categories) and expandable cards with priority badges rendered on-device; expanding a card showed the numbered step checklist and red warnings. FTS5 search behavior is covered by JVM and device tests.
 - **Shared `.Sovereign_GGUFs`**: the Hound sheet displayed the resolved path `/storage/emulated/0/.Sovereign_GGUFs` and the "Link .Sovereign_GGUFs folder" SAF button. A probe `.gguf` file placed in that directory via shell was listed by the shell and removed after the probe; direct app-private fallback scanning is JVM-tested. The SAF picker flow itself (user grant + copy) requires an interactive folder choice and was not driven in this probe; no `MANAGE_EXTERNAL_STORAGE` permission is declared or requested.
 
+## Navigation addendum (right-side Settings drawer, 4 tabs)
+
+- Bottom bar is now exactly Map / Atlas / Survival / Vault in order, with Rounded icons when selected and Outlined icons when unselected (Map, MenuBook, LocalFireDepartment, Lock).
+- Settings moved out of the bottom bar into a right-side sidebar drawer: top-bar Tune trigger (`contentDescription = "Open Settings"`) at the top-right below the status bar, scrim tap / Close Settings button / rightward swipe to close, and a right-edge swipe strip that is disabled on the Map tab (`gesturesEnabled` equivalent: `tab != "Map"`) so panning the live map never opens it. Material 3's `ModalNavigationDrawer` is start-anchored only, so the end-side drawer is implemented with equivalent sheet/scrim/gesture behavior.
+- Verified on the Moto G: the release smoke (ephemeral-signed, both editions) drives all four tabs in order plus drawer open/close through the real UI (Free pid `28490`, Pro pid `29061`); hierarchy dumps show the drawer panel anchored right (title x≈195/720, Close at far right) with edition, version, shared GGUF path, and Hound Mind & Soul content. Screenshot capture of the opened drawer was repeatedly defeated by the secure lockscreen re-locking; the tap-driven smoke and hierarchy bounds are the recorded evidence. The renamed instrumentation test `fourTabsReachableInOrderAndSettingsDrawerOpensAndCloses` passes in the 48-test vault gate (Free `14760 → 14804`, Pro `16771 → 16816`).
+
 ## Limits
 
 - Live tile rendering requires network on the device (verified on the bench Wi-Fi); with no network the live modes show the MapLibre canvas without tiles and Offline mode remains fully functional from local packs.
