@@ -939,9 +939,6 @@ class AndroidMeshTransport(
             }
         }
         if (info == null) {
-            info = createExplicitWifiGroup(manager, channel, address)
-        }
-        if (info == null) {
             info = withTimeoutOrNull(20_000) {
                 suspendCancellableCoroutine<WifiP2pInfo?> { continuation ->
                     val config = WifiP2pConfig().apply {
@@ -975,6 +972,9 @@ class AndroidMeshTransport(
                     }
                 }
             }
+        }
+        if (info == null) {
+            info = createExplicitWifiGroup(manager, channel, address)
         }
         if (info == null || !info.groupFormed) {
             return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
