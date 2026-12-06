@@ -263,6 +263,8 @@ class AndroidMeshTransport(
     private var wifiServerSocket: ServerSocket? = null
     private var wifiServerJob: Job? = null
     private var wifiAutoJoinAddress: String? = null
+    private var wifiOwnGroupCreated = false
+    private val wifiPeerStatuses = mutableMapOf<String, Int>()
     private var gattClientDisconnected: CompletableDeferred<Unit>? = null
     private val bleConnectMutex = Mutex()
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
@@ -351,6 +353,8 @@ class AndroidMeshTransport(
                 wifiServerSocket = null
                 wifiServerJob = null
                 wifiAutoJoinAddress = null
+                wifiOwnGroupCreated = false
+                wifiPeerStatuses.clear()
                 bleAddressByAdvertisedKey.clear()
             }
             bleReassemblyBuffer.clear()
@@ -526,7 +530,13 @@ class AndroidMeshTransport(
                                             detail = if (device.status == WifiP2pDevice.CONNECTED) "Connected" else "Discovered"
                                         )
                                     )
-                                    if (device.isGroupOwner) {
+                                    val previousStatus = synchronized(this@AndroidMeshTransport) {
+                                        wifiPeerStatuses.put(device.deviceAddress.orEmpty(), device.status)
+                                    }
+                                    if (previousStatus != null &&
+                                        previousStatus != WifiP2pDevice.CONNECTED &&
+                                        device.status == WifiP2pDevice.CONNECTED
+                                    ) {
                                         maybeAutoJoinWifiGroup(manager, channel, device)
                                     }
                                 }
@@ -708,8 +718,21 @@ class AndroidMeshTransport(
                 val finished = AtomicBoolean(false)
                 fun finish(result: Result<Unit>) {
                     if (!finished.compareAndSet(false, true)) return
-                    if (continuation.isActive) continuation.resume(result)
-                    gatt?.let { current -> closeGattAfterDisconnect(current, disconnected) }
+                    val current = gatt
+                    scope.launch {
+                        if (current != null) {
+                            runCatching { current.disconnect() }
+                            withTimeoutOrNull(2_000) { disconnected.await() }
+                            runCatching { current.close() }
+                            synchronized(this@AndroidMeshTransport) {
+                                if (gattClient === current) {
+                                    gattClient = null
+                                    gattClientDisconnected = null
+                                }
+                            }
+                        }
+                        if (continuation.isActive) continuation.resume(result)
+                    }
                 }
                 fun writeNext() {
                     val currentGatt = gatt ?: return finish(Result.failure(IllegalStateException("BLE connection closed")))
@@ -801,9 +824,7 @@ class AndroidMeshTransport(
                 gattClient = created
                 gattClientDisconnected = disconnected
                 continuation.invokeOnCancellation {
-                    if (finished.compareAndSet(false, true)) {
-                        closeGattAfterDisconnect(created, disconnected)
-                    }
+                    finish(Result.failure(IllegalStateException("BLE send cancelled")))
                 }
             }
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
@@ -1144,6 +1165,7 @@ class AndroidMeshTransport(
             }
         } ?: return null
         if (!formed.isGroupOwner) return formed
+        wifiOwnGroupCreated = true
         val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
         messageMutable.value =
             "Wi-Fi Direct group owner active at $goIp. Waiting for the partner to join the group."
@@ -1153,6 +1175,7 @@ class AndroidMeshTransport(
         }
         if (joined != null) return formed
         removeWifiGroup(manager, channel)
+        wifiOwnGroupCreated = false
         return null
     }
 
@@ -1163,32 +1186,41 @@ class AndroidMeshTransport(
     ) {
         val address = device.deviceAddress ?: return
         synchronized(this) {
-            if (wifiAutoJoinAddress == address) return
+            if (wifiAutoJoinAddress == address || wifiOwnGroupCreated) return
             wifiAutoJoinAddress = address
         }
-        val config = WifiP2pConfig().apply {
-            deviceAddress = address
-            wps.setup = android.net.wifi.WpsInfo.PBC
-            groupOwnerIntent = 0
-        }
-        val joined = runCatching {
-            manager.connect(channel, config, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() = Unit
-
-                override fun onFailure(reason: Int) {
-                    synchronized(this@AndroidMeshTransport) {
-                        if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
-                    }
+        scope.launch {
+            val connectionInfo = requestConnectionInfoOnce(manager, channel)
+            if (connectionInfo?.groupFormed == true) {
+                synchronized(this@AndroidMeshTransport) {
+                    if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
                 }
-            })
-        }
-        if (joined.isFailure) {
-            synchronized(this) {
-                if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
+                return@launch
             }
-            if (joined.exceptionOrNull() is SecurityException) {
-                messageMutable.value =
-                    "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+            val config = WifiP2pConfig().apply {
+                deviceAddress = address
+                wps.setup = android.net.wifi.WpsInfo.PBC
+                groupOwnerIntent = 0
+            }
+            val joined = runCatching {
+                manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() = Unit
+
+                    override fun onFailure(reason: Int) {
+                        synchronized(this@AndroidMeshTransport) {
+                            if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
+                        }
+                    }
+                })
+            }
+            if (joined.isFailure) {
+                synchronized(this@AndroidMeshTransport) {
+                    if (wifiAutoJoinAddress == address) wifiAutoJoinAddress = null
+                }
+                if (joined.exceptionOrNull() is SecurityException) {
+                    messageMutable.value =
+                        "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
+                }
             }
         }
     }
