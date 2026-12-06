@@ -33,7 +33,6 @@ import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.ai.HoundOrbSheet
 import com.huntingdog.ui.recon.ReconMissionSheet
 import com.huntingdog.R
-import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
 
@@ -41,11 +40,18 @@ import kotlinx.coroutines.delay
 @Composable
 fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var packId by remember { mutableStateOf<String?>(null) }
+    val vaultReady = !state.vaultLoading && state.vaultError == null
+    val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    val style = remember(pack, nightVisionMode) {
+    val (style, styleError): Pair<String, String?> = remember(pack, nightVisionMode) {
         runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
-            .getOrElse { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }
+            .fold(
+                onSuccess = { it to null },
+                onFailure = { failure ->
+                    val fallback = runCatching { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }.getOrNull() ?: "{}"
+                    fallback to "Tile pack style failed to load: ${failure.message?.take(160) ?: "unknown error"}. Showing local markers only."
+                }
+            )
     }
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
@@ -54,7 +60,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
-    var wind by remember { mutableStateOf("") }
+    val wind = state.windText
     var activeStandId by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
@@ -78,12 +84,16 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         Text("Hunting Dog • Map", style = MaterialTheme.typography.headlineSmall)
         FieldStatusStrip(telemetry) { model.sensors.refreshPermissions() }
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
+        styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
         val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
             wind.toDoubleOrNull(), activeStandId, now, pack,
-            onDrop = { lat, lon -> editing = null; dropLat = lat; dropLon = lon; sheet = true },
+            onDrop = { lat, lon ->
+                if (!vaultReady) model.reportVaultNotReady()
+                else { editing = null; dropLat = lat; dropLon = lon; sheet = true }
+            },
             onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
             modifier = Modifier.fillMaxSize(),
             reconWaypoints = activeRecon?.waypoints ?: emptyList(),
@@ -96,7 +106,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         Text(if (pack == null) "No tile pack installed. Local markers only."
             else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !state.vaultLoading && state.vaultError == null, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
+            Button(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
             TextButton(onClick = { toolsSheet = true }) { Text("Map tools") }
         }
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -107,17 +117,18 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         MapToolsSheet(
             pack = pack,
             packs = state.mapPacks,
+            mapPacksError = state.mapPacksError,
             nightVisionMode = nightVisionMode,
             wind = wind,
-            onWindChange = { wind = it; model.setHoundWind(it) },
+            onWindChange = { model.setHoundWind(it) },
             pins = state.pins,
             now = now,
-            vaultReady = !state.vaultLoading && state.vaultError == null,
+            vaultReady = vaultReady,
             onImportPack = { importPack.launch(arrayOf("*/*")) },
             onRemovePack = { toolsSheet = false; removePack = true },
             orphanedFiles = state.orphanedMapFiles,
             onRemoveOrphanedFile = model::removeOrphanedMapFile,
-            onSelectPack = { packId = it },
+            onSelectPack = { model.selectMapPack(it) },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
             onOpenRecon = { toolsSheet = false; reconSheet = true },
@@ -152,6 +163,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 private fun MapToolsSheet(
     pack: OfflineMapPack?,
     packs: List<OfflineMapPack>,
+    mapPacksError: String?,
     nightVisionMode: Boolean,
     wind: String,
     onWindChange: (String) -> Unit,
@@ -182,6 +194,7 @@ private fun MapToolsSheet(
         Text("Map tools", style = MaterialTheme.typography.titleLarge)
         Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
             else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        mapPacksError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
         pack?.details?.attribution?.takeIf { it.isNotBlank() }
             ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -234,8 +247,7 @@ private fun MapToolsSheet(
                             Text("${pin.type} • ${pin.title}")
                         }
                         if (pin.type == PinType.TRAP) {
-                            val status = TrapCheckStatus.evaluate(pin, now)
-                            Text("${status.state} • ${String.format(Locale.ROOT, "%.1f", status.remainingHours)}h")
+                            Text(TrapCheckStatus.evaluate(pin, now).displayLabel())
                         }
                     }
                 }
@@ -268,7 +280,7 @@ private fun PinDropSheet(
             contentDescription = type.name,
             modifier = Modifier.size(44.dp)
         )
-        OutlinedTextField(title, { title = it }, label = { Text("Pin title") })
+        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             PinType.entries.forEach { candidate ->
                 FilterChip(selected = type == candidate, enabled = existing?.type != PinType.SECRET_FISHING_SPOT || candidate == type,
@@ -288,7 +300,7 @@ private fun PinDropSheet(
                 FilterChip(selected = visibility == candidate, onClick = { visibility = candidate }, label = { Text(candidate.name) })
             }
         }
-        OutlinedTextField(notes, { notes = it }, label = { Text("Pin notes") })
+        OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -303,7 +315,7 @@ private fun PinDropSheet(
                     createdAtUtc = existing?.createdAtUtc ?: now, updatedAtUtc = now))
                 localError = null
                 onSave(pin)
-            } catch (_: IllegalArgumentException) { localError = "Check title, coordinates, bearing (0–359.99), and interval (1–720h)." }
+            } catch (_: IllegalArgumentException) { localError = "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)." }
         }) { Text("Save tactical pin") }
         onDelete?.let { TextButton(onClick = it) { Text("Delete pin") } }
         Spacer(Modifier.height(24.dp))

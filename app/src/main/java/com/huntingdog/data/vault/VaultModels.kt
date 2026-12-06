@@ -132,8 +132,18 @@ class VaultConverters {
 }
 
 object VaultPolicy {
+    // M6: title/notes length caps, sized under the 64 KiB mesh packet cap
+    // (CanonicalCbor.MAX_PACKET_BYTES = 65,536) with headroom. Worst case a
+    // char is 4 bytes in UTF-8, so a maxed-out pin carries at most ~1 KiB of
+    // title and ~16 KiB of notes, leaving room for the remaining pin fields
+    // and CBOR framing instead of storing fine and failing at send time.
+    const val MAX_TITLE_CHARS = 256
+    const val MAX_NOTES_CHARS = 4096
+
     fun forStorage(pin: VaultPin): VaultPin {
         require(pin.id.isNotBlank() && pin.title.isNotBlank()) { "Pin ID and title are required" }
+        require(pin.title.length <= MAX_TITLE_CHARS) { "Pin title exceeds $MAX_TITLE_CHARS characters" }
+        require(pin.notes.length <= MAX_NOTES_CHARS) { "Pin notes exceed $MAX_NOTES_CHARS characters" }
         require(pin.lat.isFinite() && pin.lat in -90.0..90.0) { "Invalid latitude" }
         require(pin.lon.isFinite() && pin.lon in -180.0..180.0) { "Invalid longitude" }
         require(pin.altitudeM == null || pin.altitudeM.isFinite())

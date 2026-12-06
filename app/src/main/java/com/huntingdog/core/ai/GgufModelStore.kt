@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.ai
 
+import com.huntingdog.core.HeavyTransferGuard
 import java.io.File
 import java.io.DataInputStream
 import java.io.FileOutputStream
@@ -31,27 +32,30 @@ class GgufModelStore(
 ) {
     @Synchronized
     fun importLocal(spec: GgufModelSpec, source: InputStream, progress: (ModelTransferProgress) -> Unit = {}): File =
-        source.use { install(spec, it, spec.sizeBytes, progress) }
+        HeavyTransferGuard.runExclusive("GGUF model import") {
+            source.use { install(spec, it, spec.sizeBytes, progress) }
+        }
 
     @Synchronized
-    fun download(spec: GgufModelSpec, address: String, progress: (ModelTransferProgress) -> Unit = {}): File {
-        requireAccess()
-        val uri = requireHttps(address)
-        val connection = connectionFactory(uri)
-        connection.connectTimeout = READ_TIMEOUT_MS
-        connection.readTimeout = READ_TIMEOUT_MS
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        try {
-            require(connection.responseCode == 200) { "Download requires a direct HTTPS 200 response; redirects are not followed" }
-            require(connection.contentEncoding == null || connection.contentEncoding.equals("identity", true)) { "Encoded model response rejected" }
-            val length = connection.contentLengthLong.takeIf { it >= 0 }
-            require(length == null || length == spec.sizeBytes) { "Content-Length does not match expected model size" }
-            return connection.inputStream.use { install(spec, it, length, progress) }
-        } finally {
-            connection.disconnect()
+    fun download(spec: GgufModelSpec, address: String, progress: (ModelTransferProgress) -> Unit = {}): File =
+        HeavyTransferGuard.runExclusive("GGUF model download") {
+            requireAccess()
+            val uri = requireHttps(address)
+            val connection = connectionFactory(uri)
+            connection.connectTimeout = READ_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            try {
+                require(connection.responseCode == 200) { "Download requires a direct HTTPS 200 response; redirects are not followed" }
+                require(connection.contentEncoding == null || connection.contentEncoding.equals("identity", true)) { "Encoded model response rejected" }
+                val length = connection.contentLengthLong.takeIf { it >= 0 }
+                require(length == null || length == spec.sizeBytes) { "Content-Length does not match expected model size" }
+                return@runExclusive connection.inputStream.use { install(spec, it, length, progress) }
+            } finally {
+                connection.disconnect()
+            }
         }
-    }
 
     private fun install(spec: GgufModelSpec, source: InputStream, length: Long?, progress: (ModelTransferProgress) -> Unit): File {
         requireAccess()
