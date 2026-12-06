@@ -36,7 +36,20 @@ data class VaultPin(
     @ColumnInfo(name = "last_checked_utc") val lastCheckedUtc: Long? = null,
     val notes: String = "",
     @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
-    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long
+    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long,
+    /**
+     * Local tombstone (Plan D, A-P2-15). Delete keeps the row with
+     * `deleted = 1` instead of a hard DELETE, so a later PIN_SHARE from a
+     * peer that still holds the pin does not resurrect it locally, and the
+     * row survives as the delete record for a future sync engine. Deleted
+     * rows are filtered from UI, exports, GPX/GeoJSON and mesh shares — see
+     * VISIBLE_PINS_SQL, MESH_CANDIDATES_SQL and [VaultPolicy.meshExport].
+     * Wire propagation of deletes is NOT implemented: that awaits Glenn's
+     * CRDT-scope decision (A-P2-16). Until then one-shot shares never
+     * delete on the peer.
+     */
+    @ColumnInfo(name = "deleted") val deleted: Boolean = false,
+    @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null
 )
 
 @Entity(
@@ -147,7 +160,8 @@ object VaultPolicy {
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
-        it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+        // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
+        !it.deleted && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
     }
 }
 

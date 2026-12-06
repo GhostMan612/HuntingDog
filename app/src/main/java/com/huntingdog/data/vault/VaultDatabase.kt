@@ -28,7 +28,40 @@ import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 
-const val MESH_CANDIDATES_SQL = "SELECT * FROM tactical_pins WHERE pin_type != 'SECRET_FISHING_SPOT' AND visibility IN ('TRUSTED_MESH', 'EXPORTABLE') ORDER BY pin_id"
+// Plan D, A-P2-15: mesh shares never include tombstoned pins.
+const val MESH_CANDIDATES_SQL = "SELECT * FROM tactical_pins WHERE pin_type != 'SECRET_FISHING_SPOT' AND visibility IN ('TRUSTED_MESH', 'EXPORTABLE') AND deleted = 0 ORDER BY pin_id"
+
+// Plan D, A-P2-15: the UI, map and exports see live pins only; tombstoned
+// rows stay in the table and are read back only through pins().
+const val VISIBLE_PINS_SQL = "SELECT * FROM tactical_pins WHERE deleted = 0 ORDER BY updated_at_utc DESC, pin_id"
+
+// Plan D, A-P2-1 — mesh ledger retention. Defaults are documented, not
+// tuned: newest 500 entries and the last 90 days, whichever prunes more,
+// plus at most 100 entries per sender so one flooding peer cannot evict
+// every other peer's history. Pruning runs inside the same transaction as
+// saveReceivedPacket, so a receive can never grow the vault past the cap.
+const val MESH_LEDGER_MAX_ENTRIES = 500
+const val MESH_LEDGER_RETENTION_DAYS = 90L
+const val MESH_LEDGER_MAX_PER_SENDER = 100
+
+/**
+ * Retention prune for the mesh ledger (Plan D, A-P2-1). One statement covers
+ * all three bounds: older than the retention window, outside the newest
+ * [MESH_LEDGER_MAX_ENTRIES], or outside the sender's newest
+ * [MESH_LEDGER_MAX_PER_SENDER]. Shared with the JVM retention tests
+ * (MeshLedgerRetentionTest), which run it against the reference SQL with the
+ * named parameters replaced by `?` and bound positionally
+ * (cutoffUtc, senderPeerId, senderPeerId).
+ */
+const val PRUNE_LEDGER_SQL = "DELETE FROM mesh_ledger WHERE received_at_utc < :cutoffUtc " +
+    "OR packet_id NOT IN (SELECT packet_id FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id LIMIT $MESH_LEDGER_MAX_ENTRIES) " +
+    "OR (sender_peer_id = :senderPeerId AND packet_id NOT IN " +
+    "(SELECT packet_id FROM mesh_ledger WHERE sender_peer_id = :senderPeerId ORDER BY received_at_utc DESC, packet_id LIMIT $MESH_LEDGER_MAX_PER_SENDER))"
+
+// Plan D, A-P2-9: bounded page read for the ledger UI; the decode path never
+// loads the whole table. Shared with the JVM pagination tests.
+const val LEDGER_PAGE_SQL = "SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id LIMIT :limit OFFSET :offset"
+const val LEDGER_COUNT_SQL = "SELECT COUNT(*) FROM mesh_ledger"
 
 private val SECRET_GUARD_SQL = listOf(
     """CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
@@ -47,7 +80,7 @@ private val SECRET_GUARD_SQL = listOf(
 
 @Dao
 interface VaultDao {
-    @Query("SELECT * FROM tactical_pins ORDER BY updated_at_utc DESC, pin_id")
+    @Query(VISIBLE_PINS_SQL)
     fun observePins(): Flow<List<VaultPin>>
 
     @Query("SELECT * FROM tactical_pins ORDER BY pin_id")
@@ -88,8 +121,19 @@ interface VaultDao {
         tracks.forEach { insertTrack(it) }
     }
 
-    @Query("DELETE FROM tactical_pins WHERE pin_id = :id")
-    suspend fun deletePin(id: String)
+    /**
+     * Plan D, A-P2-15: delete is a tombstone, not a hard DELETE. The row is
+     * retained with `deleted = 1` so a later PIN_SHARE from a peer that
+     * still holds the pin does not resurrect it (see [saveReceivedPacket]),
+     * and so the delete survives as the record for a future sync engine.
+     * Filtered from UI/exports/mesh shares by the queries above.
+     */
+    @Query("UPDATE tactical_pins SET deleted = 1, deleted_at_utc = :deletedAtUtc WHERE pin_id = :id")
+    suspend fun deletePin(id: String, deletedAtUtc: Long)
+
+    /** Pin ids currently tombstoned; a re-shared pin with one of these ids is dropped on import. */
+    @Query("SELECT pin_id FROM tactical_pins WHERE deleted = 1")
+    suspend fun deletedPinIds(): List<String>
 
     @Query("SELECT * FROM field_journal_entries ORDER BY created_at_utc DESC, entry_id")
     fun observeJournal(): Flow<List<JournalEntry>>
@@ -121,17 +165,29 @@ interface VaultDao {
     @Query("UPDATE mesh_peers SET last_seen_utc = :seenAtUtc WHERE peer_id = :peerId")
     suspend fun updatePeerLastSeen(peerId: String, seenAtUtc: Long): Int
 
-    @Query("SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id")
+    // Plan D, A-P2-1: the ledger Flow and the full read are capped at the
+    // retention bound. Nothing loads the whole table unbounded any more; the
+    // UI decodes through ledgerPage() instead.
+    @Query("SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id LIMIT $MESH_LEDGER_MAX_ENTRIES")
     fun observeLedger(): Flow<List<MeshLedgerEntity>>
 
-    @Query("SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id")
+    @Query("SELECT * FROM mesh_ledger ORDER BY received_at_utc DESC, packet_id LIMIT $MESH_LEDGER_MAX_ENTRIES")
     suspend fun ledger(): List<MeshLedgerEntity>
+
+    @Query(LEDGER_PAGE_SQL)
+    suspend fun ledgerPage(limit: Int, offset: Int): List<MeshLedgerEntity>
+
+    @Query(LEDGER_COUNT_SQL)
+    suspend fun ledgerTotalCount(): Int
 
     @Query("SELECT COUNT(*) FROM mesh_ledger WHERE packet_id = :packetId")
     suspend fun ledgerCount(packetId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLedger(entry: MeshLedgerEntity)
+
+    @Query(PRUNE_LEDGER_SQL)
+    suspend fun pruneLedger(senderPeerId: String, cutoffUtc: Long): Int
 
     @Query("SELECT * FROM drone_missions ORDER BY created_at_utc DESC, mission_id")
     fun observeDroneMissions(): Flow<List<DroneMissionEntity>>
@@ -148,10 +204,22 @@ interface VaultDao {
     @Transaction
     suspend fun saveReceivedPacket(entry: MeshLedgerEntity, pins: List<VaultPin>, limit: Int): Boolean {
         if (ledgerCount(entry.packetId) > 0) return false
-        require(pinCount().toLong() + pins.size <= limit) { "Pin limit reached" }
+        // Plan D, A-P2-15: a tombstone wins locally. A re-shared pin whose id
+        // was deleted on this device is dropped instead of resurrected; the
+        // ledger entry itself is still recorded. Wire propagation of the
+        // delete is NOT implemented (awaits the CRDT-scope decision).
+        val tombstoned = deletedPinIds().toSet()
+        val livePins = pins.filter { it.id !in tombstoned }
+        require(pinCount().toLong() + livePins.size <= limit) { "Pin limit reached" }
         insertLedger(entry)
+        // Plan D, A-P2-1: prune in the same transaction as the insert, so a
+        // flooding peer can never grow the vault past the retention cap.
+        pruneLedger(
+            entry.senderPeerId,
+            System.currentTimeMillis() - MESH_LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000
+        )
         val existingIds = pins().mapTo(mutableSetOf()) { it.id }
-        pins.forEach { pin ->
+        livePins.forEach { pin ->
             val stored = if (pin.id in existingIds) pin.copy(id = java.util.UUID.randomUUID().toString()) else pin
             existingIds += stored.id
             insertPin(VaultPolicy.forStorage(stored))
@@ -162,7 +230,7 @@ interface VaultDao {
 
 @Database(
     entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
@@ -209,6 +277,15 @@ abstract class VaultDatabase : RoomDatabase() {
                                 rth_altitude_m REAL NOT NULL, vlos_confirmed INTEGER NOT NULL,
                                 dnr_compliance_ack INTEGER NOT NULL, status TEXT NOT NULL,
                                 captured_media_json TEXT NOT NULL DEFAULT '[]', created_at_utc INTEGER NOT NULL)""")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(4, 5) {
+                        // Plan D, A-P2-15: local tombstones. Additive only —
+                        // no rows are dropped, existing pins read back with
+                        // deleted = 0 / deleted_at_utc = NULL.
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+                            db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted_at_utc INTEGER")
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
@@ -279,6 +356,9 @@ class VaultRepository(
     val meshLedger = dao.observeLedger()
     suspend fun meshLedgerContains(packetId: String): Boolean = dao.ledgerCount(packetId) > 0
     suspend fun ledgerEntries(): List<MeshLedgerEntity> = dao.ledger()
+    // Plan D, A-P2-9: paginated ledger reads for the UI decode path.
+    suspend fun ledgerPage(limit: Int, offset: Int): List<MeshLedgerEntity> = dao.ledgerPage(limit, offset)
+    suspend fun ledgerTotalCount(): Int = dao.ledgerTotalCount()
     val droneMissions = dao.observeDroneMissions().map { missions -> missions.map { it.toMissionPlan() } }
     suspend fun saveDroneMission(plan: ReconMissionPlan) {
         plan.validate()
@@ -306,7 +386,8 @@ class VaultRepository(
         if (recorded) dao.updatePeerLastSeen(entry.senderPeerId, entry.receivedAtUtc)
         return recorded
     }
-    suspend fun deletePin(id: String) = dao.deletePin(id)
+    // Plan D, A-P2-15: tombstones the pin instead of hard-deleting it.
+    suspend fun deletePin(id: String) = dao.deletePin(id, System.currentTimeMillis())
     suspend fun addJournal(entry: JournalEntry) {
         require(entry.id.isNotBlank() && entry.title.isNotBlank() && entry.body.isNotBlank())
         // Media import/EXIF processing is not implemented; reject any sanitization claim.

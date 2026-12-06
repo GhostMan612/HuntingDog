@@ -71,6 +71,10 @@ class ReconVaultDeviceTest {
             db.dao().insertJournal(JournalEntry("recon-entry", "Retained", "encrypted sentinel", 1))
             db.dao().insertLedger(ledger)
             db.openHelper.writableDatabase.execSQL("DROP TABLE drone_missions")
+            // v3 had no tombstone columns (Plan D, vault v5); a genuine v3
+            // forge drops them so Migration(4,5) can add them back.
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
             db.openHelper.writableDatabase.execSQL("PRAGMA user_version=3")
             db.openHelper.writableDatabase.execSQL(
                 "UPDATE room_master_table SET identity_hash='8f7cf51277fb169f0b176ad4599711ec' WHERE id=42"
