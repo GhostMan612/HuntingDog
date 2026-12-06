@@ -14,6 +14,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
@@ -90,10 +91,24 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
                             it.locale.language == Locale.getDefault().language
                     }?.sortedBy { it.name }?.firstOrNull()
                     if (status != TextToSpeech.SUCCESS || engine == null || voice == null) {
+                        releaseTts()
                         onUnavailable("Installed offline TTS voice unavailable. Read the response instead.")
                     } else {
                         engine.voice = voice
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) = Unit
+                            override fun onDone(utteranceId: String?) {
+                                if (generation == current) releaseTts()
+                            }
+                            override fun onError(utteranceId: String?) {
+                                if (generation == current) {
+                                    releaseTts()
+                                    onUnavailable("Offline TTS playback failed. Read the response instead.")
+                                }
+                            }
+                        })
                         if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "hound-local") == TextToSpeech.ERROR) {
+                            releaseTts()
                             onUnavailable("Offline TTS playback failed. Read the response instead.")
                         }
                     }
@@ -106,13 +121,17 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
         }
     }
 
-    override fun close() {
-        generation++
-        recognizer?.let { runCatching { it.cancel() }; runCatching { it.destroy() } }
-        recognizer = null
+    private fun releaseTts() {
         tts?.let { runCatching { it.stop() }; runCatching { it.shutdown() } }
         tts = null
         focus?.let { runCatching { audio.abandonAudioFocusRequest(it) } }
         focus = null
+    }
+
+    override fun close() {
+        generation++
+        recognizer?.let { runCatching { it.cancel() }; runCatching { it.destroy() } }
+        recognizer = null
+        releaseTts()
     }
 }
