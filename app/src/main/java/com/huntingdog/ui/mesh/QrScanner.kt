@@ -51,7 +51,12 @@ internal fun decodeQrLuminance(yPlane: ByteArray, width: Int, height: Int, rowSt
             DecodeHintType.TRY_HARDER to true
         )
         val binary = BinaryBitmap(HybridBinarizer(source))
-        MultiFormatReader().apply { setHints(hints) }.decode(binary).text
+        // NB: MultiFormatReader.decode(BinaryBitmap) resets hints to null
+        // (zxing-core 3.5.3), so hints passed via setHints() are silently
+        // discarded and every format is tried — a QR module row can then
+        // parse as a valid UPC-E (8 digits) and win over the QR reader.
+        // Pass the hints to decode() so only QR codes are attempted.
+        MultiFormatReader().decode(binary, hints).text
     } catch (_: Exception) {
         null
     }
