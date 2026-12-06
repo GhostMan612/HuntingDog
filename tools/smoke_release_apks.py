@@ -4,8 +4,9 @@
 """Install ephemeral-signed minified release APKs and prove they run.
 
 Expects a directory containing ``<edition>-release-signed.apk`` for both
-editions. Launches each release app, navigates all five tabs through the
-real UI, and fails on crash/linkage markers in the app-scoped logcat.
+editions. Launches each release app, navigates all four bottom tabs and
+the Settings sidebar drawer through the real UI, and fails on
+crash/linkage markers in the app-scoped logcat.
 Instrumentation APKs cannot run against obfuscated release dex (their
 class references use pre-R8 names), so this gate drives the shipped UI
 instead: tab composition exercises the ViewModel init paths (Room
@@ -22,7 +23,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 EDITIONS = {"free": "com.huntingdog", "pro": "com.huntingdog.pro"}
-TABS = ("Map", "Atlas", "Survival", "Vault", "Settings")
+TABS = ("Map", "Atlas", "Survival", "Vault")
 CRASH_MARKERS = (
     "FATAL EXCEPTION",
     "ClassNotFoundException",
@@ -56,6 +57,23 @@ def find_tap_point(xml_text, exact_text):
                 return (x1 + x2) // 2, (y1 + y2) // 2
             return None
     return None
+
+
+def find_desc_tap_point(xml_text, exact_desc):
+    tree = ET.fromstring(xml_text)
+    for node in tree.iter("node"):
+        if node.get("content-desc") == exact_desc:
+            bounds = node.get("bounds") or ""
+            match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+            if match:
+                x1, y1, x2, y2 = (int(group) for group in match.groups())
+                return (x1 + x2) // 2, (y1 + y2) // 2
+            return None
+    return None
+
+
+def has_text(xml_text, exact_text):
+    return any(node.get("text") == exact_text for node in ET.fromstring(xml_text).iter("node"))
 
 
 def has_heading(xml_text, tab):
@@ -124,6 +142,23 @@ def smoke_edition(adb, serial, signed_dir, edition, uninstall_first=False):
             raise RuntimeError(f"{edition}: tab '{tab}' heading not shown after navigation")
         if not pid_of(adb, serial, package):
             raise RuntimeError(f"{edition}: release process died on tab '{tab}'")
+    point = find_desc_tap_point(dump_ui(adb, serial), "Open Settings")
+    if point is None:
+        raise RuntimeError(f"{edition}: settings drawer trigger not found in UI hierarchy")
+    run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
+    time.sleep(2)
+    drawer_xml = dump_ui(adb, serial)
+    if not has_text(drawer_xml, "Red-light mode"):
+        raise RuntimeError(f"{edition}: settings drawer content not shown after opening")
+    point = find_desc_tap_point(drawer_xml, "Close Settings")
+    if point is None:
+        raise RuntimeError(f"{edition}: settings drawer close button not found in UI hierarchy")
+    run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
+    time.sleep(2)
+    if has_text(dump_ui(adb, serial), "Red-light mode"):
+        raise RuntimeError(f"{edition}: settings drawer did not close cleanly")
+    if not pid_of(adb, serial, package):
+        raise RuntimeError(f"{edition}: release process died on settings drawer")
     pid_after = pid_of(adb, serial, package)
     logcat = run_adb(adb, serial, "logcat", "-d", f"--pid={pid_after}", "-t", "3000", timeout=120)
     crashes = find_crash_markers(logcat.splitlines())

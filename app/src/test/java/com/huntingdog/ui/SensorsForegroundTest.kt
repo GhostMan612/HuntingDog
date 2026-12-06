@@ -8,9 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SensorsForegroundTest {
-    @Test fun sensorsRunOnMapAndSettings() {
+    @Test fun sensorsRunOnMap() {
         assertTrue(sensorsActiveForTab("Map", meshSheetOpen = false))
-        assertTrue(sensorsActiveForTab("Settings", meshSheetOpen = false))
     }
 
     @Test fun sensorsRunWhileMeshSheetIsOpenOnAnyTab() {
