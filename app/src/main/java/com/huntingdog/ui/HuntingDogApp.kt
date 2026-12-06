@@ -438,6 +438,15 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Image(
+                            painter = painterResource(
+                                if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
+                            ),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = if (redLight) 0.55f else 0.32f,
+                            modifier = Modifier.fillMaxWidth().height(96.dp)
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Settings", style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.weight(1f))
