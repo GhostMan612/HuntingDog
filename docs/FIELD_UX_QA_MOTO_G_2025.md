@@ -1,0 +1,28 @@
+# WO-013 Field UX QA Receipt — Moto G (2025)
+
+- Device: Moto G (2025), serial `ZT4222BMWN`, Android 16 / API 36, arm64-v8a (per vault-gate results)
+- Tested app source: `4710e80` (JVM/Python/seed gates), `5bfc50b` (Moto vault gate + release smoke; diff after `4710e80` is androidTest-only)
+- Capture method: Pro debug APK installed on-device; UI verified by screenshots and `uiautomator` hierarchy dumps during this session (probe files removed afterwards)
+
+## Deterministic gates
+
+- JVM: Free 314 / Pro 313, zero failures — including new `DnrUrlPolicyTest`, `LiveMapStyleTest`, `SovereignGgufDirsTest`, `SurvivalCategoriesTest`, `HoundOrbModeTest` cases
+- Python: 42 passed; asset manifest and release hygiene verification PASS
+- Seed: reproducible double-build SHA-256 `09eaf56f72269e692243cbfd5ae150f294deae070064c4e97824f2d1ce349afb`; seed gate re-pinned (dump SHA-256 `fee6436223fe072e4d27290b1cfcbbedbe9b64445159433062820e3bc1cd4765`) and passing; 14 survival guides (was 4)
+- Moto vault gate: 47 Android cases per edition PASS plus distinct-PID restarts (Free `30215 → 30258`, Pro `31465 → 31508`), including the offline MBTiles/PMTiles render tests — offline rendering stays verified with zero network
+- Minified R8 release smoke (ephemeral-signed): PASS both editions (Free pid `3587`, Pro pid `4589`)
+
+## On-device confirmations
+
+- **Live map layers**: Street (OpenStreetMap), Topo (OpenTopoMap), and Satellite (Esri World Imagery) HTTPS tiles rendered on the physical Moto with the compact layer chip switcher (Street/Topo/Satellite/Offline) overlaid; status line names the active source and attribution. Offline mode remains the existing local MBTiles/PMTiles path.
+- **Live GPS**: real fix recorded by the platform at `44.929515, -93.101018` (hAcc 2.1 m, 19 satellites); the map centered on the fix at street zoom with the blue location puck, heading line, and accuracy halo; "Center on Me" button present. No hardcoded demo waypoints exist in the UI/data model — the map renders vault pins, public-land centers, tracks, and recon waypoints only.
+- **Animated dog Hound orb**: the Hound sheet renders the glowing orb with a geometric hound-head silhouette (ears, eyes, nose) in Idle mode on-device. Listening/Thinking/Speaking animation states are implemented and mode-selected by tested pure logic (`houndOrbMode`); only Idle was captured in this probe.
+- **In-app MN DNR mini-browser**: tapping "View official source" opened the hardened WebView dialog in-app (no external browser) showing the live MN DNR deer page with Back/Forward/Reload, page title "Deer hunting | Minnesota DNR", host `www.dnr.state.mn.us`, and Close. Allowlist/blocking is JVM-tested (HTTPS + `*.dnr.state.mn.us`/`dnr.state.mn.us`/`*.state.mn.us` only; cleartext, lookalike hosts, user-info URLs, and file schemes blocked). The offline fallback state is implemented but was not exercised with networking disabled in this probe.
+- **Survival skills**: Category dropdown ("All categories" plus the six catalog categories) and expandable cards with priority badges rendered on-device; expanding a card showed the numbered step checklist and red warnings. FTS5 search behavior is covered by JVM and device tests.
+- **Shared `.Sovereign_GGUFs`**: the Hound sheet displayed the resolved path `/storage/emulated/0/.Sovereign_GGUFs` and the "Link .Sovereign_GGUFs folder" SAF button. A probe `.gguf` file placed in that directory via shell was listed by the shell and removed after the probe; direct app-private fallback scanning is JVM-tested. The SAF picker flow itself (user grant + copy) requires an interactive folder choice and was not driven in this probe; no `MANAGE_EXTERNAL_STORAGE` permission is declared or requested.
+
+## Limits
+
+- Live tile rendering requires network on the device (verified on the bench Wi-Fi); with no network the live modes show the MapLibre canvas without tiles and Offline mode remains fully functional from local packs.
+- GPS accuracy indoors depends on the platform fix; the last-known fallback is used when no live fix is available.
+- Live camera-to-screen QR, two-device radio range characterization, and physical DJI flight remain outside this receipt (see WO-012/WO-012B and WO-011 receipts).
