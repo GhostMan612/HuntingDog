@@ -115,7 +115,7 @@ class GgufHeaderParserTest {
         bytes("GGUF".toByteArray(Charsets.US_ASCII))
         u32(version)
         u64(1) // one tensor
-        u64((if (includeUnknownKv) 1 else 0) + 2 + (if (includeFileType) 1 else 0))
+        u64((if (includeUnknownKv) 1L else 0L) + 2L + (if (includeFileType) 1L else 0L))
         if (includeUnknownKv) {
             string("custom.unknown"); u32(99); u64(3); bytes("xyz".toByteArray(Charsets.US_ASCII))
         }
