@@ -535,7 +535,8 @@ class AndroidMeshTransport(
                                     }
                                     if (previousStatus != null &&
                                         previousStatus != WifiP2pDevice.CONNECTED &&
-                                        device.status == WifiP2pDevice.CONNECTED
+                                        device.status == WifiP2pDevice.CONNECTED &&
+                                        device.isGroupOwner
                                     ) {
                                         maybeAutoJoinWifiGroup(manager, channel, device)
                                     }
@@ -707,7 +708,8 @@ class AndroidMeshTransport(
         device: android.bluetooth.BluetoothDevice,
         bytes: ByteArray
     ): Result<Unit> {
-        return withTimeoutOrNull(20_000) {
+        var cleanupJob: Job? = null
+        val result = withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 var gatt: BluetoothGatt? = null
                 var characteristic: BluetoothGattCharacteristic? = null
@@ -719,7 +721,7 @@ class AndroidMeshTransport(
                 fun finish(result: Result<Unit>) {
                     if (!finished.compareAndSet(false, true)) return
                     val current = gatt
-                    scope.launch {
+                    cleanupJob = scope.launch {
                         if (current != null) {
                             runCatching { current.disconnect() }
                             withTimeoutOrNull(2_000) { disconnected.await() }
@@ -828,6 +830,8 @@ class AndroidMeshTransport(
                 }
             }
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
+        cleanupJob?.join()
+        return result
     }
 
     private fun closeGattAfterDisconnect(gatt: BluetoothGatt, disconnected: CompletableDeferred<Unit>) {
