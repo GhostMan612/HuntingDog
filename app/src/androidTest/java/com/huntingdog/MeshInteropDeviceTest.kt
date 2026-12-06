@@ -191,6 +191,7 @@ class InteropSendTest {
                 val result = transport.sendEncrypted(sendTarget, packet)
                 emitInteropStatus(
                     mapOf(
+                        "interopTransportMessage" to transport.capabilityMessage.value,
                         "interopSendOk" to result.isSuccess.toString(),
                         "interopSendError" to (result.exceptionOrNull()?.message ?: ""),
                         "interopPacketId" to header.packetId,

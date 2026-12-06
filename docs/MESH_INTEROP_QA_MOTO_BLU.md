@@ -1,9 +1,9 @@
 # Sovereign Mantle Two-Device Radio Interop QA — Moto G (2025) ↔ BLU
 
-**Verdict: PASS** (see per-direction rows; failures are recorded verbatim, never omitted).
+**Verdict: FAIL** (see per-direction rows; failures are recorded verbatim, never omitted).
 
-- Capture timestamp (UTC): `2026-12-06T13:18:59.281844+00:00`
-- Tested source commit (git HEAD): `b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef`
+- Capture timestamp (UTC): `2026-12-06T16:37:26.108054+00:00`
+- Tested source commit (git HEAD): `91225dbff0ddb74e19ebd9c7156448655f9a6165`
 - Packages: Pro debug + androidTest APKs installed `-r` on both devices (signer-preserved, app data untouched).
 - Crypto on the wire: canonical CBOR, Ed25519 signatures, X25519 + AES-256-GCM, replay ledger — identical to the QR path.
 
@@ -22,7 +22,7 @@
 | wifi_direct | True | True |
 | camera | True | True |
 | ble_multiple_advertisement | true | true |
-| source_commit | b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef | b49fbaad96ff7e658f163cc75dfe1b3c1f45ffef |
+| source_commit | 91225dbff0ddb74e19ebd9c7156448655f9a6165 | 91225dbff0ddb74e19ebd9c7156448655f9a6165 |
 
 - Serials: `ZT4222BMWN` / `7040016025040287`
 
@@ -38,11 +38,11 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | BLE | ZT4222BMWN → 7040016025040287 | cf59f1668a12 (Bluetooth partner) | OK | OK | OK | OK |
 | BLE | 7040016025040287 → ZT4222BMWN | ff0695f686b4 (Bluetooth partner) | OK | OK | OK | OK |
-| WIFI | ZT4222BMWN → 7040016025040287 | 5a:f6:84:45:de:0c (GhostMan - B160V) | OK | OK | OK | OK |
+| WIFI | ZT4222BMWN → 7040016025040287 | 5a:f6:84:45:de:0c (GhostMan - B160V) | FAILED (Wi-Fi Direct group was not formed) | FAILED | NO | NO |
 | WIFI | 7040016025040287 → ZT4222BMWN | 7e:d9:5f:5a:0c:17 (Ghost Moto G) | FAILED (Wi-Fi Direct group was not formed) | FAILED | NO | NO |
 
 - BLE verified: **YES** (both directions attempted; capability failures recorded above verbatim)
-- Wi-Fi Direct verified: **YES** (both directions attempted)
+- Wi-Fi Direct verified: **NO** (both directions attempted)
 - Sender fixtures contained one TRUSTED_MESH pin (delivered), one SECRET_FISHING_SPOT pin, and one PRIVATE_VAULT pin; receivers asserted neither secret nor private titles in payload or vault.
 - Clean teardown: each phase stops discovery in `finally`; restart proofs for the shipping editions are recorded in the Moto vault gate, not this interop harness.
 
