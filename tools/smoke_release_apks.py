@@ -148,14 +148,14 @@ def smoke_edition(adb, serial, signed_dir, edition, uninstall_first=False):
     run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
     time.sleep(2)
     drawer_xml = dump_ui(adb, serial)
-    if not has_text(drawer_xml, "Red-light mode"):
+    if not has_text(drawer_xml, "Hound Mind & Soul"):
         raise RuntimeError(f"{edition}: settings drawer content not shown after opening")
     point = find_desc_tap_point(drawer_xml, "Close Settings")
     if point is None:
         raise RuntimeError(f"{edition}: settings drawer close button not found in UI hierarchy")
     run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
     time.sleep(2)
-    if has_text(dump_ui(adb, serial), "Red-light mode"):
+    if has_text(dump_ui(adb, serial), "Hound Mind & Soul"):
         raise RuntimeError(f"{edition}: settings drawer did not close cleanly")
     if not pid_of(adb, serial, package):
         raise RuntimeError(f"{edition}: release process died on settings drawer")

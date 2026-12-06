@@ -13,7 +13,7 @@ UI_FIXTURE = """<?xml version="1.0" encoding="UTF-8"?>
   <node text="Vault" bounds="[300,900][420,960]" />
   <node text="Map" bounds="[40,900][160,960]" />
   <node content-desc="Open Settings" bounds="[620,60][680,120]" />
-  <node text="Red-light mode" bounds="[100,400][300,440]" />
+  <node text="Hound Mind &amp; Soul" bounds="[100,400][300,440]" />
 </hierarchy>
 """
 
@@ -52,7 +52,7 @@ class SmokeReleaseApksTest(unittest.TestCase):
     def test_four_tabs_and_settings_drawer_points(self):
         self.assertEqual(("Map", "Atlas", "Survival", "Vault"), TABS)
         self.assertEqual((650, 90), find_desc_tap_point(UI_FIXTURE, "Open Settings"))
-        self.assertTrue(has_text(UI_FIXTURE, "Red-light mode"))
+        self.assertTrue(has_text(UI_FIXTURE, "Hound Mind & Soul"))
         self.assertFalse(has_text(UI_FIXTURE, "Dark theme"))
 
 
