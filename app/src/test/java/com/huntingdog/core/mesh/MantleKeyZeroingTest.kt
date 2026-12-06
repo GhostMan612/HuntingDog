@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.InvocationTargetException
 
 /**
  * P3-d JVM tests: the X25519 shared secret passed to deriveKey() must be
@@ -43,7 +44,17 @@ class MantleKeyZeroingTest {
             "deriveKey", ByteArray::class.java, MantleEnvelopeHeader::class.java
         )
         method.isAccessible = true
-        return method.invoke(MantlePacketCodec, secret, header) as ByteArray
+        // Method.invoke() wraps any exception deriveKey() throws in
+        // InvocationTargetException, so without unwrapping, assertThrows
+        // sees InvocationTargetException instead of the IllegalArgumentException
+        // deriveKey() actually threw (run #83: AssertionError at :58).
+        // Unwrap to the real cause; deriveKey()'s finally still zeroes the
+        // secret before the exception propagates out of invoke().
+        return try {
+            method.invoke(MantlePacketCodec, secret, header) as ByteArray
+        } catch (e: InvocationTargetException) {
+            throw e.cause ?: e
+        }
     }
 
     @Test fun deriveKeyZeroesSharedSecretOnSuccess() {
