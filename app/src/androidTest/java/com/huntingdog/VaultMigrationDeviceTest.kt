@@ -18,7 +18,7 @@ import java.security.KeyStore
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import net.zetetic.database.sqlcipher.SupportFactory
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -201,7 +201,7 @@ class VaultMigrationDeviceTest {
         System.loadLibrary("sqlcipher")
         val password = VaultKeyStore(context, name).loadOrCreate()
         try {
-            val factory = SupportFactory(password)
+            val factory = SupportOpenHelperFactory(password)
             val helper = factory.create(
                 SupportSQLiteOpenHelper.Configuration.builder(context)
                     .name(name)
