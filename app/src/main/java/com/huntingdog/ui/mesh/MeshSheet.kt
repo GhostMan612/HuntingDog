@@ -58,8 +58,45 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissionTick++ }
+    var scanMode by remember { mutableStateOf<String?>(null) }
+    var pendingScanMode by remember { mutableStateOf<String?>(null) }
+    var scanStatus by remember { mutableStateOf("") }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val mode = pendingScanMode
+        pendingScanMode = null
+        if (granted && mode != null) {
+            scanMode = mode
+        } else if (mode != null) {
+            scanStatus = "Camera permission denied. Paste the QR text manually instead."
+        }
+    }
+    fun requestScan(mode: String) {
+        pendingScanMode = mode
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingScanMode = null
+            scanMode = mode
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
     val selectedRadio = state.discoveredPeers.firstOrNull { it.key == selectedRadioKey }
     DisposableEffect(model) { onDispose { model.stopMeshDiscovery() } }
+    val activeScanMode = scanMode
+    if (activeScanMode != null) {
+        QrScannerScreen(
+            maxChars = if (activeScanMode == "trust") 4096 else 90_000,
+            onDecoded = { text ->
+                if (activeScanMode == "trust") peerCard = text else incoming = text
+                scanStatus = "QR code captured. Verify the contents, then continue below."
+                scanMode = null
+            },
+            onClose = { scanMode = null }
+        )
+    } else {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
@@ -95,6 +132,8 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     enabled = peerCard.isNotBlank() && !state.busy,
                     onClick = { model.pairMeshPeer(peerCard) }
                 ) { Text("Pair peer") }
+                TextButton(onClick = { requestScan("trust") }) { Text("Scan trust card QR") }
+                if (scanStatus.isNotBlank()) Text(scanStatus)
                 if (state.peers.isEmpty()) {
                     Text("No partners paired yet. Exchange trust cards in person first.")
                 } else {
@@ -235,6 +274,8 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.busy
                 )
+                TextButton(onClick = { requestScan("pack") }) { Text("Scan pack QR") }
+                if (scanStatus.isNotBlank()) Text(scanStatus)
                 Button(
                     enabled = incoming.isNotBlank() && !state.busy,
                     onClick = { model.receiveMeshPacket(incoming) }
@@ -281,5 +322,6 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 TextButton(onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
             }
         )
+    }
     }
 }

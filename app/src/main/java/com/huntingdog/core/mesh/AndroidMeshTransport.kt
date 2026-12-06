@@ -18,7 +18,6 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
@@ -46,6 +45,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -151,6 +151,57 @@ internal class BleReassemblyBuffer(
             if (nowNanos - iterator.next().value.startedNanos > ttlNanos) iterator.remove()
         }
     }
+}
+
+internal fun chunkBlePacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
+    val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
+    val chunks = mutableListOf<ByteArray>()
+    var offset = 0
+    var sequence = 0
+    val total = ((bytes.size + payloadSize - 1) / payloadSize).coerceAtLeast(1)
+    require(total <= 0xFFFF)
+    while (offset < bytes.size) {
+        val end = minOf(bytes.size, offset + payloadSize)
+        val chunk = ByteArray(4 + end - offset)
+        chunk[0] = (sequence shr 8).toByte()
+        chunk[1] = sequence.toByte()
+        chunk[2] = (total shr 8).toByte()
+        chunk[3] = total.toByte()
+        bytes.copyInto(chunk, 4, offset, end)
+        chunks += chunk
+        offset = end
+        sequence++
+    }
+    if (chunks.isEmpty()) {
+        chunks += byteArrayOf(0, 0, 0, 1)
+    }
+    return chunks
+}
+
+internal fun parseArpIpv4(lines: List<String>, macAddress: String): String? {
+    val target = macAddress.trim().lowercase()
+    if (target.isBlank()) return null
+    for (line in lines.drop(1)) {
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size >= 4 && parts[3].equals(target, ignoreCase = true)) return parts[0]
+    }
+    return null
+}
+
+internal fun p2pCandidateIps(goIpv4: String?): List<String> {
+    if (goIpv4 == null) return emptyList()
+    val parts = goIpv4.trim().split('.')
+    if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) return emptyList()
+    val base = parts.dropLast(1).joinToString(".")
+    return listOf("$base.2", "$base.3")
+}
+
+internal fun parseArpP2pIpv4(lines: List<String>): String? {
+    val candidates = lines.drop(1).mapNotNull { line ->
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size >= 6 && parts[5] == "p2p0" && parts[3] != "00:00:00:00:00:00") parts[0] else null
+    }
+    return candidates.singleOrNull()
 }
 
 class AndroidMeshTransport(
@@ -299,6 +350,7 @@ class AndroidMeshTransport(
                     if (generation != currentGeneration) return
                     val scanResult = result ?: return
                     val address = scanResult.device?.address ?: return
+                    if (scanResult.scanRecord?.serviceUuids?.contains(ParcelUuid(SERVICE_UUID)) != true) return
                     val advertised = advertisedKey(scanResult)
                     val key = advertised.ifBlank { address }
                     synchronized(this@AndroidMeshTransport) {
@@ -323,7 +375,7 @@ class AndroidMeshTransport(
             }
             this.scannerCallback = scannerCallback
             adapter.bluetoothLeScanner?.startScan(
-                listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()),
+                emptyList(),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scannerCallback
             )
@@ -350,6 +402,8 @@ class AndroidMeshTransport(
             val localKey = advertisedKeyForPeer(localPeerIdProvider())
             val data = AdvertiseData.Builder()
                 .addServiceUuid(ParcelUuid(SERVICE_UUID))
+                .build()
+            val scanResponse = AdvertiseData.Builder()
                 .apply {
                     if (localKey.isNotEmpty()) {
                         addManufacturerData(COMPANY_ID, localKey)
@@ -363,6 +417,7 @@ class AndroidMeshTransport(
                     .setConnectable(true)
                     .build(),
                 data,
+                scanResponse,
                 callback
             )
             started = true
@@ -548,6 +603,20 @@ class AndroidMeshTransport(
                 ?: bleAddressByAdvertisedKey[peerId]
         } ?: return Result.failure(IllegalStateException("BLE partner has not been discovered in this foreground session"))
         val device = adapter.getRemoteDevice(address)
+        var lastFailure: Result<Unit>? = null
+        repeat(2) { attempt ->
+            val result = sendBleAttempt(device, bytes)
+            if (result.isSuccess) return result
+            lastFailure = result
+            if (attempt == 0) delay(1_000)
+        }
+        return lastFailure ?: Result.failure(IllegalStateException("BLE send failed"))
+    }
+
+    private suspend fun sendBleAttempt(
+        device: android.bluetooth.BluetoothDevice,
+        bytes: ByteArray
+    ): Result<Unit> {
         return withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<Result<Unit>> { continuation ->
                 var gatt: BluetoothGatt? = null
@@ -655,30 +724,7 @@ class AndroidMeshTransport(
         } ?: Result.failure(IllegalStateException("BLE send timed out"))
     }
 
-    private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
-        val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
-        val chunks = mutableListOf<ByteArray>()
-        var offset = 0
-        var sequence = 0
-        val total = ((bytes.size + payloadSize - 1) / payloadSize).coerceAtLeast(1)
-        require(total <= 0xFFFF)
-        while (offset < bytes.size) {
-            val end = minOf(bytes.size, offset + payloadSize)
-            val chunk = ByteArray(4 + end - offset)
-            chunk[0] = (sequence shr 8).toByte()
-            chunk[1] = sequence.toByte()
-            chunk[2] = (total shr 8).toByte()
-            chunk[3] = total.toByte()
-            bytes.copyInto(chunk, 4, offset, end)
-            chunks += chunk
-            offset = end
-            sequence++
-        }
-        if (chunks.isEmpty()) {
-            chunks += byteArrayOf(0, 0, 0, 1)
-        }
-        return chunks
-    }
+    private fun chunkPacket(bytes: ByteArray, mtu: Int): List<ByteArray> = chunkBlePacket(bytes, mtu)
 
     private fun startWifiServer() {
         wifiServerJob?.cancel()
@@ -777,22 +823,56 @@ class AndroidMeshTransport(
         if (info == null || !info.groupFormed) {
             return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
         }
+        val targetAddresses = mutableListOf<String>()
         if (info.isGroupOwner) {
-            return Result.failure(
-                IllegalStateException("This device became the Wi-Fi Direct group owner; use QR or BLE for this packet")
-            )
-        }
-        return runCatching {
-            withContext(Dispatchers.IO) {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(info.groupOwnerAddress, WIFI_PORT), 10_000)
-                    val output = DataOutputStream(socket.getOutputStream().buffered())
-                    output.writeInt(bytes.size)
-                    output.write(bytes)
-                    output.flush()
+            var attempts = 0
+            while (attempts < 10 && targetAddresses.isEmpty()) {
+                arpIpForMac(address)?.let { targetAddresses += it }
+                if (targetAddresses.isEmpty()) {
+                    val goIp = info.groupOwnerAddress?.hostAddress ?: p2p0Ipv4()
+                    p2pCandidateIps(goIp).forEach { candidate ->
+                        if (candidate !in targetAddresses) targetAddresses += candidate
+                    }
                 }
+                if (targetAddresses.isEmpty()) delay(500)
+                attempts++
             }
+            if (targetAddresses.isEmpty()) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Wi-Fi Direct group owner cannot resolve the peer address " +
+                            "(goIp=${info.groupOwnerAddress?.hostAddress}, p2p0=${p2p0Ipv4()})"
+                    )
+                )
+            }
+        } else {
+            val groupOwnerIp = info.groupOwnerAddress?.hostAddress ?: return Result.failure(
+                IllegalStateException("Wi-Fi Direct group owner address unavailable")
+            )
+            targetAddresses += groupOwnerIp
         }
+        var lastFailure: Throwable? = null
+        for (target in targetAddresses) {
+            val attempt = try {
+                withContext(Dispatchers.IO) {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(target, WIFI_PORT), 10_000)
+                        val output = DataOutputStream(socket.getOutputStream().buffered())
+                        output.writeInt(bytes.size)
+                        output.write(bytes)
+                        output.flush()
+                    }
+                }
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure<Unit>(failure)
+            }
+            if (attempt.isSuccess) return attempt
+            lastFailure = attempt.exceptionOrNull()
+        }
+        return Result.failure(lastFailure ?: IllegalStateException("Wi-Fi Direct send failed"))
     }
 
     private fun stopBle() {
@@ -828,7 +908,11 @@ class AndroidMeshTransport(
     private fun advertisedKeyForPeer(peerId: String): ByteArray = BleAdvertisedKey.bytesForPeer(peerId)
 
     private fun hasBlePermissions(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return true
+        if (Build.VERSION.SDK_INT < 31) {
+            return ContextCompat.checkSelfPermission(
+                application, Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }
         return listOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT,
@@ -836,6 +920,19 @@ class AndroidMeshTransport(
         ).all { permission ->
             ContextCompat.checkSelfPermission(application, permission) == PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    private fun p2p0Ipv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.firstOrNull { it.name == "p2p0" }
+            ?.inetAddresses?.toList()
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    private fun arpIpForMac(macAddress: String): String? {
+        val lines = runCatching { java.io.File("/proc/net/arp").readLines() }.getOrNull() ?: return null
+        return parseArpIpv4(lines, macAddress) ?: parseArpP2pIpv4(lines)
     }
 
     private fun hasWifiPermissions(): Boolean {
