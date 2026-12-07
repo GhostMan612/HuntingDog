@@ -94,24 +94,12 @@ class SpatialVaultTest {
         }
     }
 
-    @Test fun versionOneMigrationRetainsPinsJournalAndSecretGuards() = runBlocking {
-        val name = "migration_${UUID.randomUUID()}.db"
-        VaultDatabase.open(context, name).useVault { db ->
-            db.dao().insertPin(pin("retained").copy(type = PinType.SECRET_FISHING_SPOT))
-            db.dao().insertJournal(JournalEntry("entry", "Retained", "Private content", 1))
-            db.openHelper.writableDatabase.execSQL("DROP TABLE breadcrumb_tracks")
-            db.openHelper.writableDatabase.execSQL("PRAGMA user_version=1")
-            db.openHelper.writableDatabase.execSQL("UPDATE room_master_table SET identity_hash='df168f7f1061db8ca7a872767377fd2e' WHERE id=42")
-        }
-        VaultDatabase.open(context, name).useVault { db ->
-            assertEquals("retained", db.dao().pins().single().id)
-            assertEquals("Private content", db.dao().journal().single().body)
-            assertTrue(db.dao().observeTracks().first().isEmpty())
-            try {
-                db.openHelper.writableDatabase.execSQL("UPDATE tactical_pins SET visibility='EXPORTABLE'")
-                fail("Migration removed secret visibility guard")
-            } catch (_: Exception) { }
-            assertEquals(PinVisibility.PRIVATE_VAULT, db.dao().pins().single().visibility)
-        }
-    }
+    // NOTE (Plan B, P3-c): the old versionOneMigrationRetainsPinsJournalAndSecretGuards
+    // test was deleted, not moved. It forged "v1" by opening a current-version DB,
+    // dropping breadcrumb_tracks and setting PRAGMA user_version=1, so the triggers
+    // were already present before the "migration" ran and the test could never prove
+    // Migration(1, 2) installs them. The genuine replacement is
+    // VaultMigrationDeviceTest.genuineVersionOneMigrationRetainsPinsJournalAndInstallsSecretGuards,
+    // which builds a real v1 database from the checked-in 1.json schema and opens
+    // it through VaultDatabase.open().
 }

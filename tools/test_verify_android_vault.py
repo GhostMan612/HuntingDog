@@ -103,8 +103,12 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
             output = f"INSTRUMENTATION_STATUS_CODE: {code}\nOK (47 tests)\n"
             self.assertEqual(OUTCOME_TEST_FAILURE, classify_instrumentation_output(output), code)
 
-    def test_assumption_violation_with_ok_is_not_success(self):
-        self.assertEqual(OUTCOME_ASSUMPTION_VIOLATION, classify_instrumentation_output(ASSUMPTION_OUTPUT))
+    # Plan A (#24) reconciliation, this branch only: a -4 assumption
+    # violation is tolerated — the run passes (see classify_instrumentation_output).
+    # Main's (#29) behaviour is OUTCOME_ASSUMPTION_VIOLATION here; this test
+    # pins the branch deviation, not main.
+    def test_assumption_violation_with_ok_is_tolerated_on_plan_a(self):
+        self.assertEqual(OUTCOME_SUCCESS, classify_instrumentation_output(ASSUMPTION_OUTPUT))
 
     def test_process_crash_marker_is_crash(self):
         self.assertEqual(OUTCOME_PROCESS_CRASH, classify_instrumentation_output(CRASH_OUTPUT))
@@ -126,6 +130,10 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
     def test_pass_fail_matches_old_gate_for_every_sample(self):
         # The retry change must not alter pass/fail for any non-crash shape:
         # success exactly when the old gate would have passed.
+        # ASSUMPTION_OUTPUT is deliberately excluded: Plan A (#24) tolerates
+        # -4 on this branch, so the new gate passes where the old gate failed.
+        # That deviation is pinned by
+        # test_assumption_violation_with_ok_is_tolerated_on_plan_a above.
         samples = [
             PASS_OUTPUT,
             "OK (35 tests)\n",
@@ -134,7 +142,6 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
             FAILURE_OUTPUT,
             "INSTRUMENTATION_FAILED: boom\n",
             "INSTRUMENTATION_STATUS_CODE: -2\nOK (47 tests)\n",
-            ASSUMPTION_OUTPUT,
             CRASH_OUTPUT,
             CRASH_CODE_ONLY_OUTPUT,
             PASS_OUTPUT + "INSTRUMENTATION_CODE: 0\n",

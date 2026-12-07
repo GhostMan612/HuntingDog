@@ -39,7 +39,10 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var peerCard by remember { mutableStateOf("") }
-    var selectedPeerId by remember(state.peers) { mutableStateOf(state.peers.firstOrNull()?.peerId.orEmpty()) }
+    // Plan A (A-P2-13): selection lives in the VM (MeshUiState.selectedPeerId),
+    // initialised once and falling back to the first peer only when the selected
+    // id disappears — a peers-list refresh no longer re-addresses packs.
+    val selectedPeerId = state.selectedPeerId
     var message by remember { mutableStateOf("") }
     var incoming by remember { mutableStateOf("") }
     var standStatus by remember { mutableStateOf("OCCUPIED") }
@@ -74,7 +77,13 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
             !systemLocationEnabled
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissionTick++ }
+    ) {
+        permissionTick++
+        // Plan A (A-P2-6): a grant while the sheet is open must take effect now,
+        // not after a sheet/tab cycle. refreshPermissions() restarts sensor
+        // collection, which re-captures fine/coarse permission state.
+        model.sensors.refreshPermissions()
+    }
     var scanMode by remember { mutableStateOf<String?>(null) }
     var pendingScanMode by remember { mutableStateOf<String?>(null) }
     var scanStatus by remember { mutableStateOf("") }
@@ -162,7 +171,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         state.peers.forEach { peer ->
                             FilterChip(
                                 selected = selectedPeerId == peer.peerId,
-                                onClick = { selectedPeerId = peer.peerId },
+                                onClick = { model.selectMeshPeer(peer.peerId) },
                                 label = { Text(peer.displayName) }
                             )
                         }
@@ -224,8 +233,12 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 )
                 if (telemetry.gnssState == "FIX" && telemetry.latitude != null && telemetry.longitude != null) {
                     Text("GNSS fix ${telemetry.latitude}, ${telemetry.longitude} (age ${telemetry.fixAgeMs ?: 0} ms) — SOS will include coordinates.")
+                } else if (telemetry.latitude != null && telemetry.longitude != null) {
+                    // Plan A (P1#1): a last-known fix is shown labelled stale — it is
+                    // never sent. The SOS result message says the same thing.
+                    Text("Waiting for a fresh fix — last known fix ${telemetry.latitude}, ${telemetry.longitude} is stale (age ${telemetry.fixAgeMs ?: 0} ms) and will NOT be sent. An SOS created now would have no coordinates.")
                 } else {
-                    Text("NO GNSS FIX (${telemetry.gnssState.lowercase()}) — an SOS created now would have no coordinates.")
+                    Text("NO GNSS FIX (${telemetry.gnssState.lowercase()}) — waiting for a fix. An SOS created now would have no coordinates.")
                 }
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),

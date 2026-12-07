@@ -102,7 +102,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
-    tab == "Map" || meshSheetOpen
+    // Plan A (P1#1): sensors also start when the Vault tab opens, so a cold
+    // fix has time to arrive before the user opens the Mesh sheet and makes an SOS.
+    tab == "Map" || tab == "Vault" || meshSheetOpen
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
@@ -135,12 +137,37 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         verification?.let { tab = it.tab; redLight = it.night }
     }
     val owner = LocalLifecycleOwner.current
+    // Plan A (A-P2-12): mesh + Hound foreground follow the app lifecycle ONLY.
+    // The old effect was keyed on tab/meshSheet, so every tab hop disposed it,
+    // called setMeshForeground(false), and silently killed active discovery
+    // (and TTS). Discovery now ends only on real backgrounding or when the
+    // Mesh sheet is dismissed (MeshSheet's own onDispose still stops it).
     DisposableEffect(owner, model) {
         fun sync() {
-            val started = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            model.sensors.setForeground(started && sensorsActiveForTab(tab, meshSheet))
-            model.setHoundForeground(started)
-            model.setMeshForeground(started)
+            model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        }
+        val observer = LifecycleEventObserver { _, _ -> sync() }
+        owner.lifecycle.addObserver(observer)
+        sync()
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            model.setHoundForeground(false)
+            model.setMeshForeground(false)
+        }
+    }
+    // Sensors stay tab-gated in their own effect: they run on Map / Settings /
+    // Vault and while the Mesh sheet is open, and stop on other tabs.
+    // Merge note: main's K4 LaunchedEffect re-applied all three flags on tab
+    // change; it is subsumed here — this effect re-applies sensors on tab
+    // change, and hound/mesh need no re-application (lifecycle-only per
+    // A-P2-12 above; re-applying the same lifecycle value would be a no-op).
+    // K4's cost note stands: keeping discovery alive across tab hops costs
+    // radio/battery; whether keep-vs-kill is right is a Moto G device
+    // decision for Glenn.
+    DisposableEffect(owner, model, tab, meshSheet) {
+        fun sync() {
+            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         owner.lifecycle.addObserver(observer)
@@ -148,21 +175,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         onDispose {
             owner.lifecycle.removeObserver(observer)
             model.sensors.setForeground(false)
-            model.setHoundForeground(false)
-            model.setMeshForeground(false)
         }
-    }
-    // K4: tab/sheet changes re-apply the foreground flags WITHOUT tearing
-    // discovery or voice down. Teardown happens only on genuine app
-    // backgrounding (the lifecycle effect above) or on sheet dismissal
-    // (MeshSheet stops discovery and HoundOrbSheet stops voice in their own
-    // onDispose). Keeping discovery alive across tab hops costs radio/battery;
-    // whether keep-vs-kill is right is a Moto G device decision for Glenn.
-    LaunchedEffect(tab, meshSheet) {
-        val started = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        model.sensors.setForeground(started && sensorsActiveForTab(tab, meshSheet))
-        model.setHoundForeground(started)
-        model.setMeshForeground(started)
     }
     var search by rememberSaveable { mutableStateOf("") }
     // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
