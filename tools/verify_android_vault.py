@@ -202,7 +202,7 @@ def main() -> None:
                 "localPmtilesActuallyRendersRasterPixelsWithoutNetwork",
                 "encryptedPinEditsAndTrackIoSurviveReopen",
                 "genuineVersionOneMigrationRetainsPinsJournalAndInstallsSecretGuards",
-                "allFiveOfflineTabsAreReachable",
+                "fourTabsReachableInOrderAndSettingsDrawerOpensAndCloses",
                 "keySecurityReportsActualLevelWithoutAssumingStrongBox",
                 "activityStopReleasesSensorAndLocationListeners",
                 "unsubscribeAlsoReleasesAllListeners",

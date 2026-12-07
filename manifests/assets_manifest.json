@@ -34,9 +34,7 @@
     "app/src/main/res/drawable-nodpi/bg_menu_topo.jpg",
     "app/src/main/res/drawable-nodpi/bg_fishing_bathymetry.jpg",
     "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg",
-    "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg",
-    "app/src/main/res/drawable-nodpi/ic_hound_voice_orb.jpg",
-    "app/src/main/res/drawable-nodpi/ic_hound_voice_orb_night.jpg"
+    "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg"
   ],
   "tactical_pins": [
     "app/src/main/res/drawable-nodpi/ic_pin_trail_cam.png",

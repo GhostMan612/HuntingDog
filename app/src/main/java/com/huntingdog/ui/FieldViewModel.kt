@@ -6,9 +6,12 @@ package com.huntingdog.ui
 import android.app.Application
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -136,6 +139,9 @@ internal class SerialPacketProcessor(
         job = null
     }
 }
+
+private const val SHARED_GGUF_PREFS = "gguf_shared_link"
+private const val SHARED_GGUF_TREE_KEY = "tree_uri"
 
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
@@ -283,7 +289,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val saved = withContext(Dispatchers.IO) { personas.read() }
                 val models = withContext(Dispatchers.IO) { modelStore.installed() }
+                val sharedStatus = withContext(Dispatchers.IO) { sharedGgufStatus() }
                 mindMutable.update { it.copy(ready = true, persona = saved, models = models,
+                    sharedGgufDir = sharedStatus.first, sharedGgufFiles = sharedStatus.second,
+                    linkedGgufTree = sharedStatus.third,
                     advice = HardwareTierAdvisor.advise(houndHardware()).reason) }
             } catch (_: Exception) {
                 mindMutable.update { it.copy(message = "Persona storage unavailable; no files were reset.") }
@@ -460,8 +469,90 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim(), weightLicense.trim(), commercialOk)
     }
 
+    private fun sharedGgufDirectory(): File =
+        File(Environment.getExternalStorageDirectory(), SovereignGgufDirs.SHARED_DIR_NAME)
+
+    private fun sharedGgufStatus(): Triple<String, List<String>, Boolean> {
+        val shared = sharedGgufDirectory()
+        val linked = getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
+            .getString(SHARED_GGUF_TREE_KEY, null) != null
+        return Triple(
+            shared.absolutePath,
+            SovereignGgufDirs.displayNames(modelStore.discoveredGgufFiles(shared)),
+            linked
+        )
+    }
+
+    fun linkSovereignGgufTree(uri: Uri) {
+        if (mindMutable.value.busy) return
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                getApplication<Application>().contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(SHARED_GGUF_TREE_KEY, uri.toString()).apply()
+                val copied = withContext(Dispatchers.IO) { copyGgufTree(uri) }
+                val status = sharedGgufStatus()
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        sharedGgufDir = status.first,
+                        sharedGgufFiles = status.second,
+                        linkedGgufTree = true,
+                        message = "Linked .Sovereign_GGUFs folder: copied $copied GGUF file(s) into app-private models. Import a copied file with its expected SHA-256 and size to load it."
+                    )
+                }
+            } catch (_: SecurityException) {
+                mindMutable.update {
+                    it.copy(busy = false, message = "Folder linking was denied. Grant read access to the .Sovereign_GGUFs folder or use text entry.")
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(busy = false, message = "Could not link the .Sovereign_GGUFs folder. No files were changed.")
+                }
+            }
+        }
+    }
+
+    private fun copyGgufTree(treeUri: Uri): Int {
+        val resolver = getApplication<Application>().contentResolver
+        val modelsDir = File(getApplication<Application>().noBackupFilesDir, "models").apply { mkdirs() }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        var copied = 0
+        resolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            ),
+            null, null, null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val documentId = cursor.getString(0) ?: continue
+                val name = cursor.getString(1)
+                    ?.substringAfterLast('/')
+                    ?.substringAfterLast('\\') ?: continue
+                if (!SovereignGgufDirs.isGgufFileName(name)) continue
+                val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                val target = File(modelsDir, name)
+                resolver.openInputStream(documentUri)?.use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                } ?: continue
+                copied++
+            }
+        }
+        return copied
+    }
+
     private fun refreshHoundModels() {
+        val status = sharedGgufStatus()
         mindMutable.update { it.copy(models = modelStore.installed(), transfer = null,
+            sharedGgufDir = status.first, sharedGgufFiles = status.second,
+            linkedGgufTree = status.third,
             message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
     }
 

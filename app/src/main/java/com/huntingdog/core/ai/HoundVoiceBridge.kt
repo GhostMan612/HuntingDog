@@ -16,6 +16,7 @@ interface OfflineVoiceBackend {
 
 data class HoundVoiceState(
     val listening: Boolean = false,
+    val speaking: Boolean = false,
     val resourcesActive: Boolean = false,
     val transcript: String = "",
     val status: String = "Push to talk uses on-device speech only. Text is always available."
@@ -70,7 +71,7 @@ class HoundVoiceBridge(private val backend: OfflineVoiceBackend, private val req
         if (!foreground) return
         stop()
         val current = ++generation
-        mutable.value = mutable.value.copy(resourcesActive = true, status = "Offline speech playback.")
+        mutable.value = mutable.value.copy(speaking = true, resourcesActive = true, status = "Offline speech playback.")
         val started = try { backend.speak(text.take(4000)) { unavailable(current, it) } } catch (_: Exception) { false }
         if (!started) {
             unavailable(current, "Offline voice pack unavailable. Read the text response instead.")
@@ -81,7 +82,7 @@ class HoundVoiceBridge(private val backend: OfflineVoiceBackend, private val req
         if (generation != current) return
         generation++
         backend.close()
-        mutable.value = mutable.value.copy(listening = false, resourcesActive = false, status = message)
+        mutable.value = mutable.value.copy(listening = false, speaking = false, resourcesActive = false, status = message)
     }
 
     private fun allowed(): Boolean = try {
@@ -96,6 +97,6 @@ class HoundVoiceBridge(private val backend: OfflineVoiceBackend, private val req
     fun stop() {
         generation++
         backend.close()
-        mutable.value = mutable.value.copy(listening = false, resourcesActive = false, status = "Audio stopped. Text remains available.")
+        mutable.value = mutable.value.copy(listening = false, speaking = false, resourcesActive = false, status = "Audio stopped. Text remains available.")
     }
 }

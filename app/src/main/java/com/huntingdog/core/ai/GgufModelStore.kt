@@ -256,6 +256,23 @@ class GgufModelStore(
     }
 
     @Synchronized
+    fun discoveredGgufFiles(sharedDirectory: File?): List<File> {
+        val found = mutableListOf<File>()
+        directory.listFiles()?.filter { it.isFile && SovereignGgufDirs.isGgufFileName(it.name) }
+            ?.let(found::addAll)
+        if (sharedDirectory != null && sharedDirectory.isDirectory && sharedDirectory.canRead()) {
+            runCatching {
+                sharedDirectory.listFiles()
+                    ?.filter { it.isFile && SovereignGgufDirs.isGgufFileName(it.name) }
+                    ?.let(found::addAll)
+            }
+        }
+        return found
+            .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    @Synchronized
     fun installed(): List<GgufModelSpec> = directory.listFiles().orEmpty().mapNotNull { file ->
         HoundModelTier.entries.firstNotNullOfOrNull { tier ->
             val prefix = "${tier.name.lowercase()}-"
@@ -307,4 +324,28 @@ class GgufModelStore(
         }
         fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     }
+}
+
+object SovereignGgufDirs {
+    const val SHARED_DIR_NAME = ".Sovereign_GGUFs"
+    const val DEFAULT_EXTERNAL_ROOT = "/storage/emulated/0"
+
+    fun sharedRootPath(externalRoot: String): String {
+        val root = externalRoot.trim().trimEnd('/').ifBlank { DEFAULT_EXTERNAL_ROOT }
+        return "$root/$SHARED_DIR_NAME"
+    }
+
+    fun isGgufFileName(name: String): Boolean =
+        name.length > 5 &&
+            name.lowercase().endsWith(".gguf") &&
+            !name.contains('/') &&
+            !name.contains('\\')
+
+    fun ggufFileNames(names: Collection<String>): List<String> =
+        names.filter { isGgufFileName(it) }.distinct().sorted()
+
+    fun displayNames(files: List<File>): List<String> =
+        files.filter { it.isFile && isGgufFileName(it.name) }
+            .sortedBy { it.name.lowercase() }
+            .map { "${it.name} (${it.length()} bytes)" }
 }

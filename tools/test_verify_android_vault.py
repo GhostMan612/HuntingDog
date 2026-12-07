@@ -249,6 +249,7 @@ class DumpCrashLogcatTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             dump_crash_logcat("/bin/false", "emulator-5554", "com.huntingdog")
 
+    @unittest.skipUnless(os.name == "posix", "shell-script fake adb requires a POSIX host")
     def test_fake_adb_prints_filtered_lines(self):
         with tempfile.TemporaryDirectory() as temporary:
             fake_adb = Path(temporary) / "adb"
