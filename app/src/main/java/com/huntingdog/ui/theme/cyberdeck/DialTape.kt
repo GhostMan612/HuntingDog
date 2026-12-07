@@ -69,7 +69,7 @@ fun DialTape(
                             Color.Transparent,
                             Color(palette.ink).copy(alpha = 0.18f)
                         ),
-                        center = center,
+                        center = Offset(size.width / 2f, size.height / 2f),
                         radius = maxOf(size.width, size.height) * 0.75f
                     )
                     val grainRadius = 1.dp.toPx()
