@@ -295,6 +295,65 @@ LFM3 file).
    folder, Rescan, Delete one copy — **pass** when the prompt is the
    plain delete confirmation (another copy exists, no lease blocks it).
 
+### E6. Missing-model scan lists absent + wrong files (D14)
+
+1. Empty the shared folder (move the models out on the laptop), Rescan.
+2. **Pass:** the "Missing models" list shows Qwen3.5-0.8B and LFM3-1.7B,
+   each with size + expected RAM + a fits line, and the recommended
+   model (Qwen3.5-0.8B on the Moto G) is marked "★ Recommended".
+3. Put a truncated copy of `lfm3-1.7b-q4_k_m.gguf` in the folder
+   (first 100 MB), Rescan.
+4. **Pass:** LFM3-1.7B still lists as missing with "wrong size" (the
+   truncated file is 100 MB against the exact 1,099,627,808 bytes),
+   and the row names the on-disk file.
+5. Replace it with a full-size file of random bytes under the same
+   name, Rescan.
+6. **Pass:** LFM3-1.7B still lists as missing, now with "wrong hash".
+7. Put the real LFM3 file in, Rescan.
+8. **Pass:** LFM3-1.7B leaves the missing list; the suggestion shows
+   it as present and verified.
+
+### E7. Per-model download into the shared folder (D14/D6)
+
+1. Empty folder, Rescan, tap "Download into shared folder" on LFM3-1.7B.
+2. The licence dialog names "LFM Open License v1.0" and the $10M
+   commercial-use note. Check "This licence permits commercial use",
+   confirm.
+3. **Pass:** progress shows, the file lands in `.Sovereign_GGUFs`
+   as `lfm3-1.7b-q4_k_m.gguf` with the pinned SHA-256, `models.json`
+   gains the entry (`added_by` = this app, `verified_at` = now), and
+   no copy remains in the app's private models dir or cache staging
+   dir afterwards. The missing list shrinks and the model loads.
+4. In the Pro edition, the dialog's Download button stays disabled
+   until the licence checkbox is checked — **pass** when an unchecked
+   tap cannot start the download.
+
+### E8. Free-space gate blocks with numbers (D6)
+
+1. Fill the phone's free space (large dummy file on the laptop via
+   `adb push`) until under 2× the LFM3 size (2,199,255,616 bytes).
+2. Tap "Download into shared folder" on LFM3-1.7B and confirm the licence.
+3. **Pass:** no network starts; the message names the space needed
+   (2.05 GB) and the space available. Delete the dummy file and retry
+   — **pass** when the download starts.
+4. (Boundary is unit-tested: exactly 2× passes, 2× − 1 byte blocks.)
+
+### E9. Leased wrong file blocks a re-download (D13 × D14)
+
+1. Put a wrong-hash `lfm3-1.7b-q4_k_m.gguf` in the folder, Rescan
+   (it lists as missing, wrong hash). Load it? No — it cannot load.
+   Instead: write a live lease for it in `models.json` (another app's
+   package, `last_open` = now), Rescan, tap Download on LFM3-1.7B,
+   confirm the licence.
+2. **Pass:** the download is blocked before any network, and the
+   message names the leasing app's package. The wrong file is still
+   on disk.
+3. Edit the lease's `last_open` to 40 days ago, Rescan, tap Download
+   again, confirm.
+4. **Pass:** the download proceeds (the stale lease does not block),
+   the wrong file is replaced by the verified build, and the stale
+   lease entry is gone from `models.json`.
+
 ## Notes / known edges (not built in this step)
 
 - **Folder deleted externally:** if the user deletes `.Sovereign_GGUFs`
