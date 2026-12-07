@@ -7,10 +7,14 @@ Instrumentation process crashes (the emulator dies mid-run, no test failure)
 are retried exactly once and a bounded logcat is dumped into the step log,
 because the same tests pass on some branches and crash on others — the crash
 is emulator instability, not a test result. A second crash, any test failure,
-and any incomplete run still fail the gate. Plan A (#24) exception, this
-branch only: a -4 assumption violation is tolerated (see
-classify_instrumentation_output), because the runner counts a designed skip
-in "OK (N tests)".
+and any incomplete run still fail the gate. Two exceptions: a -4 assumption
+violation is tolerated (Plan A #24; see classify_instrumentation_output),
+because the runner counts a designed skip in "OK (N tests)"; and an ignored
+(@Ignore'd) test is not a failure — AndroidJUnitRunner reports it with
+status code -3 (AOSP IInstrumentationResultParser.StatusCodes.IGNORED) and
+it never runs, so a run whose only negative codes are -3 still proves
+success (run #117 on PR #30 failed the gate on exactly two -3 lines, both
+@Ignore'd device tests, while 51 tests passed).
 """
 
 import argparse
@@ -43,19 +47,25 @@ _LOGCAT_CRASH_PATTERNS = (
 def classify_instrumentation_output(output: str, minimum_tests: int = 1) -> str:
     """Classify one instrumentation run's output.
 
-    Pass/fail matches the historical gate exactly for every non-crash input:
-    a run proves success only with an OK line of at least minimum_tests and
-    no failure marker or negative per-test status code. The only new
+    A run proves success only with an OK line of at least minimum_tests and
+    no failure marker or negative per-test status code — except -3
+    (IGNORED): AndroidJUnitRunner emits -3 for @Ignore'd tests, which never
+    run, so it is not a failure. A -4 assumption violation is likewise
+    tolerated (Plan A #24): a designed skip the runner still counts in
+    "OK (N tests)". Those are the two deliberate divergences from the
+    historical gate, which failed any -[1-4] and so failed run #117 on
+    PR #30 for exactly two @Ignore'd tests (51 passed). The only other new
     behaviour is distinguishing *why* a run failed, so a process crash can
-    be retried while test failures, assumption violations, and incomplete
-    runs still fail outright. Plan A (#24) exception, this branch only:
-    a -4 assumption violation is tolerated and returns success (below).
+    be retried while test failures and incomplete runs still fail outright.
     """
     if "Process crashed" in output:
         return OUTCOME_PROCESS_CRASH
     if "FAILURES!!!" in output or "INSTRUMENTATION_FAILED" in output:
         return OUTCOME_TEST_FAILURE
-    if re.search(r"INSTRUMENTATION_STATUS_CODE: -[123]\b", output):
+    # -3 is IGNORED (AOSP IInstrumentationResultParser.StatusCodes.IGNORED):
+    # an @Ignore'd test never runs, so it has no stack trace and no stream.
+    # Only -1 (error) and -2 (failure) are test failures here.
+    if re.search(r"INSTRUMENTATION_STATUS_CODE: -[12]\b", output):
         return OUTCOME_TEST_FAILURE
     match = re.search(r"OK \((\d+) tests?\)", output)
     if not match or int(match.group(1)) < minimum_tests:
@@ -68,9 +78,9 @@ def classify_instrumentation_output(output: str, minimum_tests: int = 1) -> str:
     # which the runner still counts in "OK (N tests)" (e.g.
     # MeshBindFailureDeviceTest, where the Wi-Fi radio permission cannot
     # be granted on the emulator; rejecting -4 failed the whole vault gate
-    # on a skipped test, CI run #78). On this branch -4 is tolerated: the
-    # run passes. Every other line of this classifier and the retry rule
-    # is exactly main's (#29): -1/-2/-3 stay test failures, crashes retry once.
+    # on a skipped test, CI run #78). -4 is tolerated: the run passes.
+    # -1/-2 stay test failures and crashes retry once; -3 is IGNORED
+    # (see above), not a failure.
     if re.search(r"INSTRUMENTATION_STATUS_CODE: -4\b", output):
         return OUTCOME_SUCCESS
     return OUTCOME_SUCCESS

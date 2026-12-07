@@ -14,12 +14,16 @@ class LocalHoundAiEngine(
     private val tools: HoundToolRouter,
     private val personas: PersonaStore,
     private val verifyModel: (String) -> GgufModelSpec,
-    private val fallbackContextTokens: Int = 1024
+    private val fallbackContextTokens: Int = 1024,
+    /** Null until the finish step wires the shared store in (no UI selection exists yet). */
+    private val sharedLoader: SharedGgufLoader? = null
 ) : HoundAiEngine {
     private val mutex = Mutex()
     private var loadedPath: String? = null
     private var contextTokens = fallbackContextTokens
     private var stack = PersonaStack.DEFAULT
+    private var sharedLoaded = false
+    private var loadedSharedInfo: SharedModelInfo? = null
 
     private fun tokenizer(): HoundTokenizer = if (runtime.loaded) runtime else OfflineByteTokenizer
     private fun prefixBudget(): Int = contextTokens / 2
@@ -31,8 +35,7 @@ class LocalHoundAiEngine(
             val spec = verifyModel(modelPath)
             require(maxContextTokens == spec.tier.contextTokens) { "Context must match hardware tier" }
             if (loadedPath != modelPath || contextTokens != maxContextTokens || !runtime.loaded) {
-                runtime.unload()
-                loadedPath = null
+                unloadLocked()
                 runtime.load(modelPath, maxContextTokens)
                 contextTokens = maxContextTokens
                 val fitted = PersonaBudget.fit(personas.read(), runtime, prefixBudget())
@@ -43,11 +46,68 @@ class LocalHoundAiEngine(
             Result.success(Unit)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            runtime.unload()
-            loadedPath = null
-            contextTokens = fallbackContextTokens
+            unloadLocked()
             Result.failure(failure)
         }
+    }
+
+    /**
+     * Loads a model from the shared GGUF store via the fd path (spec §8/D5):
+     * [SharedGgufLoader] verifies the SHA-256, holds the fd open for the
+     * model's lifetime, and passes `/proc/self/fd/<n>` to the existing
+     * `nativeLoad`. The private-dir path ([loadModel]) is untouched.
+     * [confirmUnknownHash] is invoked with the file name and computed hash
+     * only for a file unknown to any catalog/index; the UI turns it into a
+     * dialog naming the file and its hash (spec §11). The UI call site that
+     * selects a [SharedModelInfo] does not exist yet — that is the finish
+     * step; this is the clean entry point it will call.
+     */
+    suspend fun loadSharedModel(
+        info: SharedModelInfo,
+        maxContextTokens: Int,
+        confirmUnknownHash: (file: String, sha256: String) -> Boolean
+    ): Result<Unit> = mutex.withLock {
+        try {
+            tools.requireAccess()
+            check(runtime.available) { "Native llama.cpp library is unavailable on this device. Verified weights can be stored, but GGUF inference is unavailable." }
+            val loader = requireNotNull(sharedLoader) { "Shared GGUF store is not configured for this engine." }
+            require(maxContextTokens in HoundModelTier.entries.map { it.contextTokens }) { "Context must match hardware tier" }
+            if (sharedLoaded && loadedSharedInfo == info && contextTokens == maxContextTokens && runtime.loaded) {
+                return@withLock Result.success(Unit)
+            }
+            unloadLocked()
+            val loaded = loader.loadSharedModel(info, maxContextTokens, confirmUnknownHash)
+            contextTokens = maxContextTokens
+            val fitted = PersonaBudget.fit(personas.read(), runtime, prefixBudget())
+            runtime.replaceStaticPrefix(fitted.tokens)
+            stack = fitted.stack
+            loadedPath = loaded.fdPath
+            sharedLoaded = true
+            loadedSharedInfo = info
+            Result.success(Unit)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            unloadLocked()
+            Result.failure(failure)
+        }
+    }
+
+    /**
+     * Unloads whatever is loaded and closes the shared fd when the loaded
+     * model came from the shared store. Used by [loadModel],
+     * [loadSharedModel], and [unload] alike, so switching between a
+     * private-dir model and a shared model never leaks an fd.
+     */
+    private suspend fun unloadLocked() {
+        if (sharedLoaded) {
+            sharedLoader?.unload()
+            sharedLoaded = false
+            loadedSharedInfo = null
+        } else {
+            runtime.unload()
+        }
+        loadedPath = null
+        contextTokens = fallbackContextTokens
     }
 
     suspend fun applyPersona(draft: PersonaStack): BudgetedPersona = mutex.withLock {
@@ -116,9 +176,7 @@ class LocalHoundAiEngine(
     }
 
     override suspend fun unload() = mutex.withLock {
-        runtime.unload()
-        loadedPath = null
-        contextTokens = fallbackContextTokens
+        unloadLocked()
     }
 
     companion object {

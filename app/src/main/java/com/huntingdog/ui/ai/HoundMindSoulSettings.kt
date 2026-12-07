@@ -15,9 +15,15 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.ai.HoundToolRouter
 import com.huntingdog.core.ai.GgufModelSpec
+import com.huntingdog.core.ai.MigrationChoice
+import com.huntingdog.core.ai.MigrationOutcome
 import com.huntingdog.core.ai.PersonaStack
+import com.huntingdog.core.ai.SHARED_GGUF_FOLDER_NAME
+import com.huntingdog.core.ai.SharedGgufIndex
+import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.HoundMindState
+import java.util.Locale
 
 @Composable
 fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
@@ -28,7 +34,7 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
             Text("Hound Mind & Soul", style = MaterialTheme.typography.titleLarge)
             Text(state.advice)
             Text(
-                if (state.loadedModel != null) {
+                if (state.loadedModel != null || state.sharedLoadedModel != null) {
                     "Native llama.cpp model loaded • GGUF native tokenizer."
                 } else {
                     "Native llama.cpp inference is bundled. No weights are bundled; load a verified GGUF explicitly."
@@ -59,6 +65,7 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 }
                 Text("Prefix: ${state.prefixTokens} tokens • ${if (state.shortened) "shortened" else "not shortened"}. " +
                     "Rules mode counts exact UTF-8 byte tokens; a loaded native model must supply its own exact tokenizer.")
+                SharedModelFolderSection(model, state)
                 Text("Model import / download", style = MaterialTheme.typography.titleMedium)
                 Text("Obtain compatible Q4 weights and the expected SHA-256 independently from their publisher. Available storage must be at least twice the expected model size.")
                 // Plan E (A-P2-18): every download records the publisher's
@@ -111,3 +118,144 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
             dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } })
     }
 }
+
+/**
+ * Shared model folder (spec §10/§11): the onboarding picker, the folder +
+ * scan + suggestion display, the one-time legacy migration prompt, and the
+ * unknown-hash confirmation. No downloader lives here — spec §7 was not part
+ * of Pieces 1–3 and there is no download backend to wire a button to, so
+ * none is shown; the section says so once instead of faking one. The legacy
+ * "Model import / download" section below is untouched.
+ */
+@Composable
+private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindState) {
+    // First Model screen visit: refresh grant state, scan, suggestion, and
+    // the migration prompt. Runs once per entry into this section.
+    LaunchedEffect(Unit) { model.refreshSharedStore() }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { model.adoptSharedStore(it) }
+    }
+    var confirmLoad by remember { mutableStateOf<SharedModelInfo?>(null) }
+    Text("Shared model folder", style = MaterialTheme.typography.titleMedium)
+    when {
+        state.sharedFolderName == null && !state.sharedGrantLost -> {
+            Text("Your Sovereign apps share one model folder so you download each model once. Pick Documents (recommended) and we'll create a hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
+            Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder") }
+            Text("Without a shared folder there is nowhere to load a shared model from. Models are never downloaded into this app privately.")
+        }
+        state.sharedGrantLost -> {
+            Text("Access to the shared model folder was revoked (or app data was cleared). Pick the folder again to restore it. Models are never downloaded into this app privately.")
+            Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder again") }
+        }
+        else -> {
+            Text("Shared folder: ${state.sharedFolderName} / $SHARED_GGUF_FOLDER_NAME")
+            Text("Models in this folder are shared with your other Sovereign apps; each model is downloaded once.")
+            if (state.sharedModels.isEmpty()) {
+                Text("No GGUF models in the shared folder yet.")
+            } else {
+                state.sharedModels.forEach { info ->
+                    Text("${info.name} • ${formatSharedBytes(info.bytes)} • ${info.quant} • ${formatSharedParams(info.paramsB)}\n${info.file}")
+                    when {
+                        !info.recognized -> Text("Unrecognized file: listed only, never suggested or loaded.")
+                        state.sharedLoadedModel == info.file -> {
+                            Text("Loaded from the shared folder • GGUF native tokenizer")
+                            TextButton(enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                        }
+                        info.verified || info.file !in state.sharedUnconfirmedFiles -> {
+                            // Verified, or known to a catalog/index (the loader
+                            // verifies against that hash): load directly.
+                            if (info.verified) {
+                                Text("Verified • SHA-256 ${info.sha256}")
+                                TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            } else if (SharedGgufIndex.isValidSha256(info.sha256)) {
+                                Text("Not marked verified • SHA-256 ${info.sha256}")
+                                TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            } else {
+                                Text("Load unavailable: this file could not be hashed, so it cannot be verified. Rescan to try again.")
+                            }
+                        }
+                        else -> {
+                            Text("Not verified • SHA-256 ${info.sha256}")
+                            TextButton(enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
+                        }
+                    }
+                }
+            }
+            state.sharedSuggestion?.let { suggestion ->
+                Text("Suggestion", style = MaterialTheme.typography.titleMedium)
+                if (suggestion.fits) {
+                    val size = suggestion.info?.bytes ?: suggestion.catalog?.approxBytes ?: 0L
+                    val name = suggestion.info?.name ?: suggestion.catalog?.name ?: "Unknown model"
+                    Text("Suggested: $name • ${formatSharedBytes(size)} • expected RAM ${formatSharedBytes(suggestion.expectedRamBytes)}")
+                    Text(suggestion.reason)
+                    if (suggestion.info == null) {
+                        Text("This model is not in the shared folder yet. Downloading into the shared folder is not built yet (spec §7 follow-up); a model placed here by another Sovereign app appears after Rescan.")
+                    }
+                } else {
+                    Text("No model fits this device.")
+                    Text(suggestion.reason)
+                }
+            }
+            Row {
+                TextButton(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Change folder") }
+                TextButton(enabled = !state.busy, onClick = { model.refreshSharedStore() }) { Text("Rescan") }
+            }
+            Text("Picking a different parent creates a second $SHARED_GGUF_FOLDER_NAME folder; Documents keeps all Sovereign apps on the same one.")
+        }
+    }
+    state.sharedMigrationPlan?.let { plan ->
+        val choices = remember(plan) { mutableStateMapOf<String, MigrationChoice>() }
+        Text("Move legacy models to the shared folder?", style = MaterialTheme.typography.titleMedium)
+        Text("These models live in this app's private folder. Moving copies each one into the shared folder, verifies the copy, then deletes the original. A model you skip stays where it is.")
+        plan.candidates.forEach { candidate ->
+            val choice = choices[candidate.file.absolutePath]
+            Text("${candidate.name} • ${formatSharedBytes(candidate.bytes)}${if (candidate.alreadyInSharedFolder) " • already in the shared folder" else ""}")
+            Row {
+                TextButton(enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.MOVE }) {
+                    Text(if (choice == MigrationChoice.MOVE) "✓ Move" else "Move")
+                }
+                TextButton(enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.SKIP }) {
+                    Text(if (choice == MigrationChoice.SKIP) "✓ Skip" else "Skip")
+                }
+            }
+        }
+        Row {
+            Button(enabled = !state.busy && choices.isNotEmpty(),
+                onClick = { model.runSharedMigration(plan, choices.toMap(), moveAll = false) }) { Text("Apply choices") }
+            TextButton(enabled = !state.busy,
+                onClick = { model.runSharedMigration(plan, emptyMap(), moveAll = true) }) { Text("Move all") }
+            TextButton(enabled = !state.busy, onClick = { model.dismissSharedMigration() }) { Text("Decide later") }
+        }
+    }
+    if (state.sharedMigrationResults.isNotEmpty()) {
+        Text("Migration results", style = MaterialTheme.typography.titleMedium)
+        state.sharedMigrationResults.forEach { outcome ->
+            Text(when (outcome) {
+                is MigrationOutcome.Moved -> "Moved ${outcome.candidate.name} to the shared folder; original deleted."
+                is MigrationOutcome.SkippedAlreadyShared -> "${outcome.candidate.name} was already in the shared folder; the private copy was left in place."
+                is MigrationOutcome.Declined -> "Kept ${outcome.candidate.name} in the private folder."
+                is MigrationOutcome.Failed -> "${outcome.candidate.name}: ${outcome.reason}"
+            })
+        }
+        TextButton(onClick = { model.dismissSharedMigrationResults() }) { Text("Dismiss") }
+    }
+    confirmLoad?.let { info ->
+        AlertDialog(onDismissRequest = { confirmLoad = null },
+            title = { Text("Load an unverified model?") },
+            text = { Text("${info.file} is not in any catalog or index. Its SHA-256 is ${info.sha256}. Load it only if you obtained this file from a source you trust.") },
+            confirmButton = {
+                TextButton(onClick = { model.loadSharedModel(info, confirmedSha256 = info.sha256); confirmLoad = null }) { Text("Load anyway") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLoad = null }) { Text("Cancel") } })
+    }
+}
+
+private fun formatSharedBytes(bytes: Long): String = when {
+    bytes < 0 -> "unknown size"
+    bytes < 1024L * 1024 -> "$bytes bytes"
+    bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+    else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+}
+
+private fun formatSharedParams(paramsB: Double): String =
+    if (paramsB > 0) String.format(Locale.US, "%.1fB params", paramsB) else "params unknown"
