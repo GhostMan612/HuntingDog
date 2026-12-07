@@ -3,8 +3,9 @@
 
 """Tests for the android-vault gate: crash classification, retry policy, logcat capture.
 
-The sample outputs are shaped on real CI logs (runs #78, #84, #87, #89):
-a passing run, a test failure, an assumption violation, and a process crash.
+The sample outputs are shaped on real CI logs (runs #78, #84, #87, #89, #117):
+a passing run, a test failure, an assumption violation, a process crash,
+and a run with ignored (@Ignore'd) tests.
 """
 
 import contextlib
@@ -55,6 +56,19 @@ OK (48 tests)
 INSTRUMENTATION_CODE: -1
 """
 
+# Run #117 shape (PR #30): two @Ignore'd device tests report -3 (IGNORED)
+# with an empty stream — they never ran — while the other 51 tests pass.
+# -3 is not a failure (AOSP IInstrumentationResultParser.StatusCodes.IGNORED).
+IGNORED_OUTPUT = """INSTRUMENTATION_STATUS: test=sharedModelLoadsViaFdAndGeneratesWithNoPrivateCopy
+INSTRUMENTATION_STATUS_CODE: -3
+INSTRUMENTATION_STATUS: test=legacyModelMovesOnceAndNeverReprompts
+INSTRUMENTATION_STATUS_CODE: -3
+INSTRUMENTATION_STATUS: test=meshSecretOutboundRejectedAndReceivedPinsStayEncrypted
+INSTRUMENTATION_STATUS_CODE: 0
+OK (53 tests)
+INSTRUMENTATION_CODE: -1
+"""
+
 # Run #87 shape: the process dies mid-run, no summary line.
 CRASH_OUTPUT = """INSTRUMENTATION_STATUS: test=meshSecretOutboundRejectedAndReceivedPinsStayEncrypted
 INSTRUMENTATION_STATUS_CODE: 1
@@ -98,10 +112,32 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
     def test_instrumentation_failed_marker_is_test_failure(self):
         self.assertEqual(OUTCOME_TEST_FAILURE, classify_instrumentation_output("INSTRUMENTATION_FAILED: boom\n"))
 
-    def test_negative_status_codes_1_2_3_are_test_failures(self):
-        for code in ("-1", "-2", "-3"):
+    def test_negative_status_codes_1_and_2_are_test_failures(self):
+        for code in ("-1", "-2"):
             output = f"INSTRUMENTATION_STATUS_CODE: {code}\nOK (47 tests)\n"
             self.assertEqual(OUTCOME_TEST_FAILURE, classify_instrumentation_output(output), code)
+
+    def test_ignored_status_code_3_with_ok_is_success(self):
+        # Run #117: the only negative codes are the two -3s of @Ignore'd
+        # tests; the run still proves success.
+        self.assertEqual(OUTCOME_SUCCESS, classify_instrumentation_output(IGNORED_OUTPUT, 35))
+        # The OK count is the runner's total either way (53 total, 51 ran);
+        # the -3 handling must not depend on which count it prints.
+        self.assertEqual(
+            OUTCOME_SUCCESS,
+            classify_instrumentation_output(IGNORED_OUTPUT.replace("OK (53 tests)", "OK (51 tests)"), 35),
+        )
+
+    def test_ignored_without_ok_is_not_success(self):
+        # -3 alone proves nothing: no OK line means the run did not complete.
+        self.assertEqual(
+            OUTCOME_INCOMPLETE,
+            classify_instrumentation_output("INSTRUMENTATION_STATUS_CODE: -3\n"),
+        )
+
+    def test_ignored_does_not_mask_a_real_failure(self):
+        output = IGNORED_OUTPUT.replace("INSTRUMENTATION_STATUS_CODE: 0\n", "INSTRUMENTATION_STATUS_CODE: -2\n", 1)
+        self.assertEqual(OUTCOME_TEST_FAILURE, classify_instrumentation_output(output, 35))
 
     def test_assumption_violation_with_ok_is_not_success(self):
         self.assertEqual(OUTCOME_ASSUMPTION_VIOLATION, classify_instrumentation_output(ASSUMPTION_OUTPUT))
@@ -125,7 +161,9 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
 
     def test_pass_fail_matches_old_gate_for_every_sample(self):
         # The retry change must not alter pass/fail for any non-crash shape:
-        # success exactly when the old gate would have passed.
+        # success exactly when the old gate would have passed — except the
+        # -3 (ignored) shape, which is the one deliberate divergence, covered
+        # by test_ignored_tests_are_the_one_deliberate_divergence_from_old_gate.
         samples = [
             PASS_OUTPUT,
             "OK (35 tests)\n",
@@ -144,6 +182,13 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
                 old_passes = not old_gate_fails(output, 35)
                 new_passes = classify_instrumentation_output(output, 35) == OUTCOME_SUCCESS
                 self.assertEqual(old_passes, new_passes)
+
+    def test_ignored_tests_are_the_one_deliberate_divergence_from_old_gate(self):
+        # The old gate failed any -[1-4]; the new gate passes a run whose
+        # only negative codes are -3 (run #117, PR #30: two @Ignore'd device
+        # tests, 51 passed). Every other sample above still matches the old gate.
+        self.assertTrue(old_gate_fails(IGNORED_OUTPUT, 35))
+        self.assertEqual(OUTCOME_SUCCESS, classify_instrumentation_output(IGNORED_OUTPUT, 35))
 
 
 class ShouldRetryInstrumentationTest(unittest.TestCase):
