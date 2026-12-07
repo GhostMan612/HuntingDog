@@ -88,6 +88,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         withContext(Dispatchers.IO) {
             runCatching {
                 UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight))
+            }.onFailure { failure ->
+                model.reportUiPreferencesSaveFailure(failure.message?.take(160) ?: "unknown error")
             }
         }
     }
@@ -116,6 +118,13 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     }
     // Sensors stay tab-gated in their own effect: they run on Map / Settings /
     // Vault and while the Mesh sheet is open, and stop on other tabs.
+    // Merge note: main's K4 LaunchedEffect re-applied all three flags on tab
+    // change; it is subsumed here — this effect re-applies sensors on tab
+    // change, and hound/mesh need no re-application (lifecycle-only per
+    // A-P2-12 above; re-applying the same lifecycle value would be a no-op).
+    // K4's cost note stands: keeping discovery alive across tab hops costs
+    // radio/battery; whether keep-vs-kill is right is a Moto G device
+    // decision for Glenn.
     DisposableEffect(owner, model, tab, meshSheet) {
         fun sync() {
             model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
@@ -292,6 +301,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         telemetry.solunar?.let { solar -> item { Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.") } }
                         item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
                         item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
+                        state.uiPreferencesError?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error) } }
                         item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
                         item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
                         item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }

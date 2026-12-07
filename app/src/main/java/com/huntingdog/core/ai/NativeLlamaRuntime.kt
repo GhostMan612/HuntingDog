@@ -17,13 +17,16 @@ object NativeLlamaJni {
     external fun nativeLoad(modelPath: String, contextTokens: Int, threads: Int): Long
 
     @JvmStatic
-    external fun nativeTokenize(handle: Long, text: String): IntArray
+    external fun nativeTokenize(handle: Long, text: String): IntArray?
 
     @JvmStatic
     external fun nativeReplaceStaticPrefix(handle: Long, tokens: IntArray): Long
 
     @JvmStatic
-    external fun nativeComplete(handle: Long, prompt: String, maxOutputTokens: Int): NativeReply
+    external fun nativeComplete(handle: Long, prompt: String, maxOutputTokens: Int): NativeReply?
+
+    @JvmStatic
+    external fun nativeAbort(handle: Long)
 
     @JvmStatic
     external fun nativeUnload(handle: Long)
@@ -53,6 +56,7 @@ class NativeLlamaRuntime : LlamaRuntimeBridge {
         val current = handle
         if (current == 0L) throw IllegalStateException("Native model is not loaded")
         NativeLlamaJni.nativeTokenize(current, text)
+            ?: throw IllegalStateException("Native tokenisation failed for this prompt")
     }
 
     override suspend fun load(modelPath: String, contextTokens: Int) {
@@ -80,11 +84,21 @@ class NativeLlamaRuntime : LlamaRuntimeBridge {
         val current = handle
         if (current == 0L) throw IllegalStateException("Native model is not loaded")
         val reply = NativeLlamaJni.nativeComplete(current, prompt, maxOutputTokens)
+            ?: throw IllegalStateException("model could not process this prompt")
         lastCompletePrefillMs = reply.prefillMs
         LlamaReply(reply.text, reply.prefillMs, reply.prefixReused)
     }
 
+    override fun requestAbort() {
+        // No lock: the point is to reach an in-flight nativeComplete that is
+        // itself holding the lock. The native side checks this flag on every
+        // generation step, so unload() (below) only waits for the current step.
+        val current = handle
+        if (current != 0L) runCatching { NativeLlamaJni.nativeAbort(current) }
+    }
+
     override suspend fun unload() {
+        requestAbort()
         synchronized(lock) { unloadLocked() }
     }
 

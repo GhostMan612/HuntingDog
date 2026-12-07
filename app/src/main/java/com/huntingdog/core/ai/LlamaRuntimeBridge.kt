@@ -12,6 +12,11 @@ interface LlamaRuntimeBridge : HoundTokenizer {
     suspend fun replaceStaticPrefix(tokens: IntArray)
     suspend fun complete(prompt: String, maxOutputTokens: Int): LlamaReply
     suspend fun unload()
+
+    // Best-effort abort for an in-flight generation. The default is a no-op
+    // for runtimes without native work (e.g. UnavailableLlamaRuntime and test
+    // fakes); NativeLlamaRuntime forwards it to the JNI abort flag.
+    fun requestAbort() = Unit
 }
 
 class UnavailableLlamaRuntime : LlamaRuntimeBridge {

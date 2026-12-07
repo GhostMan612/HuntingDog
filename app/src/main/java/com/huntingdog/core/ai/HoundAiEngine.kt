@@ -16,7 +16,6 @@ sealed interface HoundToolCall {
 
 data class HoundResponse(
     val text: String,
-    val toolCalls: List<HoundToolCall> = emptyList(),
     val prefillMs: Long = 0L,
     val nativePrefillMeasured: Boolean = false,
     val prefixReused: Boolean = false,

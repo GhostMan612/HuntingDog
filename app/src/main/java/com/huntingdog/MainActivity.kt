@@ -6,6 +6,7 @@ package com.huntingdog
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // P3-e: keep vault pins, mesh QR packs and recon plans out of the
+        // recents screenshot / screen recording surface. Device check needed:
+        // recon/QR camera flows must still work with the flag set (Moto G).
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         handleVerification(intent)
         setContent { HuntingDogApp(verification = verification.value) }
     }

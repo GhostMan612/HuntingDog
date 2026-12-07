@@ -3,8 +3,11 @@
 
 package com.huntingdog.ui
 
-import android.util.AtomicFile
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 data class UiSettings(val darkTheme: Boolean = true, val redLight: Boolean = false)
 
@@ -29,26 +32,52 @@ object UiPreferences {
         return UiSettings(darkTheme = dark, redLight = redLight)
     }
 
+    // Plain java.io on purpose: no android.util.AtomicFile, so load()/save() are
+    // JVM-testable. The on-disk contract is the same as AtomicFile's — a base
+    // file plus a ".bak" holding the previous committed version — and load()
+    // falls back to the backup when the base file is missing, unreadable, or
+    // contains no recognisable setting (a torn/corrupt write). decode() stays
+    // lenient for partial content; only load() decides a file is unusable.
     fun load(directory: File): UiSettings {
-        val file = AtomicFile(File(directory, FILE_NAME))
-        val backup = file.baseFile.parentFile?.let { File(it, file.baseFile.name + ".bak") }
-        if (!file.baseFile.exists() && backup?.exists() != true) return UiSettings()
-        return try {
-            decode(file.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-        } catch (_: Exception) {
-            UiSettings()
-        }
+        val base = File(directory, FILE_NAME)
+        val backup = File(directory, "$FILE_NAME.bak")
+        val baseText = readFileOrNull(base)
+        if (baseText != null && hasKnownKey(baseText)) return decode(baseText)
+        val backupText = readFileOrNull(backup)
+        if (backupText != null && hasKnownKey(backupText)) return decode(backupText)
+        return UiSettings()
+    }
+
+    private fun hasKnownKey(text: String): Boolean = text.lineSequence().any { line ->
+        val key = line.substringBefore('=').trim()
+        key == "dark" || key == "redLight"
+    }
+
+    private fun readFileOrNull(file: File): String? = try {
+        if (!file.isFile) null else file.readBytes().toString(Charsets.UTF_8)
+    } catch (_: Exception) {
+        null
     }
 
     fun save(directory: File, settings: UiSettings) {
-        val file = AtomicFile(File(directory, FILE_NAME))
-        val output = file.startWrite()
+        val base = File(directory, FILE_NAME)
+        val backup = File(directory, "$FILE_NAME.bak")
+        val temp = File.createTempFile("ui_preferences-", ".tmp", directory)
         try {
-            output.write(encode(settings).toByteArray(Charsets.UTF_8))
-            output.flush()
-            file.finishWrite(output)
+            FileOutputStream(temp).use { out ->
+                out.write(encode(settings).toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (base.isFile) {
+                Files.move(base.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            try {
+                Files.move(temp.toPath(), base.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), base.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } catch (failure: Exception) {
-            runCatching { file.failWrite(output) }
+            temp.delete()
             throw failure
         }
     }
