@@ -3,12 +3,17 @@
 
 package com.huntingdog.ui
 
+import android.net.http.SslError
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -113,6 +118,23 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                 ) {
                     if (request?.isForMainFrame == true) offlineError = true
                 }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorData: WebResourceResponse?
+                ) {
+                    if (request?.isForMainFrame == true) offlineError = true
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?
+                ) {
+                    handler?.cancel()
+                    offlineError = true
+                }
             }
         }
     }
@@ -175,22 +197,30 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
-                if (offlineError) {
-                    Column(
-                        Modifier.fillMaxSize().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab.")
-                        TextButton(onClick = {
-                            offlineError = false
-                            webViewRef?.reload()
-                        }) { Text("Retry") }
-                    }
-                } else {
+                Box(Modifier.fillMaxSize()) {
                     AndroidView(
                         factory = { webViewRef = webView; webView },
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (offlineError) {
+                        Column(
+                            Modifier.fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab.")
+                            TextButton(onClick = {
+                                offlineError = false
+                                val target = currentUrl
+                                if (DnrUrlPolicy.isAllowed(target)) {
+                                    webViewRef?.loadUrl(target)
+                                } else {
+                                    webViewRef?.reload()
+                                }
+                            }) { Text("Retry") }
+                        }
+                    }
                 }
             }
         }

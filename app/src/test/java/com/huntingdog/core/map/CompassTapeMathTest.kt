@@ -28,6 +28,16 @@ class CompassTapeMathTest {
         assertEquals(111_195.0, meters, 300.0)
     }
 
+    @Test fun haversineAntipodalPointsAreFinite() {
+        val meters = CompassTapeMath.haversineDistanceMeters(0.0, 0.0, 0.0, 180.0)
+        assertTrue(meters.isFinite())
+        assertEquals(20_015_086.8, meters, 300.0)
+    }
+
+    @Test fun smoothingWithNaNAlphaKeepsCurrentHeading() {
+        assertEquals(359.0, CompassTapeMath.smoothHeadingDegrees(359.0, 1.0, Double.NaN), tolerance)
+    }
+
     @Test fun relativeBearingWrapsAcrossNorth() {
         assertEquals(20.0, CompassTapeMath.relativeBearingDegrees(350.0, 10.0), tolerance)
         assertEquals(-20.0, CompassTapeMath.relativeBearingDegrees(10.0, 350.0), tolerance)

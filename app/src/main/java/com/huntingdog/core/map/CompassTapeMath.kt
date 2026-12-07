@@ -39,7 +39,8 @@ object CompassTapeMath {
         val toRad = Math.toRadians(toLat)
         val a = sin(dLat / 2) * sin(dLat / 2) +
             cos(fromRad) * cos(toRad) * sin(dLon / 2) * sin(dLon / 2)
-        val c = 2 * atan2(sqrt(a), sqrt(1.0 - a))
+        val clampedA = a.coerceIn(0.0, 1.0)
+        val c = 2 * atan2(sqrt(clampedA), sqrt(1.0 - clampedA))
         return EARTH_RADIUS_METERS * c
     }
 
@@ -51,6 +52,7 @@ object CompassTapeMath {
     }
 
     fun smoothHeadingDegrees(currentDeg: Double, targetDeg: Double, alpha: Double): Double {
+        if (!alpha.isFinite()) return normalizeDegrees(currentDeg)
         val clampedAlpha = alpha.coerceIn(0.0, 1.0)
         val current = normalizeDegrees(currentDeg)
         val target = normalizeDegrees(targetDeg)

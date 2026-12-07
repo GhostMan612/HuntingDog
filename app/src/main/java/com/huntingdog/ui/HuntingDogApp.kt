@@ -8,8 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,6 +113,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var tab by rememberSaveable { mutableStateOf("Map") }
     var meshSheet by remember { mutableStateOf(false) }
     var settingsDrawerOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = settingsDrawerOpen) { settingsDrawerOpen = false }
     var dnrUrl by remember { mutableStateOf<String?>(null) }
     var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
     var survivalMenuExpanded by remember { mutableStateOf(false) }
@@ -424,6 +427,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 Box(
                     Modifier.fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.45f))
+                        .semantics { contentDescription = "Close Settings" }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -470,7 +474,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         telemetry.solunar?.let { solar ->
                             Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
                         }
-                        Row { Text("Dark theme"); Switch(dark, { dark = it }) }
+                        Row(Modifier.toggleable(value = dark) { dark = it }) { Text("Dark theme"); Switch(dark, { dark = it }) }
                         Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) }
                         state.uiPreferencesError?.let { error ->
                             Text(error, color = MaterialTheme.colorScheme.error)

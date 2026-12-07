@@ -25,8 +25,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.huntingdog.core.map.CompassTapeMath
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.recon.ReconWaypoint
@@ -38,6 +40,18 @@ private data class TapeMarker(
     val distanceMeters: Double,
     val color: Color,
     val focused: Boolean
+)
+
+private data class TapeBearing(
+    val bearingDeg: Double,
+    val distanceMeters: Double,
+    val color: Color,
+    val pinId: String?
+)
+
+private val CARDINAL_ANGLES = listOf(
+    0 to "N", 45 to "NE", 90 to "E", 135 to "SE",
+    180 to "S", 225 to "SW", 270 to "W", 315 to "NW"
 )
 
 @Composable
@@ -54,46 +68,51 @@ fun TacticalCompassTape(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val surface = MaterialTheme.colorScheme.surface
     val heading = CompassTapeMath.normalizeDegrees(if (headingDeg.isFinite()) headingDeg else 0.0)
-    val markers = remember(userLocation, pins, reconWaypoints, heading) {
+    val tapePath = remember { Path() }
+    val bearings = remember(userLocation, pins, reconWaypoints) {
         if (userLocation == null) {
             emptyList()
         } else {
-            val pinMarkers = pins.mapNotNull { pin ->
-                val bearing = CompassTapeMath.initialBearingDegrees(
-                    userLocation.lat, userLocation.lon, pin.lat, pin.lon
-                )
-                TapeMarker(
-                    relativeDeg = CompassTapeMath.relativeBearingDegrees(heading, bearing),
+            val pinBearings = pins.mapNotNull { pin ->
+                TapeBearing(
+                    bearingDeg = CompassTapeMath.initialBearingDegrees(
+                        userLocation.lat, userLocation.lon, pin.lat, pin.lon
+                    ),
                     distanceMeters = CompassTapeMath.haversineDistanceMeters(
                         userLocation.lat, userLocation.lon, pin.lat, pin.lon
                     ),
                     color = pinTypeColor(pin.type),
-                    focused = pin.id == focusedPinId
+                    pinId = pin.id
                 )
             }
-            val reconMarkers = reconWaypoints.mapNotNull { waypoint ->
-                val bearing = CompassTapeMath.initialBearingDegrees(
-                    userLocation.lat, userLocation.lon, waypoint.lat, waypoint.lon
-                )
-                TapeMarker(
-                    relativeDeg = CompassTapeMath.relativeBearingDegrees(heading, bearing),
+            val reconBearings = reconWaypoints.mapNotNull { waypoint ->
+                TapeBearing(
+                    bearingDeg = CompassTapeMath.initialBearingDegrees(
+                        userLocation.lat, userLocation.lon, waypoint.lat, waypoint.lon
+                    ),
                     distanceMeters = CompassTapeMath.haversineDistanceMeters(
                         userLocation.lat, userLocation.lon, waypoint.lat, waypoint.lon
                     ),
                     color = Color(0xFFFF9800),
-                    focused = false
+                    pinId = null
                 )
             }
-            pinMarkers + reconMarkers
+            pinBearings + reconBearings
+        }
+    }
+    val markers = remember(bearings, heading, focusedPinId) {
+        bearings.map { bearing ->
+            TapeMarker(
+                relativeDeg = CompassTapeMath.relativeBearingDegrees(heading, bearing.bearingDeg),
+                distanceMeters = bearing.distanceMeters,
+                color = bearing.color,
+                focused = bearing.pinId != null && bearing.pinId == focusedPinId
+            )
         }
     }
     val focusedMarker = markers.firstOrNull { it.focused }
         ?: markers.filter { CompassTapeMath.isWithinFov(it.relativeDeg) }
             .minByOrNull { kotlin.math.abs(it.relativeDeg) }
-    val cardinalAngles = listOf(
-        0 to "N", 45 to "NE", 90 to "E", 135 to "SE",
-        180 to "S", 225 to "SW", 270 to "W", 315 to "NW"
-    )
     val tickColor = onSurface.copy(alpha = 0.75f)
     val labelColor = onSurface
     Column(
@@ -134,7 +153,7 @@ fun TacticalCompassTape(
                     val centerY = size.height - 20.dp.toPx()
                     if (CompassTapeMath.isWithinFov(marker.relativeDeg)) {
                         val x = centerX + marker.relativeDeg.toFloat() * pxPerDeg
-                        drawDiamond(Offset(x, centerY), markerSize, marker.color)
+                        drawDiamond(Offset(x, centerY), markerSize, marker.color, tapePath)
                         if (marker.focused) {
                             drawCircle(
                                 color = marker.color.copy(alpha = 0.45f),
@@ -146,17 +165,18 @@ fun TacticalCompassTape(
                     } else if (marker.focused) {
                         val edgeX = if (marker.relativeDeg < 0) 8.dp.toPx() else widthPx - 8.dp.toPx()
                         val direction = if (marker.relativeDeg < 0) -1f else 1f
-                        val chevron = Path().apply {
+                        tapePath.reset()
+                        tapePath.apply {
                             moveTo(edgeX + direction * 6.dp.toPx(), centerY)
                             lineTo(edgeX - direction * 4.dp.toPx(), centerY - 6.dp.toPx())
                             lineTo(edgeX - direction * 4.dp.toPx(), centerY + 6.dp.toPx())
                             close()
                         }
-                        drawPath(chevron, color = marker.color)
+                        drawPath(tapePath, color = marker.color)
                     }
                 }
             }
-            cardinalAngles.forEach { (angle, label) ->
+            CARDINAL_ANGLES.forEach { (angle, label) ->
                 val relative = CompassTapeMath.relativeBearingDegrees(heading, angle.toDouble())
                 if (CompassTapeMath.isWithinFov(relative)) {
                     Text(
@@ -164,10 +184,11 @@ fun TacticalCompassTape(
                         style = MaterialTheme.typography.labelMedium,
                         color = labelColor,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.offset(
-                            x = (xForRelative(relative) - 10.dp).coerceAtLeast(0.dp),
-                            y = 0.dp
-                        )
+                        modifier = Modifier.offset {
+                            val maxX = maxOf(0f, (tapeWidthDp - 20.dp).toPx())
+                            val xPx = (xForRelative(relative) - 10.dp).toPx().coerceIn(0f, maxX)
+                            IntOffset(xPx.roundToInt(), 0)
+                        }
                     )
                 }
             }
@@ -201,13 +222,14 @@ private fun pinTypeColor(type: PinType): Color = when (type) {
     else -> Color(0xFFA5D6A7)
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDiamond(center: Offset, radius: Float, color: Color) {
-    val diamond = Path().apply {
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDiamond(center: Offset, radius: Float, color: Color, path: Path) {
+    path.reset()
+    path.apply {
         moveTo(center.x, center.y - radius)
         lineTo(center.x + radius, center.y)
         lineTo(center.x, center.y + radius)
         lineTo(center.x - radius, center.y)
         close()
     }
-    drawPath(diamond, color = color)
+    drawPath(path, color = color)
 }
