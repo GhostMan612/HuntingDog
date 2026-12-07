@@ -139,8 +139,11 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
         output = IGNORED_OUTPUT.replace("INSTRUMENTATION_STATUS_CODE: 0\n", "INSTRUMENTATION_STATUS_CODE: -2\n", 1)
         self.assertEqual(OUTCOME_TEST_FAILURE, classify_instrumentation_output(output, 35))
 
-    def test_assumption_violation_with_ok_is_not_success(self):
-        self.assertEqual(OUTCOME_ASSUMPTION_VIOLATION, classify_instrumentation_output(ASSUMPTION_OUTPUT))
+    # Plan A (#24): a -4 assumption violation is tolerated — the run passes
+    # (see classify_instrumentation_output). The pre-Plan-A gate returned
+    # OUTCOME_ASSUMPTION_VIOLATION here; this test pins the tolerance.
+    def test_assumption_violation_with_ok_is_tolerated_on_plan_a(self):
+        self.assertEqual(OUTCOME_SUCCESS, classify_instrumentation_output(ASSUMPTION_OUTPUT))
 
     def test_process_crash_marker_is_crash(self):
         self.assertEqual(OUTCOME_PROCESS_CRASH, classify_instrumentation_output(CRASH_OUTPUT))
@@ -162,8 +165,12 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
     def test_pass_fail_matches_old_gate_for_every_sample(self):
         # The retry change must not alter pass/fail for any non-crash shape:
         # success exactly when the old gate would have passed — except the
-        # -3 (ignored) shape, which is the one deliberate divergence, covered
-        # by test_ignored_tests_are_the_one_deliberate_divergence_from_old_gate.
+        # -3 (ignored) shape, covered by
+        # test_ignored_tests_are_a_deliberate_divergence_from_old_gate, and
+        # the -4 (assumption) shape, which Plan A (#24) tolerates: the new
+        # gate passes where the old gate failed. That deviation is pinned by
+        # test_assumption_violation_with_ok_is_tolerated_on_plan_a above.
+        # ASSUMPTION_OUTPUT is deliberately excluded from the samples below.
         samples = [
             PASS_OUTPUT,
             "OK (35 tests)\n",
@@ -172,7 +179,6 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
             FAILURE_OUTPUT,
             "INSTRUMENTATION_FAILED: boom\n",
             "INSTRUMENTATION_STATUS_CODE: -2\nOK (47 tests)\n",
-            ASSUMPTION_OUTPUT,
             CRASH_OUTPUT,
             CRASH_CODE_ONLY_OUTPUT,
             PASS_OUTPUT + "INSTRUMENTATION_CODE: 0\n",
@@ -183,7 +189,7 @@ class ClassifyInstrumentationOutputTest(unittest.TestCase):
                 new_passes = classify_instrumentation_output(output, 35) == OUTCOME_SUCCESS
                 self.assertEqual(old_passes, new_passes)
 
-    def test_ignored_tests_are_the_one_deliberate_divergence_from_old_gate(self):
+    def test_ignored_tests_are_a_deliberate_divergence_from_old_gate(self):
         # The old gate failed any -[1-4]; the new gate passes a run whose
         # only negative codes are -3 (run #117, PR #30: two @Ignore'd device
         # tests, 51 passed). Every other sample above still matches the old gate.
