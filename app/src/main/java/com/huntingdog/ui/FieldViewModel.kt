@@ -327,7 +327,23 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 launch { repository.pins.collect { pins -> mutable.update { it.copy(pins = pins) } } }
                 launch { repository.journal.collect { journal -> mutable.update { it.copy(journal = journal) } } }
                 launch { repository.tracks.collect { tracks -> mutable.update { it.copy(tracks = tracks) } } }
-                launch { repository.meshPeers.collect { peers -> meshMutable.update { it.copy(peers = peers) } } }
+                launch {
+                    repository.meshPeers.collect { peers ->
+                        meshMutable.update { state ->
+                            // Plan A (A-P2-13): peer selection lives here, not in a
+                            // remember(state.peers) in the sheet. Initialise once to
+                            // the first peer; fall back to the first peer only when
+                            // the selected id disappears from the list.
+                            val selected = when {
+                                peers.isEmpty() -> ""
+                                state.selectedPeerId.isBlank() -> peers.first().peerId
+                                peers.none { it.peerId == state.selectedPeerId } -> peers.first().peerId
+                                else -> state.selectedPeerId
+                            }
+                            state.copy(peers = peers, selectedPeerId = selected)
+                        }
+                    }
+                }
                 launch { repository.meshLedger.collect { ledger -> meshMutable.update { it.copy(ledger = ledger) } } }
                 launch {
                     repository.droneMissions.collect { missions ->
@@ -568,6 +584,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshMutable.update { it.copy(message = "Paired ${peer.displayName}. Fingerprint ${peer.fingerprint}.") }
     }
 
+    // Plan A (A-P2-13): the sheet calls this instead of keeping its own selection.
+    fun selectMeshPeer(peerId: String) {
+        if (meshMutable.value.peers.none { it.peerId == peerId }) return
+        meshMutable.update { it.copy(selectedPeerId = peerId) }
+    }
+
     fun createMeshText(peerId: String, text: String) = meshAction {
         val peer = meshPeer(peerId)
         createMeshBytes(meshService.create(TextMessagePayload(text.trim()), peer), peerId)
@@ -597,7 +619,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 peer
             ),
-            peerId
+            peerId,
+            // Plan A (P1#1): the operation itself must say so when the SOS carries
+            // no coordinates — the adjacent sheet label alone was not enough.
+            note = if (hasFix) null else "This SOS pack carries no GPS coordinates — no fresh fix was available when it was created."
         )
     }
 
@@ -614,19 +639,32 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun createMeshBytes(bytes: ByteArray, peerId: String) {
+    private fun createMeshBytes(bytes: ByteArray, peerId: String, note: String? = null) {
         pendingMeshBytes = bytes.copyOf()
         meshMutable.update {
             it.copy(
                 generatedPack = QrPinPackCodec.encodeText(bytes),
                 generatedForPeerId = peerId,
-                message = "Encrypted signed packet created. Show/copy the QR pack text or send it by a discovered radio."
+                message = "Encrypted signed packet created. Show/copy the QR pack text or send it by a discovered radio." +
+                    (note?.let { " $it" } ?: "")
             )
         }
     }
 
-    fun receiveMeshPacket(text: String) = meshAction {
-        processIncomingPacket(text)
+    // Plan A (A-P1-2): manual/QR receive goes through the same serial
+    // incomingQueue as the radio path, instead of the meshAction busy-drop that
+    // silently discarded a pack scanned while any mesh operation was in flight.
+    // A full queue (64 deep) is the only drop left, and it says so.
+    fun receiveMeshPacket(text: String) {
+        if (!incomingQueue.tryOffer(text)) {
+            meshMutable.update {
+                it.copy(message = "Mesh receive is busy — try again. The packet was not recorded; nothing was reset.")
+            }
+            return
+        }
+        meshMutable.update {
+            it.copy(message = "Packet queued for verification. It will be recorded in the encrypted mesh ledger once verified.")
+        }
     }
 
     fun startMeshDiscovery(bearers: Set<MeshBearer>) {

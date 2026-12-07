@@ -373,10 +373,12 @@ class AndroidMeshTransport(
     private var gattServer: BluetoothGattServer? = null
     private val bleSendGate = BleSendGate()
     private var discoveryTimeoutJob: Job? = null
-    // Plan C (P1#3 / A-P1-3): set when the Wi-Fi listener bind fails and
-    // cleared on the next startWifiServer() attempt. discoverPeers success
-    // must not mark Wi-Fi active while this is set. Written on the IO server
-    // job, read on Main — @Volatile for the same reason as generation.
+    // Plan C (P1#3 / A-P1-3) — Plan A added the same field for the same
+    // item; unified into this single declaration. Set when the Wi-Fi
+    // listener bind fails and cleared on the next startWifiServer() attempt.
+    // discoverPeers success must not mark Wi-Fi active while this is set.
+    // Written on the IO server job, read on Main — @Volatile for the same
+    // reason as generation.
     @Volatile
     private var wifiListenerFailed = false
     // Plan C (A-P3-7): set when ensureGattServer() fails; the
@@ -517,6 +519,7 @@ class AndroidMeshTransport(
                 })
             }.onFailure {
                 closeWifiChannel(channel)
+
             }
             wifiChannel = null
         } else if (channel != null) {
@@ -535,6 +538,10 @@ class AndroidMeshTransport(
             wifiReceiver = null
             wifiServerSocket = null
             wifiServerJob = null
+            // Plan A (A-P1-3, merge): reset on stop as well as on the next
+            // startWifiServer() attempt (main) — the flag is only meaningful
+            // while discovery is running.
+            wifiListenerFailed = false
             bleAddressByAdvertisedKey.clear()
         }
         bleReassemblyBuffer.clear()
@@ -790,7 +797,7 @@ class AndroidMeshTransport(
                 }
 
                 override fun onFailure(reason: Int) {
-                    if (generation == currentGeneration) {
+                    if (generation == currentGeneration && !wifiListenerFailed) {
                         messageMutable.value = "Wi-Fi Direct discovery failed with code $reason. QR packs remain available."
                     }
                 }
@@ -1110,22 +1117,36 @@ class AndroidMeshTransport(
             // UNCHANGED here — bind scope and pre-auth are Glenn's threat-model
             // call, not this plan's. What this plan does fix is the silence:
             // a bind failure is now surfaced and Wi-Fi is never marked active.
+            // Plan A (A-P1-3, merge): retry once — a stale socket may still be
+            // releasing the port — then surface the failure; Wi-Fi Direct is
+            // never added to activeBearers while the listener is down. The
+            // message reaches MeshSheet through capabilityMessage /
+            // transportMessage.
             val serverGeneration = generation
-            val server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull()
-            if (server == null) {
-                // Plan C (P1#3 / A-P1-3): surface the bind failure and do not
-                // mark the bearer active. discoverPeers may already have
-                // succeeded (or succeed later) — remove the bearer either way,
-                // and the onSuccess handler checks wifiListenerFailed before
-                // adding it.
-                wifiListenerFailed = true
-                if (generation == serverGeneration) {
-                    activeMutable.value = activeMutable.value - MeshBearer.WIFI_DIRECT
-                    messageMutable.value = wifiBindFailureMessage()
+            var server: ServerSocket? = null
+            var attempts = 0
+            while (server == null && attempts < 2) {
+                server = runCatching { ServerSocket(WIFI_PORT) }.getOrNull()
+                if (server == null) {
+                    attempts++
+                    if (attempts < 2) {
+                        delay(500)
+                    } else {
+                        // Plan C (P1#3 / A-P1-3): surface the bind failure and do not
+                        // mark the bearer active. discoverPeers may already have
+                        // succeeded (or succeed later) — remove the bearer either way,
+                        // and the onSuccess handler checks wifiListenerFailed before
+                        // adding it.
+                        wifiListenerFailed = true
+                        if (generation == serverGeneration) {
+                            activeMutable.value = activeMutable.value - MeshBearer.WIFI_DIRECT
+                            messageMutable.value = wifiBindFailureMessage()
+                        }
+                    }
                 }
-                return@launch
             }
-            wifiServerSocket = server
+            val bound = server ?: return@launch
+            wifiServerSocket = bound
             val permits = Semaphore(WIFI_MAX_HANDLERS)
             try {
                 while (currentCoroutineContext().isActive) {
@@ -1134,7 +1155,7 @@ class AndroidMeshTransport(
                     // accept-wait permanently held one of the 4 permits and
                     // only 3 handlers could ever run.
                     val socket = try {
-                        server.accept()
+                        bound.accept()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -1157,8 +1178,8 @@ class AndroidMeshTransport(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } finally {
-                runCatching { server.close() }
-                if (wifiServerSocket === server) wifiServerSocket = null
+                runCatching { bound.close() }
+                if (wifiServerSocket === bound) wifiServerSocket = null
             }
         }
     }

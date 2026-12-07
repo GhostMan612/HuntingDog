@@ -8,9 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SensorsForegroundTest {
-    @Test fun sensorsRunOnMapAndSettings() {
+    @Test fun sensorsRunOnMapSettingsAndVault() {
         assertTrue(sensorsActiveForTab("Map", meshSheetOpen = false))
         assertTrue(sensorsActiveForTab("Settings", meshSheetOpen = false))
+        // Plan A (P1#1): sensors start when the Vault tab opens, not only when the
+        // Mesh sheet opens, so a cold fix has time to arrive before an SOS is made.
+        assertTrue(sensorsActiveForTab("Vault", meshSheetOpen = false))
     }
 
     @Test fun sensorsRunWhileMeshSheetIsOpenOnAnyTab() {
@@ -20,7 +23,6 @@ class SensorsForegroundTest {
     }
 
     @Test fun sensorsStayOffOnOtherTabsWithoutSheet() {
-        assertFalse(sensorsActiveForTab("Vault", meshSheetOpen = false))
         assertFalse(sensorsActiveForTab("Atlas", meshSheetOpen = false))
         assertFalse(sensorsActiveForTab("Survival", meshSheetOpen = false))
     }
