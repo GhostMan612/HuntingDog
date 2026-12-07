@@ -35,6 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +53,7 @@ import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Tune
 import com.huntingdog.ui.ai.AnimatedHoundOrb
 import com.huntingdog.ui.ai.HoundOrbMode
 import com.huntingdog.ui.ai.HoundOrbSheet
@@ -62,7 +64,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
@@ -153,11 +155,19 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         exportGpx = null
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            "Hunting Dog • Map",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
-        )
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Hunting Dog • Map",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
+            }
+        }
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -189,18 +199,6 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 modifier = Modifier.fillMaxWidth()
             )
             FieldStatusStrip(telemetry, shadowed = true) { model.sensors.refreshPermissions() }
-            Text(
-                if (layerMode == MapLayerMode.OFFLINE) {
-                    if (pack == null) "Offline layers: no tile pack installed. Local markers only."
-                    else "Offline: ${pack.name}"
-                } else {
-                    "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
-                },
-                style = MaterialTheme.typography.bodySmall.merge(
-                    TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
-                ),
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp)
-            )
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Top
@@ -267,7 +265,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         }
         Column(
-            Modifier.align(Alignment.BottomStart).padding(12.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (state.pins.isEmpty()) {
@@ -275,18 +273,41 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     "Long-press the map or use Drop pin. New pins are private.",
                     style = MaterialTheme.typography.bodySmall.merge(
                         TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
-                    )
+                    ),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-            Button(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
-            Button(onClick = { toolsSheet = true }) { Text("Map tools") }
-        }
-        Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
-                .semantics { contentDescription = "Open Hound Voice Orb" }
-                .clickable { houndSheet = true }
-        ) {
-            AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 76.dp)
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.Center),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
+                    Button(onClick = { toolsSheet = true }) { Text("Map tools") }
+                }
+                Box(
+                    Modifier.align(Alignment.Center)
+                        .semantics { contentDescription = "Open Hound Voice Orb" }
+                        .clickable { houndSheet = true }
+                ) {
+                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp)
+                }
+            }
+            Text(
+                if (layerMode == MapLayerMode.OFFLINE) {
+                    if (pack == null) "Offline layers: no tile pack installed. Local markers only."
+                    else "Offline: ${pack.name}"
+                } else {
+                    "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
+                },
+                style = MaterialTheme.typography.bodySmall.merge(
+                    TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
+                ),
+                textAlign = TextAlign.End,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         }
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }

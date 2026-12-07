@@ -181,12 +181,18 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, topBar = {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                IconButton(onClick = { settingsDrawerOpen = true }) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
+            // The Map tab carries its own settings button in the
+            // "Hunting Dog • Map" banner (MapScreen), so the app bar stays
+            // empty there. Other tabs keep the Tune button (plus the
+            // right-edge swipe that opens settings).
+            if (tab != "Map") {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    IconButton(onClick = { settingsDrawerOpen = true }) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
+                    }
                 }
             }
         }, bottomBar = {
@@ -205,7 +211,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding))
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding).statusBarsPadding(), onOpenSettings = { settingsDrawerOpen = true })
             else LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)

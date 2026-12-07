@@ -20,9 +20,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -60,6 +62,18 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize:
             repeatMode = RepeatMode.Restart
         ),
         label = "houndOrbPhase"
+    )
+    // Slow second hand: drives the idle halo pulse and the counter-orbiting
+    // dot, so the hound never sits still even at rest.
+    val slowTransition = rememberInfiniteTransition(label = "houndOrbSlow")
+    val slowPhase by slowTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "houndOrbSlowPhase"
     )
     Canvas(modifier.size(orbSize)) {
         val center = Offset(size.width / 2f, size.height / 2f)
@@ -125,9 +139,36 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize:
                     center = center,
                     style = Stroke(width = 2.dp.toPx())
                 )
+                // Slow halo pulse: a second ring breathing out and fading.
+                drawCircle(
+                    color = secondary.copy(alpha = (1f - slowPhase) * 0.28f),
+                    radius = base * (0.66f + 0.30f * slowPhase),
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                // Counter-orbiting dot: drifts the opposite way from the
+                // THINKING orbit, so the idle hound never sits still.
+                val counterAngle = Math.toRadians((-slowPhase * 360f).toDouble())
+                val counterRadius = base * 0.84f
+                drawCircle(
+                    color = secondary.copy(alpha = 0.55f),
+                    radius = 3.5.dp.toPx(),
+                    center = Offset(
+                        center.x + counterRadius * cos(counterAngle).toFloat(),
+                        center.y + counterRadius * sin(counterAngle).toFloat()
+                    )
+                )
             }
         }
         val head = base * 0.52f * scale
+        // Idle blink: the eyes dip shut once per cycle. Idle sway: the head
+        // drifts a degree either way so the hound looks alive at rest.
+        // Both are IDLE-only; the other modes keep their own motion.
+        val blinkDip = if (mode == HoundOrbMode.IDLE) {
+            (1f - abs(phase - 0.04f) / 0.04f).coerceIn(0f, 1f)
+        } else 0f
+        val eyeScale = 1f - 0.85f * blinkDip
+        val sway = if (mode == HoundOrbMode.IDLE) sin(phase * 2f * PI.toFloat()) * 1.5f else 0f
         fun point(x: Float, y: Float) = Offset(center.x + x * head, center.y + y * head)
         val corners = listOf(
             -0.72f to -0.62f, -0.38f to -0.34f, -0.3f to -0.55f, 0.3f to -0.55f,
@@ -141,9 +182,11 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize:
             }
             close()
         }
-        drawPath(silhouette, color = primary)
-        drawCircle(color = surface, radius = head * 0.11f, center = point(-0.27f, -0.02f))
-        drawCircle(color = surface, radius = head * 0.11f, center = point(0.27f, -0.02f))
-        drawCircle(color = surface, radius = head * 0.12f, center = point(0f, 0.34f))
+        rotate(degrees = sway, pivot = center) {
+            drawPath(silhouette, color = primary)
+            drawCircle(color = surface, radius = head * 0.11f * eyeScale, center = point(-0.27f, -0.02f))
+            drawCircle(color = surface, radius = head * 0.11f * eyeScale, center = point(0.27f, -0.02f))
+            drawCircle(color = surface, radius = head * 0.12f, center = point(0f, 0.34f))
+        }
     }
 }
