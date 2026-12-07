@@ -156,7 +156,10 @@ object SharedGgufLoaderLogic {
             version = index.version,
             updatedAt = verifiedAt,
             updatedBy = updatedBy,
-            models = rest + entry
+            models = rest + entry,
+            // Leases ride along untouched: a verification write-back must
+            // never drop another app's lease (spec D13).
+            leases = index.leases
         )
     }
 }
@@ -194,7 +197,14 @@ class SharedGgufLoader internal constructor(
     private val readIndex: () -> SharedModelsIndex,
     private val markVerified: (SharedModelInfo, String) -> Unit,
     private val catalog: List<SharedCatalogEntry>,
-    private val runtime: LlamaRuntimeBridge
+    private val runtime: LlamaRuntimeBridge,
+    /**
+     * Deletion-guard lease refresh (spec D13): invoked once per successful
+     * open, after the native load succeeds. Defaults to a no-op so existing
+     * unit-test harnesses keep compiling; production wires the index
+     * write-back in [create].
+     */
+    private val refreshLease: (SharedModelInfo) -> Unit = {}
 ) {
     /** A shared model loaded via the fd path. [fdPath] is `/proc/self/fd/<n>`. */
     data class LoadedSharedModel(val info: SharedModelInfo, val sha256: String, val fdPath: String)
@@ -262,6 +272,11 @@ class SharedGgufLoader internal constructor(
         }
         open = fd
         loadedModelInfo = info
+        // The model is open: refresh this app's deletion-guard lease for
+        // it (spec D13 — on open only, never on scan or download). Best
+        // effort, like the verification write-back: a failed lease write
+        // must not fail a successful load.
+        runCatching { refreshLease(info) }
         return LoadedSharedModel(info, allowed.sha256, fd.fdPath)
     }
 
@@ -315,6 +330,9 @@ class SharedGgufLoader internal constructor(
                 markVerified = { info, sha256 ->
                     markVerifiedInIndex(appContext, store, info, sha256)
                 },
+                refreshLease = { info ->
+                    refreshLeaseInIndex(appContext, store, info)
+                },
                 catalog = SharedModelCatalog.entries,
                 runtime = runtime
             )
@@ -356,6 +374,24 @@ class SharedGgufLoader internal constructor(
             val now = Instant.now().toString()
             val updated = SharedGgufLoaderLogic.withVerifiedEntry(
                 store.readIndex(), info, sha256, now, context.packageName
+            )
+            runCatching { store.writeIndex(updated) }
+        }
+
+        /**
+         * Refreshes this app's deletion-guard lease for [info] (spec D13):
+         * one lease per (package, file), `last_open` = now. Runs on model
+         * open only — never on scan or download. Best effort, like the
+         * verification write-back: a failed lease write must not fail a
+         * successful load.
+         */
+        private fun refreshLeaseInIndex(
+            context: Context,
+            store: SharedGgufStore,
+            info: SharedModelInfo
+        ) {
+            val updated = SharedGgufIndex.withLease(
+                store.readIndex(), context.packageName, info.file, Instant.now()
             )
             runCatching { store.writeIndex(updated) }
         }

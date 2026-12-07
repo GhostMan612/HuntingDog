@@ -625,10 +625,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
      * [SharedGgufMigration.execute] would fail every move with the original
      * kept. Only the shared fields are replaced, so a message set by another
      * action is never clobbered by a late scan.
+     *
+     * Grant-recovery (spec D11) runs first: when app data was cleared but
+     * the OS still holds the persisted grant, it is recovered silently here
+     * instead of re-prompting. The rescan-rebuild (spec D12) runs when the
+     * scan found files the index has no entry for, or entries for files no
+     * longer on disk: the index is rebuilt from disk truth so a lost entry
+     * stays metadata, never a lost model.
      */
     fun refreshSharedStore() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
+                runCatching { sharedStore.recoverGrant() }
                 val hasGrant = sharedStore.hasGrant()
                 val grantLost = sharedStore.grantLost()
                 val folderName = if (hasGrant) {
@@ -651,10 +659,25 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 // hash (spec §11). Computed here so the UI never has to guess
                 // whether the loader will ask — it shows the dialog exactly
                 // for these files, and loads the rest directly.
-                val index = if (hasGrant) {
+                val storedIndex = if (hasGrant) {
                     runCatching { sharedStore.readIndex() }.getOrDefault(SharedModelsIndex())
                 } else {
                     SharedModelsIndex()
+                }
+                val index = if (hasGrant && models.isNotEmpty()) {
+                    val indexMissesDisk = models.any { info ->
+                        SharedGgufIndex.isValidSha256(info.sha256) &&
+                            storedIndex.models.none { it.sha256.equals(info.sha256, ignoreCase = true) }
+                    } || storedIndex.models.any { entry ->
+                        models.none { it.file.equals(entry.file, ignoreCase = true) }
+                    }
+                    if (indexMissesDisk) {
+                        runCatching { sharedStore.rebuildIndex(models) }.getOrNull() ?: storedIndex
+                    } else {
+                        storedIndex
+                    }
+                } else {
+                    storedIndex
                 }
                 val unconfirmed = models
                     .filter { info ->
@@ -762,6 +785,47 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     /** Dismisses the migration results list. */
     fun dismissSharedMigrationResults() {
         mindMutable.update { it.copy(sharedMigrationResults = emptyList()) }
+    }
+
+    /**
+     * Starts the guarded shared-model delete (spec D13): runs the guard
+     * check against the current scan and raises the prompt it requires —
+     * a live lease names the leasing app, a sole copy names the file.
+     * Nothing is deleted here; the dialog's confirm calls [deleteSharedModel].
+     */
+    fun requestSharedDeletion(info: SharedModelInfo) = houndAction {
+        val scanned = mind.value.sharedModels
+        val check = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.checkSharedDeletion(info, scanned) }.getOrNull()
+        } ?: return@houndAction
+        mindMutable.update { it.copy(sharedDeletionPending = SharedDeletionPending(info, check)) }
+    }
+
+    /**
+     * Deletes the shared model after the user confirmed the D13 prompt.
+     * The file, its index entry, and its leases are removed; the scan is
+     * refreshed afterwards so the deletion shows up immediately.
+     */
+    fun deleteSharedModel(info: SharedModelInfo) = houndAction {
+        val deleted = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.deleteSharedFile(info.file) }.getOrDefault(false)
+        }
+        mindMutable.update {
+            it.copy(
+                sharedDeletionPending = null,
+                message = if (deleted) {
+                    "Deleted ${info.file} from the shared folder."
+                } else {
+                    "Could not delete ${info.file} — it may already be gone."
+                }
+            )
+        }
+        refreshSharedStore()
+    }
+
+    /** Dismisses the shared-model deletion prompt without deleting. */
+    fun dismissSharedDeletion() {
+        mindMutable.update { it.copy(sharedDeletionPending = null) }
     }
 
     /** Scan + suggestion only, without touching the migration prompt. */

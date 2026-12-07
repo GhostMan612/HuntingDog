@@ -9,6 +9,7 @@ import com.huntingdog.core.ai.MigrationOutcome
 import com.huntingdog.core.ai.MigrationPlan
 import com.huntingdog.core.ai.ModelTransferProgress
 import com.huntingdog.core.ai.PersonaStack
+import com.huntingdog.core.ai.SharedDeletionPending
 import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.core.ai.SharedSuggestion
 
@@ -43,6 +44,8 @@ data class HoundMindState(
     /** Pending one-time migration prompt, or null when there is nothing to ask about. */
     val sharedMigrationPlan: MigrationPlan? = null,
     val sharedMigrationResults: List<MigrationOutcome> = emptyList(),
+    /** Pending shared-model deletion prompt (spec D13), or null when nothing is asked. */
+    val sharedDeletionPending: SharedDeletionPending? = null,
     val transfer: ModelTransferProgress? = null,
     val response: HoundResponse? = null,
     val message: String = "Offline deterministic tools are available to entitled users. Load a verified GGUF model for native inference."

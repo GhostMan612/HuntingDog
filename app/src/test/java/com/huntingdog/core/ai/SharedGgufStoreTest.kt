@@ -112,22 +112,263 @@ class SharedGgufStoreTest {
     @Test fun grantStoreRoundTripThroughRealFiles() {
         val dir = tempFolder.newFolder()
         assertNull(SharedGgufGrantStore.load(dir))
-        SharedGgufGrantStore.save(dir, TREE_URI)
-        assertEquals(TREE_URI, SharedGgufGrantStore.load(dir))
-        SharedGgufGrantStore.save(dir, OTHER_TREE_URI)
-        assertEquals(OTHER_TREE_URI, SharedGgufGrantStore.load(dir))
+        SharedGgufGrantStore.save(dir, SharedGgufGrantStore.StoredGrant(TREE_URI, FOLDER_DOC_ID))
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(TREE_URI, FOLDER_DOC_ID),
+            SharedGgufGrantStore.load(dir)
+        )
+        SharedGgufGrantStore.save(dir, SharedGgufGrantStore.StoredGrant(OTHER_TREE_URI))
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(OTHER_TREE_URI, null),
+            SharedGgufGrantStore.load(dir)
+        )
         SharedGgufGrantStore.clear(dir)
         assertNull(SharedGgufGrantStore.load(dir))
     }
 
+    @Test fun grantStoreOldOneLineFileDecodesWithoutFolderId() {
+        // Pre-D10 files hold only the tree URI: the folder is re-adopted
+        // by name on next resolve, and the ID is stored then.
+        val dir = tempFolder.newFolder()
+        java.io.File(dir, SharedGgufGrantStore.FILE_NAME).writeText("$TREE_URI\n", Charsets.UTF_8)
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(TREE_URI, null),
+            SharedGgufGrantStore.load(dir)
+        )
+    }
+
     @Test fun grantStoreDecodeRejectsGarbage() {
-        assertEquals(TREE_URI, SharedGgufGrantStore.decode("$TREE_URI\n"))
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(TREE_URI, null),
+            SharedGgufGrantStore.decode("$TREE_URI\n")
+        )
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(TREE_URI, FOLDER_DOC_ID),
+            SharedGgufGrantStore.decode("$TREE_URI\n$FOLDER_DOC_ID\n")
+        )
+        // A bad second line degrades to "no folder ID", not "no grant".
+        assertEquals(
+            SharedGgufGrantStore.StoredGrant(TREE_URI, null),
+            SharedGgufGrantStore.decode("$TREE_URI\nnot a doc id\n")
+        )
         assertNull(SharedGgufGrantStore.decode(null))
         assertNull(SharedGgufGrantStore.decode(""))
         assertNull(SharedGgufGrantStore.decode("not a uri"))
         assertNull(SharedGgufGrantStore.decode("file:///sdcard/Documents"))
         assertEquals("", SharedGgufGrantStore.encode(null))
-        assertEquals("", SharedGgufGrantStore.encode("   "))
+        assertEquals("", SharedGgufGrantStore.encode(SharedGgufGrantStore.StoredGrant("   ")))
+        assertEquals(TREE_URI, SharedGgufGrantStore.encode(SharedGgufGrantStore.StoredGrant(TREE_URI)))
+        assertEquals(
+            "$TREE_URI\n$FOLDER_DOC_ID",
+            SharedGgufGrantStore.encode(SharedGgufGrantStore.StoredGrant(TREE_URI, FOLDER_DOC_ID))
+        )
+    }
+
+    @Test fun folderDocumentIdValidation() {
+        assertTrue(SharedGgufGrantStore.isValidFolderDocumentId(FOLDER_DOC_ID))
+        assertTrue(SharedGgufGrantStore.isValidFolderDocumentId("primary:Documents"))
+        assertFalse(SharedGgufGrantStore.isValidFolderDocumentId(null))
+        assertFalse(SharedGgufGrantStore.isValidFolderDocumentId(""))
+        assertFalse(SharedGgufGrantStore.isValidFolderDocumentId("has space"))
+        assertFalse(SharedGgufGrantStore.isValidFolderDocumentId("has\ttab"))
+    }
+
+    // ---- convergence hint (spec D9) ----
+
+    @Test fun canonicalInitialUriPointsAtDocumentsDotSovereignGgufs() {
+        assertEquals(
+            "content://com.android.externalstorage.documents/document/primary%3ADocuments%2F.Sovereign_GGUFs",
+            SharedGgufStoreLogic.canonicalFolderInitialUriString()
+        )
+    }
+
+    // ---- document IDs (spec D10) ----
+
+    @Test fun documentIdOfTreeAndDocumentUris() {
+        assertEquals("primary:Documents", SharedGgufStoreLogic.documentIdOf(TREE_URI))
+        assertEquals(
+            "primary:Documents/.Sovereign_GGUFs",
+            SharedGgufStoreLogic.documentIdOf(
+                "content://com.android.externalstorage.documents/tree/primary%3ADocuments/document/primary%3ADocuments%2F.Sovereign_GGUFs"
+            )
+        )
+        assertEquals(
+            "primary:Documents/.Sovereign_GGUFs",
+            SharedGgufStoreLogic.documentIdOf(
+                SharedGgufStoreLogic.canonicalFolderInitialUriString()
+            )
+        )
+        assertNull(SharedGgufStoreLogic.documentIdOf(null))
+        assertNull(SharedGgufStoreLogic.documentIdOf(""))
+        assertNull(SharedGgufStoreLogic.documentIdOf("content://com.example.provider/other"))
+        assertNull(SharedGgufStoreLogic.documentIdOf("not a uri"))
+    }
+
+    @Test fun buildDocumentUriUsingTreeRoundTrips() {
+        val built = SharedGgufStoreLogic.buildDocumentUriUsingTree(TREE_URI, FOLDER_DOC_ID)
+        assertEquals(
+            "content://com.android.externalstorage.documents/tree/primary%3ADocuments/document/primary%3ADocuments%2F.Sovereign_GGUFs",
+            built
+        )
+        assertEquals(FOLDER_DOC_ID, SharedGgufStoreLogic.documentIdOf(built))
+        assertNull(SharedGgufStoreLogic.buildDocumentUriUsingTree("not a uri", FOLDER_DOC_ID))
+        assertNull(SharedGgufStoreLogic.buildDocumentUriUsingTree(TREE_URI, ""))
+    }
+
+    @Test fun percentEncodeDecodeRoundTrip() {
+        val id = "primary:Documents/.Sovereign_GGUFs"
+        assertEquals("primary%3ADocuments%2F.Sovereign_GGUFs", SharedGgufStoreLogic.percentEncode(id))
+        assertEquals(id, SharedGgufStoreLogic.percentDecode(SharedGgufStoreLogic.percentEncode(id)))
+        assertEquals("plain", SharedGgufStoreLogic.percentDecode("plain"))
+        assertEquals("a+b", SharedGgufStoreLogic.percentDecode("a+b")) // '+' stays '+'
+    }
+
+    @Test fun resolveByIdWinsOverNameLookup() {
+        // The folder was renamed: the parent no longer has a child with the
+        // canonical name, but the document ID still resolves it — no second
+        // empty folder is created.
+        val renamed = FakeNode("my-models", isDirectory = true)
+        val parent = FakeNode("Documents", isDirectory = true)
+        val result = SharedGgufStoreLogic.resolveStoreFolderById(
+            FOLDER_DOC_ID,
+            resolveById = { if (it == FOLDER_DOC_ID) renamed else null },
+            parent = parent
+        )
+        assertSame(renamed, result.folder)
+        assertTrue(result.adopted)
+        assertTrue(result.resolvedById)
+        assertEquals(0, parent.createCalls)
+    }
+
+    @Test fun resolveByIdFallsBackToNameWhenIdMisses() {
+        val existing = FakeNode(SHARED_GGUF_FOLDER_NAME, isDirectory = true)
+        val parent = FakeNode("Documents", isDirectory = true, children = mutableListOf(existing))
+        val result = SharedGgufStoreLogic.resolveStoreFolderById(
+            FOLDER_DOC_ID,
+            resolveById = { null }, // ID no longer resolves (folder moved out of the tree)
+            parent = parent
+        )
+        assertSame(existing, result.folder)
+        assertTrue(result.adopted)
+        assertFalse(result.resolvedById)
+        assertEquals(0, parent.createCalls)
+    }
+
+    @Test fun resolveByIdFallsBackToNameWhenIdPointsAtAFile() {
+        val blocker = FakeNode("not-a-folder", isDirectory = false)
+        val existing = FakeNode(SHARED_GGUF_FOLDER_NAME, isDirectory = true)
+        val parent = FakeNode("Documents", isDirectory = true, children = mutableListOf(existing))
+        val result = SharedGgufStoreLogic.resolveStoreFolderById(
+            FOLDER_DOC_ID,
+            resolveById = { blocker },
+            parent = parent
+        )
+        assertSame(existing, result.folder)
+        assertFalse(result.resolvedById)
+    }
+
+    @Test fun resolveByIdWithNoStoredIdUsesNameLookup() {
+        val parent = FakeNode("Documents", isDirectory = true)
+        val result = SharedGgufStoreLogic.resolveStoreFolderById(null, { null }, parent)
+        assertNotNull(result.folder)
+        assertFalse(result.adopted)
+        assertFalse(result.resolvedById)
+        assertEquals(1, parent.createCalls)
+    }
+
+    // ---- grant recovery (spec D11) ----
+
+    @Test fun recoveryCandidateRequiresExactlyOnePersistedTree() {
+        // Stored URI present: nothing to recover.
+        assertNull(SharedGgufStoreLogic.recoveryCandidate(TREE_URI, listOf(TREE_URI)))
+        // No stored URI, one persisted tree: recover it.
+        assertEquals(TREE_URI, SharedGgufStoreLogic.recoveryCandidate(null, listOf(TREE_URI)))
+        assertEquals(TREE_URI, SharedGgufStoreLogic.recoveryCandidate("", listOf(TREE_URI)))
+        // None persisted: re-prompt.
+        assertNull(SharedGgufStoreLogic.recoveryCandidate(null, emptyList()))
+        // Two persisted trees: ambiguous, never guess.
+        assertNull(
+            SharedGgufStoreLogic.recoveryCandidate(null, listOf(TREE_URI, OTHER_TREE_URI))
+        )
+        // A single-file (document) grant does not count as a tree grant.
+        assertNull(
+            SharedGgufStoreLogic.recoveryCandidate(
+                null,
+                listOf("content://com.android.externalstorage.documents/document/primary%3ADocuments%2Ffile.gguf")
+            )
+        )
+    }
+
+    // ---- deletion-guard check (spec D13) ----
+
+    private fun scannedInfo(file: String, sha256: String) = SharedModelInfo(
+        file = file, name = file, arch = "qwen3", quant = "Q4_K_M", paramsB = 0.8,
+        paramsSource = "header", bytes = 596_000_000, sha256 = sha256,
+        verified = true, source = SharedModelSource.BOTH, recognized = true
+    )
+
+    private val checkNow = java.time.Instant.parse("2026-12-07T00:00:00Z")
+
+    @Test fun checkDeletionAllowedWhenAnotherCopyExists() {
+        val check = SharedGgufStoreLogic.checkDeletion(
+            SharedModelsIndex(),
+            "a.gguf", SHA_A,
+            listOf(scannedInfo("a.gguf", SHA_A), scannedInfo("a-copy.gguf", SHA_A)),
+            checkNow
+        )
+        assertEquals(SharedDeletionCheck.Allowed, check)
+    }
+
+    @Test fun checkDeletionBlockedByLiveLeaseNamingPackages() {
+        val index = SharedModelsIndex(
+            leases = listOf(
+                SharedModelLease("com.other", "a.gguf", "2026-12-06T00:00:00Z"),
+                SharedModelLease("com.huntingdog", "a.gguf", "2026-12-06T00:00:00Z")
+            )
+        )
+        val check = SharedGgufStoreLogic.checkDeletion(
+            index, "a.gguf", SHA_A,
+            listOf(scannedInfo("a.gguf", SHA_A), scannedInfo("a-copy.gguf", SHA_A)),
+            checkNow
+        )
+        // A live lease blocks even when another copy exists.
+        assertEquals(
+            SharedDeletionCheck.BlockedByLease(listOf("com.huntingdog", "com.other")),
+            check
+        )
+    }
+
+    @Test fun checkDeletionStaleLeaseDoesNotBlock() {
+        val index = SharedModelsIndex(
+            leases = listOf(
+                SharedModelLease("com.other", "a.gguf", "2026-10-01T00:00:00Z") // stale
+            )
+        )
+        val check = SharedGgufStoreLogic.checkDeletion(
+            index, "a.gguf", SHA_A,
+            listOf(scannedInfo("a.gguf", SHA_A), scannedInfo("a-copy.gguf", SHA_A)),
+            checkNow
+        )
+        assertEquals(SharedDeletionCheck.Allowed, check)
+    }
+
+    @Test fun checkDeletionSoleCopyNeedsConfirmation() {
+        val check = SharedGgufStoreLogic.checkDeletion(
+            SharedModelsIndex(), "a.gguf", SHA_A,
+            listOf(scannedInfo("a.gguf", SHA_A)),
+            checkNow
+        )
+        assertEquals(SharedDeletionCheck.ConfirmOnlyCopy, check)
+    }
+
+    @Test fun checkDeletionUnknownHashIsSoleCopy() {
+        // No hash to prove another copy exists: confirm.
+        val check = SharedGgufStoreLogic.checkDeletion(
+            SharedModelsIndex(), "a.gguf", "",
+            listOf(scannedInfo("a.gguf", ""), scannedInfo("b.gguf", SHA_B)),
+            checkNow
+        )
+        assertEquals(SharedDeletionCheck.ConfirmOnlyCopy, check)
     }
 
     // ---- enumeration filtering ----
@@ -410,6 +651,7 @@ class SharedGgufStoreTest {
     private companion object {
         const val TREE_URI = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
         const val OTHER_TREE_URI = "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+        const val FOLDER_DOC_ID = "primary:Documents/.Sovereign_GGUFs"
         const val SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         const val SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }

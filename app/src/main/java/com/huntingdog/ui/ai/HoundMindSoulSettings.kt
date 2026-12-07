@@ -19,6 +19,7 @@ import com.huntingdog.core.ai.MigrationChoice
 import com.huntingdog.core.ai.MigrationOutcome
 import com.huntingdog.core.ai.PersonaStack
 import com.huntingdog.core.ai.SHARED_GGUF_FOLDER_NAME
+import com.huntingdog.core.ai.SharedDeletionCheck
 import com.huntingdog.core.ai.SharedGgufIndex
 import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.ui.FieldViewModel
@@ -132,19 +133,21 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
     // First Model screen visit: refresh grant state, scan, suggestion, and
     // the migration prompt. Runs once per entry into this section.
     LaunchedEffect(Unit) { model.refreshSharedStore() }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    // Spec D9: the picker opens at the canonical Documents/.Sovereign_GGUFs
+    // folder so every Sovereign app nudges the user to the same one.
+    val folderPicker = rememberLauncherForActivityResult(OpenSharedGgufTree()) { uri ->
         uri?.let { model.adoptSharedStore(it) }
     }
     var confirmLoad by remember { mutableStateOf<SharedModelInfo?>(null) }
     Text("Shared model folder", style = MaterialTheme.typography.titleMedium)
     when {
         state.sharedFolderName == null && !state.sharedGrantLost -> {
-            Text("Your Sovereign apps share one model folder so you download each model once. Pick Documents (recommended) and we'll create a hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
+            Text("Your Sovereign apps share one model folder — Documents/$SHARED_GGUF_FOLDER_NAME — so you download each model once. In the picker, pick Documents and we'll create or adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
             Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder") }
             Text("Without a shared folder there is nowhere to load a shared model from. Models are never downloaded into this app privately.")
         }
         state.sharedGrantLost -> {
-            Text("Access to the shared model folder was revoked (or app data was cleared). Pick the folder again to restore it. Models are never downloaded into this app privately.")
+            Text("Access to the shared model folder was revoked (or app data was cleared). Pick Documents again and we'll re-adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it. Models are never downloaded into this app privately.")
             Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder again") }
         }
         else -> {
@@ -179,6 +182,10 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                             TextButton(enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
                         }
                     }
+                    // Deletion guard (spec D13): the check runs first and
+                    // decides the prompt — a live lease or a sole copy is
+                    // never deleted silently.
+                    TextButton(enabled = !state.busy, onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
                 }
             }
             state.sharedSuggestion?.let { suggestion ->
@@ -247,6 +254,27 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 TextButton(onClick = { model.loadSharedModel(info, confirmedSha256 = info.sha256); confirmLoad = null }) { Text("Load anyway") }
             },
             dismissButton = { TextButton(onClick = { confirmLoad = null }) { Text("Cancel") } })
+    }
+    // Deletion guard (spec D13): the prompt wording comes from the check —
+    // a live lease names the leasing app, a sole copy names the file.
+    state.sharedDeletionPending?.let { pending ->
+        val info = pending.info
+        AlertDialog(onDismissRequest = { model.dismissSharedDeletion() },
+            title = { Text("Delete shared model?") },
+            text = {
+                Text(when (val check = pending.check) {
+                    is SharedDeletionCheck.BlockedByLease ->
+                        "${info.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. Delete it anyway? That app will have to download it again."
+                    SharedDeletionCheck.ConfirmOnlyCopy ->
+                        "${info.file} is the only copy of this model in the shared folder. Delete it? You will have to download it again."
+                    SharedDeletionCheck.Allowed ->
+                        "Delete ${info.file} from the shared folder? Another copy exists, so it can be downloaded again from the shared folder."
+                })
+            },
+            confirmButton = {
+                TextButton(onClick = { model.deleteSharedModel(info) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { model.dismissSharedDeletion() }) { Text("Cancel") } })
     }
 }
 

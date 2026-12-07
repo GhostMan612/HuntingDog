@@ -3,8 +3,18 @@
 
 package com.huntingdog.core.ai
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.decodeJsonElement
+import kotlinx.serialization.builtins.ListSerializer
 
 // Shared GGUF model store — contract types for the cross-repo spec (v1),
 // ~/workspace/shared-gguf-store/SPEC.md. One shared folder `.Sovereign_GGUFs`
@@ -40,8 +50,66 @@ data class SharedModelsIndex(
     val version: Int = 1,
     @SerialName("updated_at") val updatedAt: String = "",
     @SerialName("updated_by") val updatedBy: String = "",
-    val models: List<SharedModelEntry> = emptyList()
+    val models: List<SharedModelEntry> = emptyList(),
+    /**
+     * Deletion-guard leases (spec D13): one entry per (package, file),
+     * written/refreshed on model open. Additive field — old clients ignore
+     * it (`ignoreUnknownKeys = true`), and a missing or corrupt `leases`
+     * array decodes to an empty list (see [LenientLeaseListSerializer]),
+     * never a load failure.
+     */
+    @Serializable(with = LenientLeaseListSerializer::class)
+    val leases: List<SharedModelLease> = emptyList()
 )
+
+/**
+ * One deletion-guard lease (spec D13): [packageName] opened [file] most
+ * recently at [lastOpen] (ISO-8601 UTC, e.g. `Instant.now().toString()`).
+ * One lease per (package, file); refreshed on every open.
+ */
+@Serializable
+data class SharedModelLease(
+    @SerialName("package") val packageName: String,
+    val file: String, // bare filename, never a path
+    @SerialName("last_open") val lastOpen: String
+)
+
+/**
+ * Lenient decoder for the `leases` array (spec D13): a missing array, a
+ * non-array value, or a corrupt element decodes to "no leases" instead of
+ * failing the whole `models.json` parse — a corrupt guard must never nuke
+ * the model entries. Encoding is the plain list encoding.
+ */
+internal object LenientLeaseListSerializer : KSerializer<List<SharedModelLease>> {
+    private val delegate = ListSerializer(SharedModelLease.serializer())
+    override val descriptor: SerialDescriptor = SerialDescriptor("LenientLeaseList", delegate.descriptor)
+
+    override fun serialize(encoder: Encoder, value: List<SharedModelLease>) =
+        delegate.serialize(encoder, value)
+
+    override fun deserialize(decoder: Decoder): List<SharedModelLease> {
+        val jsonDecoder = decoder as? JsonDecoder ?: return emptyList()
+        val element = runCatching { jsonDecoder.decodeJsonElement() }.getOrNull() ?: return emptyList()
+        val array = element as? JsonArray ?: return emptyList()
+        val lenient = Json { ignoreUnknownKeys = true }
+        return array.mapNotNull {
+            runCatching { lenient.decodeFromJsonElement(SharedModelLease.serializer(), it) }.getOrNull()
+        }
+    }
+}
+
+/** Outcome of the deletion-guard check (spec D13) for one shared model file. */
+sealed interface SharedDeletionCheck {
+    /** No live lease and another copy exists in the folder: delete without prompting. */
+    data object Allowed : SharedDeletionCheck
+    /** A live lease exists: silent deletion is blocked — prompt, naming the file and [leasePackages]. */
+    data class BlockedByLease(val leasePackages: List<String>) : SharedDeletionCheck
+    /** No live lease, but this is the only copy in the folder: explicit confirmation naming the file. */
+    data object ConfirmOnlyCopy : SharedDeletionCheck
+}
+
+/** A pending shared-model deletion prompt: the file plus the guard check that decided its wording. */
+data class SharedDeletionPending(val info: SharedModelInfo, val check: SharedDeletionCheck)
 
 @Serializable
 data class SharedModelEntry(
