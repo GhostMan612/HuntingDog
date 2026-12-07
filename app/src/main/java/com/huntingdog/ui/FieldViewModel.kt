@@ -63,6 +63,9 @@ import com.huntingdog.core.map.readBytesBounded
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.core.sensors.FieldSensorRepository
 import java.io.File
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -162,6 +165,15 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     // can refuse non-commercial weight licences at download time.
     private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess,
         isProEdition = { BuildConfig.IS_PRO_EDITION })
+    // Shared-folder downloads (spec §7/D14): the legacy verified-download
+    // core rooted at a cache staging dir — never the private models dir.
+    // A verified staged file is copied into the shared folder and the
+    // staging copy deleted, so no private copy is ever retained.
+    private val sharedDownloadStore = GgufModelStore(
+        File(application.cacheDir, "shared-gguf-download"),
+        ::houndHardware, ::requireHoundAccess,
+        isProEdition = { BuildConfig.IS_PRO_EDITION }
+    )
     // Shared GGUF store (spec §2 D1–D3, §10): one SAF folder `.Sovereign_GGUFs`
     // inside a user-picked parent, shared with the other Sovereign apps. The
     // loader is wired into the engine with the SAME runtime instance the
@@ -649,10 +661,23 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
+                val hardware = houndHardware()
                 val suggestion = if (hasGrant) {
-                    runCatching { SharedModelSuggester.suggest(houndHardware(), models) }.getOrNull()
+                    runCatching { SharedModelSuggester.suggest(hardware, models) }.getOrNull()
                 } else {
                     null
+                }
+                // Missing-model scan (spec D14): the catalog diffed against
+                // the scan, with fit info per model from the suggester.
+                val missing = if (hasGrant) {
+                    SharedGgufStoreLogic.missingModels(SharedModelCatalog.entries, models) { entry ->
+                        SharedMissingFit(
+                            expectedRamBytes = SharedModelSuggester.estimatedRamBytes(entry.paramsB),
+                            fits = SharedModelSuggester.fitsDevice(hardware, entry.paramsB)
+                        )
+                    }
+                } else {
+                    emptyList()
                 }
                 // Unverified models unknown to any catalog/index: loading one
                 // needs an explicit user confirmation naming the file and its
@@ -693,7 +718,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     null
                 }
-                SharedStoreSnapshot(grantLost, folderName, models, suggestion, unconfirmed, plan)
+                SharedStoreSnapshot(grantLost, folderName, models, suggestion, missing, unconfirmed, plan)
             }
             mindMutable.update {
                 it.copy(
@@ -701,6 +726,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     sharedGrantLost = snapshot.grantLost,
                     sharedModels = snapshot.models,
                     sharedSuggestion = snapshot.suggestion,
+                    sharedMissingModels = snapshot.missingModels,
                     sharedUnconfirmedFiles = snapshot.unconfirmedFiles,
                     sharedMigrationPlan = snapshot.plan
                 )
@@ -760,6 +786,156 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshSharedStore()
+    }
+
+    /**
+     * Downloads a missing catalog model into the shared folder (spec §7/D14).
+     * Never auto-downloads: only the Model screen's per-model button calls
+     * this, after the user's tap (and the licence dialog). Order:
+     * free-space gate first (spec D6, 2× — the block message names the
+     * space needed and the space available), then the D13 lease check on
+     * an existing wrong file (a live lease blocks, naming the leasing
+     * app), then the verified legacy download into a cache staging dir,
+     * then — only after the staging download verifies — the old wrong
+     * file is cleared and the verified copy moved into the shared folder
+     * under the catalog name, the staging file deleted, and the index
+     * entry written. A failed download leaves the old file in place.
+     * [commercialOk] is the user's licence confirmation from the dialog;
+     * the Pro edition refuses a download without it (legacy licence gate).
+     */
+    fun downloadSharedModel(entry: SharedCatalogEntry, commercialOk: Boolean) = houndAction {
+        val expectedSha = entry.expectedSha256
+        if (entry.sourceUrl.isBlank() || expectedSha == null) {
+            mindMutable.update {
+                it.copy(message = "${entry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Use the manual download below with a URL and SHA-256 you verified.")
+            }
+            return@houndAction
+        }
+        val hardware = houndHardware()
+        when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, entry.approxBytes)) {
+            is SharedGgufStoreLogic.SharedDownloadSpaceCheck.Blocked -> {
+                mindMutable.update {
+                    it.copy(message = "Not enough free space to download ${entry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(entry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
+                }
+                return@houndAction
+            }
+            SharedGgufStoreLogic.SharedDownloadSpaceCheck.Allowed -> Unit
+        }
+        val scanned = mindMutable.value.sharedModels
+        val existing = scanned.firstOrNull { it.file.equals(entry.file, ignoreCase = true) }
+        if (existing != null) {
+            when (val check = sharedStore.checkSharedDeletion(existing, scanned)) {
+                is SharedDeletionCheck.BlockedByLease -> {
+                    mindMutable.update {
+                        it.copy(message = "${existing.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. The download is blocked until the lease goes stale (30 days without an open).")
+                    }
+                    return@houndAction
+                }
+                // A sole copy needs explicit confirmation (spec D13) — the
+                // download tap itself is that confirmation: it replaces
+                // the only copy with the verified publisher build.
+                else -> Unit
+            }
+        }
+        val spec = houndModelSpec(expectedSha, entry.approxBytes.toString(), entry.weightLicense, commercialOk)
+        val staged = runInterruptible {
+            sharedDownloadStore.download(spec, entry.sourceUrl) { progress ->
+                mindMutable.update { it.copy(transfer = progress) }
+            }
+        }
+        try {
+            if (existing != null) {
+                withContext(Dispatchers.IO) { sharedStore.deleteSharedFile(existing.file) }
+            }
+            val copied = runInterruptible { copyStagedIntoSharedFolder(staged, entry) }
+            if (!copied) {
+                mindMutable.update {
+                    it.copy(message = "Downloaded and verified ${entry.name}, but the copy into the shared folder failed. No partial file was left behind; check the folder grant and try again.")
+                }
+                return@houndAction
+            }
+            withContext(Dispatchers.IO) { writeSharedDownloadEntry(entry, staged.length()) }
+            mindMutable.update {
+                it.copy(message = "Downloaded ${entry.name} into the shared folder and verified it (${formatSharedDownloadBytes(staged.length())}).")
+            }
+        } finally {
+            runCatching { staged.delete() }
+        }
+        refreshSharedStore()
+    }
+
+    /**
+     * Copies a verified staged file into the shared folder under the
+     * catalog filename (spec §7): streams with a running SHA-256 and
+     * compares it to the expected hash — a mismatched copy is deleted and
+     * reported, never left in the folder. Returns true only when the copy
+     * is on disk with the right hash. The caller deletes the staging file
+     * either way. A same-name file must already have been cleared by the
+     * caller (after the D13 lease check); if one is found here, the copy
+     * is refused rather than silently suffixing the name.
+     */
+    private fun copyStagedIntoSharedFolder(staged: File, entry: SharedCatalogEntry): Boolean {
+        val expected = entry.expectedSha256 ?: return false
+        val folder = sharedStore.storeFolder() ?: return false
+        if (folder.findFile(entry.file) != null) return false
+        val created = folder.createFile("application/octet-stream", entry.file) ?: return false
+        if (created.name != entry.file) {
+            runCatching { created.delete() }
+            return false
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val copied = runCatching {
+            getApplication<Application>().contentResolver.openOutputStream(created.uri, "wt")?.use { output ->
+                staged.inputStream().use { input ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return false
+            true
+        }.getOrDefault(false)
+        if (!copied) {
+            runCatching { created.delete() }
+            return false
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        if (!actual.equals(expected, ignoreCase = true)) {
+            runCatching { created.delete() }
+            return false
+        }
+        return true
+    }
+
+    /** Writes the index entry for a freshly downloaded model (spec §7/D12): re-reads first, then upserts and publishes atomically. */
+    private fun writeSharedDownloadEntry(entry: SharedCatalogEntry, stagedBytes: Long) {
+        val now = Instant.now()
+        val app = getApplication<Application>()
+        val current = sharedStore.readIndex()
+        val modelEntry = SharedModelEntry(
+            file = entry.file,
+            name = entry.name,
+            sourceUrl = entry.sourceUrl,
+            sha256 = entry.expectedSha256 ?: "",
+            paramsB = entry.paramsB,
+            quant = entry.quant,
+            bytes = stagedBytes,
+            addedBy = app.packageName,
+            addedAt = now.toString(),
+            verifiedAt = now.toString()
+        )
+        sharedStore.writeIndex(SharedGgufIndex.withModelEntry(current, modelEntry, app.packageName, now))
+    }
+
+    private fun formatSharedDownloadBytes(bytes: Long): String = when {
+        bytes < 0 -> "unknown size"
+        bytes < 1024L * 1024 -> "$bytes bytes"
+        bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
     }
 
     /**
@@ -828,7 +1004,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update { it.copy(sharedDeletionPending = null) }
     }
 
-    /** Scan + suggestion only, without touching the migration prompt. */
+    /** Scan + suggestion + missing list only, without touching the migration prompt. */
     private fun refreshSharedScanOnly() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
@@ -838,15 +1014,32 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
+                val hardware = houndHardware()
                 val suggestion = if (hasGrant) {
-                    runCatching { SharedModelSuggester.suggest(houndHardware(), models) }.getOrNull()
+                    runCatching { SharedModelSuggester.suggest(hardware, models) }.getOrNull()
                 } else {
                     null
                 }
-                models to suggestion
+                // Missing-model scan (spec D14): kept in step with the scan
+                // here too, so a migrated model stops showing as missing.
+                val missing = if (hasGrant) {
+                    SharedGgufStoreLogic.missingModels(SharedModelCatalog.entries, models) { entry ->
+                        SharedMissingFit(
+                            expectedRamBytes = SharedModelSuggester.estimatedRamBytes(entry.paramsB),
+                            fits = SharedModelSuggester.fitsDevice(hardware, entry.paramsB)
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                Triple(models, suggestion, missing)
             }
             mindMutable.update {
-                it.copy(sharedModels = snapshot.first, sharedSuggestion = snapshot.second)
+                it.copy(
+                    sharedModels = snapshot.first,
+                    sharedSuggestion = snapshot.second,
+                    sharedMissingModels = snapshot.third
+                )
             }
         }
     }
@@ -856,6 +1049,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         val folderName: String?,
         val models: List<SharedModelInfo>,
         val suggestion: SharedSuggestion?,
+        val missingModels: List<SharedMissingModel>,
         val unconfirmedFiles: Set<String>,
         val plan: MigrationPlan?
     )

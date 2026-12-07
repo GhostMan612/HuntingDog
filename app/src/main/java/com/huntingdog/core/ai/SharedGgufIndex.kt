@@ -88,6 +88,31 @@ object SharedGgufIndex {
         )
     }
 
+    /**
+     * Records a freshly downloaded model (spec §7/D12): replaces the entry
+     * with the same file (case-insensitive) or the same sha256, else
+     * appends it. Refreshes `updated_at`/`updated_by` — an entry write is
+     * an index write. Pure; the caller re-reads the index immediately
+     * before writing (D12 single-writer convention), so the window for
+     * clobbering another app's entry is as small as SAF allows.
+     */
+    fun withModelEntry(
+        index: SharedModelsIndex,
+        entry: SharedModelEntry,
+        updatedBy: String,
+        now: Instant
+    ): SharedModelsIndex {
+        val kept = index.models.filterNot {
+            it.file.equals(entry.file, ignoreCase = true) ||
+                (isValidSha256(entry.sha256) && it.sha256.equals(entry.sha256, ignoreCase = true))
+        }
+        return index.copy(
+            models = kept + entry,
+            updatedAt = now.toString(),
+            updatedBy = updatedBy
+        )
+    }
+
     // ---- deletion-guard leases (spec D13) ----
 
     /** Parses an ISO-8601 `last_open` timestamp, or null when it is not one. */

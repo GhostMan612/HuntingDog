@@ -10,6 +10,7 @@ import com.huntingdog.core.ai.MigrationPlan
 import com.huntingdog.core.ai.ModelTransferProgress
 import com.huntingdog.core.ai.PersonaStack
 import com.huntingdog.core.ai.SharedDeletionPending
+import com.huntingdog.core.ai.SharedMissingModel
 import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.core.ai.SharedSuggestion
 
@@ -35,6 +36,8 @@ data class HoundMindState(
     /** A grant is stored but the OS no longer holds it: the UI re-prompts (spec §10). */
     val sharedGrantLost: Boolean = false,
     val sharedModels: List<SharedModelInfo> = emptyList(),
+    /** Catalog models missing from the shared folder (spec D14): absent, or present with the wrong size/hash — each with fit info and a download button. Empty until the first refresh. */
+    val sharedMissingModels: List<SharedMissingModel> = emptyList(),
     val sharedSuggestion: SharedSuggestion? = null,
     /** Filenames of unverified models unknown to any catalog/index: loading one
      * needs an explicit user confirmation naming the file and its hash (spec §11). */

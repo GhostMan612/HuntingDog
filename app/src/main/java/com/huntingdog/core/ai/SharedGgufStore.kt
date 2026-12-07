@@ -83,6 +83,15 @@ data class AdoptOrCreateResult(
  */
 object SharedGgufStoreLogic {
 
+    /**
+     * SPEC D6 spec value: a download needs 2× the model size free (cache
+     * temp + copy into the shared folder). Do NOT change this number in a
+     * PR — it is Glenn's value. The 2× rule is decided by
+     * [HardwareTierAdvisor.hasHeadroom]; [checkDownloadSpace] only adds
+     * the needed/available numbers for the block message.
+     */
+    const val DOWNLOAD_SPACE_MULTIPLIER = 2L
+
     /** A stored tree URI must be a non-blank `content://` URI. */
     fun isTreeUriString(value: String?): Boolean =
         !value.isNullOrBlank() && value.trim().startsWith("content://")
@@ -258,6 +267,99 @@ object SharedGgufStoreLogic {
             !it.file.equals(file, ignoreCase = true) && it.sha256.equals(hash, ignoreCase = true)
         }
         return if (otherCopy) SharedDeletionCheck.Allowed else SharedDeletionCheck.ConfirmOnlyCopy
+    }
+
+    /**
+     * Missing-model scan (spec D14): diffs [catalog] against the scanned
+     * inventory ([scanned] is the folder listing merged with `models.json`
+     * by [scan] — disk truth with index hashes). A catalog entry is
+     * PRESENT when any scanned file's hash matches its pinned hash (the
+     * hash verifies bytes, not the local name, so a renamed or
+     * differently-cased file still counts), or when a same-name file
+     * exists and nothing disproves it. Otherwise it is missing:
+     * - no same-name file → [SharedMissingReason.Absent];
+     * - same-name file with a different hash than the pinned one (or an
+     *   unhashable file when a hash is pinned) → WrongHash;
+     * - same-name file with a different size, when the catalog size is
+     *   exact ([SharedCatalogEntry.exactBytes]) → WrongSize. An
+     *   approximate catalog size never proves a file wrong.
+     * [fit] supplies the per-entry fit info for display; it is called
+     * only for entries that are actually missing.
+     */
+    fun missingModels(
+        catalog: List<SharedCatalogEntry>,
+        scanned: List<SharedModelInfo>,
+        fit: (SharedCatalogEntry) -> SharedMissingFit
+    ): List<SharedMissingModel> {
+        fun missing(entry: SharedCatalogEntry, reason: SharedMissingReason, present: SharedModelInfo?): SharedMissingModel {
+            val fitInfo = fit(entry)
+            return SharedMissingModel(entry, reason, present, fitInfo.expectedRamBytes, fitInfo.fits)
+        }
+        return catalog.mapNotNull { entry ->
+            val expectedHash = entry.expectedSha256
+                ?.takeIf { SharedGgufIndex.isValidSha256(it) }?.lowercase()
+            val hashMatch = expectedHash != null && scanned.any {
+                SharedGgufIndex.isValidSha256(it.sha256) &&
+                    it.sha256.equals(expectedHash, ignoreCase = true)
+            }
+            if (hashMatch) return@mapNotNull null
+            val sameName = scanned.firstOrNull { it.file.equals(entry.file, ignoreCase = true) }
+            if (sameName == null) return@mapNotNull missing(entry, SharedMissingReason.Absent, null)
+            when {
+                expectedHash != null -> missing(
+                    entry,
+                    SharedMissingReason.WrongHash(
+                        actualSha256 = sameName.sha256.ifBlank { "unknown" },
+                        expectedSha256 = expectedHash
+                    ),
+                    sameName
+                )
+                entry.exactBytes && sameName.bytes != entry.approxBytes -> missing(
+                    entry,
+                    SharedMissingReason.WrongSize(
+                        actualBytes = sameName.bytes,
+                        expectedBytes = entry.approxBytes
+                    ),
+                    sameName
+                )
+                else -> null // same name, nothing disproves it: present
+            }
+        }
+    }
+
+    /** Outcome of the download free-space gate (spec D6). */
+    sealed interface SharedDownloadSpaceCheck {
+        /** Free space is at least 2× the model size: the download may start. */
+        data object Allowed : SharedDownloadSpaceCheck
+        /** Free space is below 2× the model size: block, naming needed vs available. */
+        data class Blocked(val neededBytes: Long, val availableBytes: Long) : SharedDownloadSpaceCheck
+    }
+
+    /**
+     * Free-space gate (spec D6): the transient holds both the cache temp
+     * and the copy into the shared folder, so free space must be at least
+     * 2× the model size ([DOWNLOAD_SPACE_MULTIPLIER]). The decision is
+     * [HardwareTierAdvisor.hasHeadroom] — the 2× rule lives there and
+     * here in one place each and must move together; this only adds the
+     * needed/available numbers for the block message. A non-positive
+     * model size needs no space. Free space is measured on the volume
+     * holding the staging temp and the shared folder (same userdata
+     * partition on a normal device); the caller supplies the measurement.
+     */
+    fun checkDownloadSpace(freeBytes: Long, modelBytes: Long): SharedDownloadSpaceCheck {
+        if (modelBytes <= 0) return SharedDownloadSpaceCheck.Allowed
+        if (HardwareTierAdvisor.hasHeadroom(freeBytes, modelBytes)) {
+            return SharedDownloadSpaceCheck.Allowed
+        }
+        val needed = if (modelBytes > Long.MAX_VALUE / DOWNLOAD_SPACE_MULTIPLIER) {
+            Long.MAX_VALUE
+        } else {
+            modelBytes * DOWNLOAD_SPACE_MULTIPLIER
+        }
+        return SharedDownloadSpaceCheck.Blocked(
+            neededBytes = needed,
+            availableBytes = freeBytes.coerceAtLeast(0)
+        )
     }
 
     /**

@@ -37,6 +37,41 @@ object SharedModelSuggester {
     const val LITE_MAX_PARAMS_B = 2.0
     const val STANDARD_MAX_PARAMS_B = 3.5
 
+    /** Param cap for a tier (spec §6): LITE caps at 2.0B, STANDARD at 3.5B. */
+    fun paramCap(tier: HoundModelTier): Double = when (tier) {
+        HoundModelTier.LITE_1B_Q4 -> LITE_MAX_PARAMS_B
+        HoundModelTier.STANDARD_3B_Q4 -> STANDARD_MAX_PARAMS_B
+    }
+
+    /**
+     * The fit predicate (spec §6): paramsB > 0, within the tier cap, and
+     * estimated RAM at most half of total RAM. One definition — [suggest]
+     * and [fitsDevice] both use it.
+     */
+    private fun fitsWith(paramsB: Double, cap: Double, ramLimit: Long): Boolean =
+        paramsB > 0 && paramsB <= cap && estimatedRamBytes(paramsB) <= ramLimit
+
+    /**
+     * True when a model of [paramsB] billion params fits [hardware]
+     * (RAM + tier cap). Free disk space is NOT part of fit: a full disk
+     * is the download gate's job (spec D6), and a model that fits RAM
+     * must not be reported as not fitting just because the disk is full
+     * — the gate message names the numbers instead. The tier rule here
+     * mirrors [HardwareTierAdvisor.advise] (arm64 + ≥ 2 GiB RAM, LITE at
+     * or under [HardwareTierAdvisor.LITE_THRESHOLD_BYTES]) without its
+     * free-space headroom check.
+     */
+    fun fitsDevice(hardware: HoundHardware, paramsB: Double): Boolean {
+        if ("arm64-v8a" !in hardware.abis) return false
+        if (hardware.totalRamBytes < 2 * HardwareTierAdvisor.GIB) return false
+        val tier = if (hardware.totalRamBytes <= HardwareTierAdvisor.LITE_THRESHOLD_BYTES) {
+            HoundModelTier.LITE_1B_Q4
+        } else {
+            HoundModelTier.STANDARD_3B_Q4
+        }
+        return fitsWith(paramsB, paramCap(tier), hardware.totalRamBytes / 2)
+    }
+
     /** Estimated runtime RAM for a model of [paramsB] billion params. */
     fun estimatedRamBytes(paramsB: Double): Long =
         (paramsB * BYTES_PER_BILLION_PARAMS + KV_RESERVE_BYTES).toLong()
@@ -49,13 +84,9 @@ object SharedModelSuggester {
         val advice = HardwareTierAdvisor.advise(hardware)
         val tier = advice.tier
             ?: return SharedSuggestion(info = null, catalog = null, expectedRamBytes = 0, reason = advice.reason, fits = false)
-        val cap = when (tier) {
-            HoundModelTier.LITE_1B_Q4 -> LITE_MAX_PARAMS_B
-            HoundModelTier.STANDARD_3B_Q4 -> STANDARD_MAX_PARAMS_B
-        }
+        val cap = paramCap(tier)
         val ramLimit = hardware.totalRamBytes / 2
-        fun fits(paramsB: Double): Boolean =
-            paramsB > 0 && paramsB <= cap && estimatedRamBytes(paramsB) <= ramLimit
+        fun fits(paramsB: Double): Boolean = fitsWith(paramsB, cap, ramLimit)
 
         val fittingPresent = present
             .filter { it.recognized && it.verified && fits(it.paramsB) }
