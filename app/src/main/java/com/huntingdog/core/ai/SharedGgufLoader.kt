@@ -267,6 +267,15 @@ class SharedGgufLoader internal constructor(
 
     /** Unloads the runtime model (if any) and closes the held fd. Idempotent. */
     suspend fun unload() {
+        // No model held: a no-op. Without this guard every load issued a
+        // spurious runtime unload first (loadSharedModel calls unload()
+        // before loading), and a second unload() issued another — so the
+        // runtime saw two unloads for one load/unload pair. The native
+        // runtime's own unload is already a guarded no-op when unloaded,
+        // and a failed native load can never leave a handle behind
+        // (NativeLlamaRuntime.load assigns handle only after success), so
+        // skipping the call here cannot leak a model.
+        if (open == null) return
         try {
             runtime.unload()
         } finally {
