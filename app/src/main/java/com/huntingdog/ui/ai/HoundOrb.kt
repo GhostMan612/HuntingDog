@@ -41,7 +41,7 @@ fun houndOrbMode(busy: Boolean, listening: Boolean, speaking: Boolean): HoundOrb
 }
 
 @Composable
-fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier) {
+fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize: androidx.compose.ui.unit.Dp = 180.dp) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
     val surface = MaterialTheme.colorScheme.surface
@@ -61,7 +61,7 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier) {
         ),
         label = "houndOrbPhase"
     )
-    Canvas(modifier.size(180.dp)) {
+    Canvas(modifier.size(orbSize)) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val base = minOf(size.width, size.height) / 2f
         val wave = sin(phase * 2f * PI.toFloat())
@@ -127,12 +127,12 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier) {
                 )
             }
         }
-        val head = base * 0.54f * scale
+        val head = base * 0.52f * scale
         fun point(x: Float, y: Float) = Offset(center.x + x * head, center.y + y * head)
         val corners = listOf(
-            -0.82f to -0.78f, -0.4f to -0.36f, -0.3f to -0.6f, 0.3f to -0.6f,
-            0.4f to -0.36f, 0.82f to -0.78f, 0.52f to -0.16f, 0.3f to 0.3f,
-            0.13f to 0.55f, -0.13f to 0.55f, -0.3f to 0.3f, -0.52f to -0.16f
+            -0.72f to -0.62f, -0.38f to -0.34f, -0.3f to -0.55f, 0.3f to -0.55f,
+            0.38f to -0.34f, 0.72f to -0.62f, 0.55f to -0.1f, 0.34f to 0.3f,
+            0.15f to 0.5f, -0.15f to 0.5f, -0.34f to 0.3f, -0.55f to -0.1f
         )
         val silhouette = Path().apply {
             corners.forEachIndexed { index, (x, y) ->
@@ -142,8 +142,8 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier) {
             close()
         }
         drawPath(silhouette, color = primary)
-        drawCircle(color = surface, radius = head * 0.1f, center = point(-0.28f, -0.04f))
-        drawCircle(color = surface, radius = head * 0.1f, center = point(0.28f, -0.04f))
-        drawCircle(color = surface, radius = head * 0.11f, center = point(0f, 0.36f))
+        drawCircle(color = surface, radius = head * 0.11f, center = point(-0.27f, -0.02f))
+        drawCircle(color = surface, radius = head * 0.11f, center = point(0.27f, -0.02f))
+        drawCircle(color = surface, radius = head * 0.12f, center = point(0f, 0.34f))
     }
 }

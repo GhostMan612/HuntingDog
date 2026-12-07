@@ -98,10 +98,10 @@ fun TacticalCompassTape(
     val labelColor = onSurface
     Column(
         modifier
-            .background(surface.copy(alpha = if (nightVisionMode) 0.72f else 0.55f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .background(surface.copy(alpha = if (nightVisionMode) 0.5f else 0.32f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(28.dp)) {
             val tapeWidthDp = maxWidth
             fun xForRelative(relativeDeg: Double) =
                 tapeWidthDp / 2 + (tapeWidthDp * (relativeDeg / (2 * CompassTapeMath.TAPE_FOV_DEGREES)).toFloat())
@@ -186,7 +186,7 @@ fun TacticalCompassTape(
         Row(Modifier.align(Alignment.CenterHorizontally)) {
             Text(
                 CompassTapeMath.formatHeadingBadge(heading),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 color = primary,
                 fontWeight = FontWeight.Bold
             )

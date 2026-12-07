@@ -62,7 +62,8 @@ fun NativeMapCanvas(
     userLocation: GeoCoordinate? = null,
     locationAccuracyM: Float? = null,
     headingDeg: Double? = null,
-    centerSignal: Long = 0L
+    centerSignal: Long = 0L,
+    northUpSignal: Long = 0L
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -258,6 +259,15 @@ fun NativeMapCanvas(
             emptyList()
         }
         style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(headingFeatures))
+    }
+    var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(map, northUpSignal) {
+        val readyMap = map ?: return@LaunchedEffect
+        if (northUpSignal > 0 && northUpSignal != lastNorthUpSignal) {
+            lastNorthUpSignal = northUpSignal
+            val northUp = CameraPosition.Builder(readyMap.cameraPosition).bearing(0.0).build()
+            readyMap.animateCamera(CameraUpdateFactory.newCameraPosition(northUp), 400)
+        }
     }
     var centeredOnFix by remember { mutableStateOf(false) }
     var lastCenterSignal by remember { mutableLongStateOf(0L) }
