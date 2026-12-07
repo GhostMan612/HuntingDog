@@ -13,7 +13,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.decodeJsonElement
 import kotlinx.serialization.builtins.ListSerializer
 
 // Shared GGUF model store — contract types for the cross-repo spec (v1),
