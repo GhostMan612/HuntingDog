@@ -58,40 +58,13 @@ class MeshVaultDeviceTest {
         createdAtUtc = 1, updatedAtUtc = 1
     )
 
-    @Test fun versionTwoMigrationToThreePreservesDataAndPersistsMesh() = runBlocking {
-        val name = "mesh_migration_${UUID.randomUUID()}.db"
-        val peer = sender.trust.toEntity()
-        val ledger = ledgerFor(sharedPin)
-        VaultDatabase.open(context, name).useVault { db ->
-            val repository = VaultRepository(db.dao())
-            repository.addPin(secretPin)
-            db.dao().insertJournal(JournalEntry("mesh-entry", "Retained", "encrypted-mesh-sentinel", 1))
-            db.dao().insertPeer(peer)
-            db.dao().insertLedger(ledger)
-            db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_ledger")
-            db.openHelper.writableDatabase.execSQL("DROP TABLE mesh_peers")
-            db.openHelper.writableDatabase.execSQL("PRAGMA user_version=2")
-            db.openHelper.writableDatabase.execSQL(
-                "UPDATE room_master_table SET identity_hash='6a101cb48601ea5ee99dd1cdf52ec4fa' WHERE id=42"
-            )
-        }
-        VaultDatabase.open(context, name).useVault { db ->
-            assertEquals("mesh-secret", db.dao().pins().single().id)
-            assertEquals("encrypted-mesh-sentinel", db.dao().journal().single().body)
-            assertTrue(db.dao().peers().isEmpty())
-            assertTrue(db.dao().ledger().isEmpty())
-            val repository = VaultRepository(db.dao())
-            repository.pairMeshPeer(peer)
-            assertTrue(repository.recordReceivedMeshPacket(ledger, listOf(sharedPin)))
-            assertFalse(repository.recordReceivedMeshPacket(ledger, listOf(sharedPin)))
-        }
-        VaultDatabase.open(context, name).useVault { db ->
-            assertEquals(listOf(peer.copy(lastSeenUtc = 1000)), db.dao().peers())
-            assertEquals(1, db.dao().ledger().size)
-            assertEquals(2, db.dao().pins().size)
-            assertEquals(1, db.dao().pins().count { it.visibility == PinVisibility.TRUSTED_MESH })
-        }
-    }
+    // NOTE (Plan B, P3-c): the old versionTwoMigrationToThreePreservesDataAndPersistsMesh
+    // test was deleted, not moved. It forged "v2" by opening a current-version DB,
+    // dropping the mesh tables and setting PRAGMA user_version=2, so it could never
+    // prove Migration(2, 3) creates those tables. The genuine replacement is
+    // VaultMigrationDeviceTest.genuineVersionTwoMigrationRetainsTracksAndCreatesMeshTables,
+    // which builds a real v2 database from the checked-in 2.json schema and opens
+    // it through VaultDatabase.open().
 
     @Test fun meshSecretOutboundRejectedAndReceivedPinsStayEncrypted() = runBlocking {
         val name = "mesh_device_${UUID.randomUUID()}.db"
