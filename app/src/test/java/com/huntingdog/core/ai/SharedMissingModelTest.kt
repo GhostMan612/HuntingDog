@@ -305,7 +305,12 @@ class SharedMissingModelTest {
         )
         val suggestion = SharedModelSuggester.suggest(motoG(), listOf(present))
         assertTrue(suggestion.fits)
-        assertEquals("LFM3-1.7B", suggestion.info?.name)
+        // Identity is the file + hash, not the display name: SharedModelInfo.name
+        // is the header/filename-derived name ("lfm3-1.7b-q4_k_m"), never the
+        // catalog display name ("LFM3-1.7B"). The suggester returns the present
+        // model as scanned; the catalog name is not its contract.
+        assertEquals("lfm3-1.7b-q4_k_m.gguf", suggestion.info?.file)
+        assertEquals(lfm3Hash, suggestion.info?.sha256)
         val missing = SharedGgufStoreLogic.missingModels(
             SharedModelCatalog.entries, listOf(present), fit()
         )
