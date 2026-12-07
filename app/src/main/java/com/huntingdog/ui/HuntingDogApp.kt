@@ -473,7 +473,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             Text("Settings", style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.weight(1f))
                             IconButton(onClick = { settingsDrawerOpen = false }) {
-                                Icon(Icons.Default.Close, contentDescription = null)
+                                Icon(Icons.Default.Close, contentDescription = "Close Settings")
                             }
                         }
                         Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable")
