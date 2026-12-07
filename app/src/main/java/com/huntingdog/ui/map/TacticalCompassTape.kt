@@ -62,7 +62,11 @@ fun TacticalCompassTape(
     reconWaypoints: List<ReconWaypoint>,
     focusedPinId: String?,
     nightVisionMode: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Cyberdeck dial (P1): when true the tape renders with a transparent
+    // background so the DialTape wrapper's VU paper shows through. Default
+    // false is the original look, byte-identical behaviour.
+    dial: Boolean = false
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -117,7 +121,11 @@ fun TacticalCompassTape(
     val labelColor = onSurface
     Column(
         modifier
-            .background(surface.copy(alpha = if (nightVisionMode) 0.5f else 0.32f), RoundedCornerShape(10.dp))
+            .background(
+                if (dial) Color.Transparent
+                else surface.copy(alpha = if (nightVisionMode) 0.5f else 0.32f),
+                RoundedCornerShape(10.dp)
+            )
             .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().height(28.dp)) {
