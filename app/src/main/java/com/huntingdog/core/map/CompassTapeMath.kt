@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.map
 
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -87,6 +88,6 @@ object CompassTapeMath {
 
     fun formatHeadingBadge(headingDeg: Double): String {
         val rounded = normalizeDegrees(headingDeg).roundToInt() % 360
-        return "%03d° %s".format(rounded, cardinalLabel8(rounded.toDouble()))
+        return String.format(Locale.ROOT, "%03d° %s", rounded, cardinalLabel8(rounded.toDouble()))
     }
 }

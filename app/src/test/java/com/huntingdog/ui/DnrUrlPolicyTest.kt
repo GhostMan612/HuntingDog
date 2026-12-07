@@ -13,7 +13,6 @@ class DnrUrlPolicyTest {
         assertTrue(DnrUrlPolicy.isAllowed("https://dnr.state.mn.us/lakefind/index.html"))
         assertTrue(DnrUrlPolicy.isAllowed("https://files.dnr.state.mn.us/maps/state.pdf"))
         assertTrue(DnrUrlPolicy.isAllowed("https://water.dnr.state.mn.us/riverwatch"))
-        assertTrue(DnrUrlPolicy.isAllowed("https://www.state.mn.us/portal"))
         assertTrue(DnrUrlPolicy.isAllowed("HTTPS://WWW.DNR.STATE.MN.US/index.html"))
     }
 
@@ -21,6 +20,8 @@ class DnrUrlPolicyTest {
         assertFalse(DnrUrlPolicy.isAllowed("http://www.dnr.state.mn.us/index.html"))
         assertFalse(DnrUrlPolicy.isAllowed("https://dnr.state.mn.us.evil.example/index.html"))
         assertFalse(DnrUrlPolicy.isAllowed("https://evil-dnr.state.mn.us.evil.example/"))
+        assertFalse(DnrUrlPolicy.isAllowed("https://www.state.mn.us/portal"))
+        assertFalse(DnrUrlPolicy.isAllowed("https://state.mn.us/"))
         assertFalse(DnrUrlPolicy.isAllowed("https://state.mn.us.evil.example/"))
         assertFalse(DnrUrlPolicy.isAllowed("https://mn.gov/"))
         assertFalse(DnrUrlPolicy.isAllowed("https://user:pass@www.dnr.state.mn.us/"))
@@ -31,7 +32,7 @@ class DnrUrlPolicyTest {
     }
 
     @Test fun hostExtractionReturnsLowercaseHost() {
-        assertTrue(DnrUrlPolicy.hostOf("https://WWW.DNR.STATE.MN.US/a?b=1") == "WWW.DNR.STATE.MN.US")
+        assertTrue(DnrUrlPolicy.hostOf("https://WWW.DNR.STATE.MN.US/a?b=1") == "www.dnr.state.mn.us")
         assertTrue(DnrUrlPolicy.hostOf("not a url") == null)
     }
 }

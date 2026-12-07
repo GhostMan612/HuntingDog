@@ -63,20 +63,23 @@ fun NativeMapCanvas(
     locationAccuracyM: Float? = null,
     headingDeg: Double? = null,
     centerSignal: Long = 0L,
-    northUpSignal: Long = 0L
+    northUpSignal: Long = 0L,
+    allowLiveTiles: Boolean = true
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var failure by remember { mutableStateOf<String?>(null) }
     val drop by rememberUpdatedState(onDrop)
     val select by rememberUpdatedState(onSelect)
+    val allowLiveTilesRef = remember { java.util.concurrent.atomic.AtomicBoolean(allowLiveTiles) }
+    SideEffect { allowLiveTilesRef.set(allowLiveTiles) }
     val view = remember {
         try {
             if (!MapGlSupport.available(context)) null else {
                 MapLibre.getInstance(context)
                 FileSource.getInstance(context).setResourceTransform { _, url ->
                     if (url.startsWith("asset://") || url.startsWith("file://") ||
-                        url.startsWith("https://") ||
+                        (allowLiveTilesRef.get() && LiveMapStyle.isAllowedLiveTileUrl(url)) ||
                         url.startsWith("pmtiles://file://") || url.startsWith("mbtiles:///")) url
                     else "asset://map/blocked-resource"
                 }
@@ -237,7 +240,8 @@ fun NativeMapCanvas(
             return@LaunchedEffect
         }
         val zoom = map?.cameraPosition?.zoom ?: 15.0
-        val metersPerPixel = 156543.03392 * kotlin.math.cos(Math.toRadians(userLocation.lat)) /
+        val latitudeCos = kotlin.math.cos(Math.toRadians(userLocation.lat)).coerceAtLeast(1e-6)
+        val metersPerPixel = 156543.03392 * latitudeCos /
             Math.pow(2.0, zoom)
         val radiusPx = ((locationAccuracyM ?: 25f) / metersPerPixel.toFloat()).coerceIn(10f, 220f)
         style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(listOf(
@@ -247,7 +251,7 @@ fun NativeMapCanvas(
             val bearingRad = Math.toRadians(headingDeg)
             val tipLat = userLocation.lat + (120.0 * kotlin.math.cos(bearingRad)) / 111320.0
             val tipLon = userLocation.lon + (120.0 * kotlin.math.sin(bearingRad)) /
-                (111320.0 * kotlin.math.cos(Math.toRadians(userLocation.lat)))
+                (111320.0 * latitudeCos)
             listOf(feature(buildJsonObject {
                 put("type", "LineString")
                 put("coordinates", buildJsonArray {

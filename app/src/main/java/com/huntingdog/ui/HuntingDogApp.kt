@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -81,6 +81,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.lifecycle.Lifecycle
@@ -101,10 +102,16 @@ import com.huntingdog.ui.mesh.MeshSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
+internal fun sensorsActiveForTab(
+    tab: String,
+    meshSheetOpen: Boolean,
+    settingsDrawerOpen: Boolean = false
+): Boolean =
     // Plan A (P1#1): sensors also start when the Vault tab opens, so a cold
     // fix has time to arrive before the user opens the Mesh sheet and makes an SOS.
-    tab == "Map" || tab == "Vault" || meshSheetOpen
+    // WO-013B (M2): the Settings drawer also activates sensors so opening it
+    // from Atlas/Survival shows live telemetry instead of stale values.
+    tab == "Map" || tab == "Vault" || meshSheetOpen || settingsDrawerOpen
 
 @Composable
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
@@ -165,9 +172,12 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     // K4's cost note stands: keeping discovery alive across tab hops costs
     // radio/battery; whether keep-vs-kill is right is a Moto G device
     // decision for Glenn.
-    DisposableEffect(owner, model, tab, meshSheet) {
+    DisposableEffect(owner, model, tab, meshSheet, settingsDrawerOpen) {
         fun sync() {
-            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
+            model.sensors.setForeground(
+                owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                    sensorsActiveForTab(tab, meshSheet, settingsDrawerOpen)
+            )
         }
         val observer = LifecycleEventObserver { _, _ -> sync() }
         owner.lifecycle.addObserver(observer)
@@ -326,10 +336,16 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                         Text(guide.title, style = MaterialTheme.typography.titleMedium)
                                         Text(guide.category, style = MaterialTheme.typography.bodySmall)
                                     }
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text("Priority ${guide.priorityLevel}") }
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            "Priority ${guide.priorityLevel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
                                     IconButton(onClick = {
                                         expandedGuideIds = if (expanded) {
                                             expandedGuideIds - guide.id
@@ -456,7 +472,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         }
                 ) {
                     Column(
-                        Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+                        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+                            .verticalScroll(rememberScrollState())
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -486,8 +503,20 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         telemetry.solunar?.let { solar ->
                             Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
                         }
-                        Row(Modifier.toggleable(value = dark) { dark = it }) { Text("Dark theme"); Switch(dark, { dark = it }) }
-                        Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) }
+                        Row(
+                            Modifier.toggleable(value = dark, role = Role.Switch) { dark = it }
+                        ) {
+                            Text("Dark theme")
+                            Spacer(Modifier.weight(1f))
+                            Switch(checked = dark, onCheckedChange = null)
+                        }
+                        Row(
+                            Modifier.toggleable(value = redLight, role = Role.Switch) { redLight = it }
+                        ) {
+                            Text("Red-light mode")
+                            Spacer(Modifier.weight(1f))
+                            Switch(checked = redLight, onCheckedChange = null)
+                        }
                         state.uiPreferencesError?.let { error ->
                             Text(error, color = MaterialTheme.colorScheme.error)
                         }

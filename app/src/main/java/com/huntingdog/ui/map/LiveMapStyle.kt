@@ -3,6 +3,7 @@
 
 package com.huntingdog.ui.map
 
+import java.net.URI
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -37,6 +38,20 @@ object LiveMapStyle {
 
     fun isLiveHttpsTemplate(url: String): Boolean =
         url.startsWith("https://") && !url.startsWith("http://") && url.contains("{z}")
+
+    private val LIVE_TILE_HOSTS = setOf(
+        "tile.openstreetmap.org",
+        "tile.opentopomap.org",
+        "server.arcgisonline.com"
+    )
+
+    fun isAllowedLiveTileUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase() ?: return false
+        return host in LIVE_TILE_HOSTS
+    }
 
     fun json(mode: MapLayerMode, night: Boolean): String {
         require(mode != MapLayerMode.OFFLINE) { "Live styles require a live layer mode" }

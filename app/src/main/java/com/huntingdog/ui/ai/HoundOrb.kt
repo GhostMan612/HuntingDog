@@ -43,7 +43,12 @@ fun houndOrbMode(busy: Boolean, listening: Boolean, speaking: Boolean): HoundOrb
 }
 
 @Composable
-fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize: androidx.compose.ui.unit.Dp = 180.dp) {
+fun AnimatedHoundOrb(
+    mode: HoundOrbMode,
+    modifier: Modifier = Modifier,
+    orbSize: androidx.compose.ui.unit.Dp = 180.dp,
+    animated: Boolean = true
+) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
     val surface = MaterialTheme.colorScheme.surface
@@ -53,28 +58,37 @@ fun AnimatedHoundOrb(mode: HoundOrbMode, modifier: Modifier = Modifier, orbSize:
         HoundOrbMode.THINKING -> 1_400
         HoundOrbMode.IDLE -> 3_200
     }
-    val transition = rememberInfiniteTransition(label = "houndOrb")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = duration, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "houndOrbPhase"
-    )
-    // Slow second hand: drives the idle halo pulse and the counter-orbiting
-    // dot, so the hound never sits still even at rest.
-    val slowTransition = rememberInfiniteTransition(label = "houndOrbSlow")
-    val slowPhase by slowTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5_200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "houndOrbSlowPhase"
-    )
+    val phase: Float
+    val slowPhase: Float
+    if (animated) {
+        val transition = rememberInfiniteTransition(label = "houndOrb")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = duration, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "houndOrbPhase"
+        )
+        phase = animatedPhase
+        // Slow second hand: drives the idle halo pulse and the counter-orbiting
+        // dot, so the hound never sits still even at rest.
+        val slowTransition = rememberInfiniteTransition(label = "houndOrbSlow")
+        val animatedSlowPhase by slowTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5_200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "houndOrbSlowPhase"
+        )
+        slowPhase = animatedSlowPhase
+    } else {
+        phase = 0f
+        slowPhase = 0f
+    }
     Canvas(modifier.size(orbSize)) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val base = minOf(size.width, size.height) / 2f

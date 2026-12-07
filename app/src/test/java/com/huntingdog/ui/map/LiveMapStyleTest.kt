@@ -37,6 +37,17 @@ class LiveMapStyleTest {
         }
     }
 
+    @Test fun onlyOfficialTileHostsAreAllowed() {
+        assertTrue(LiveMapStyle.isAllowedLiveTileUrl("https://tile.openstreetmap.org/12/1024/1536.png"))
+        assertTrue(LiveMapStyle.isAllowedLiveTileUrl("https://tile.opentopomap.org/12/1024/1536.png"))
+        assertTrue(LiveMapStyle.isAllowedLiveTileUrl("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1536/1024"))
+        assertFalse(LiveMapStyle.isAllowedLiveTileUrl("https://example.com/12/1024/1536.png"))
+        assertFalse(LiveMapStyle.isAllowedLiveTileUrl("https://tile.openstreetmap.org.evil.example/12/1024/1536.png"))
+        assertFalse(LiveMapStyle.isAllowedLiveTileUrl("https://eviltile.openstreetmap.org/12/1024/1536.png"))
+        assertFalse(LiveMapStyle.isAllowedLiveTileUrl("https://user:pass@tile.openstreetmap.org/12/1024/1536.png"))
+        assertFalse(LiveMapStyle.isAllowedLiveTileUrl("http://tile.openstreetmap.org/12/1024/1536.png"))
+    }
+
     @Test fun attributionIsPresentForLiveModes() {
         assertTrue(LiveMapStyle.attribution(MapLayerMode.STREET).contains("OpenStreetMap"))
         assertTrue(LiveMapStyle.attribution(MapLayerMode.TOPO).contains("OpenTopoMap"))
