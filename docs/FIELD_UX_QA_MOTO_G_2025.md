@@ -40,6 +40,10 @@
 - Bottom center carries the animated dog Hound orb (refined silhouette: shorter/wider ears, larger skull, centered unclipped in Day and Red-Light); Drop pin / Map tools anchored bottom-left clear of the orb. The superseded static orb JPGs were removed (asset manifest updated; verifier green at zero dead).
 - Verified by the 48-test Moto vault gate at the addendum head (Free `26659 → 26736`, Pro `28342 → 28386`) and the release smoke's tab+drawer drive; hierarchy dumps confirm the right-anchored drawer panel (Close at far right). Tape/drawer screenshots remain defeated by the secure lockscreen re-engaging between commands — no image is claimed for those frames.
 
+## Reconciliation note
+
+After the captures above, two further branch commits landed (`134fb44` bottom control bar/banner settings/bigger animated orb; `1eca3ed` compass-tape performance, drawer BackHandler/semantics, DNR error states, splash v31 split, haversine/smoothing guards) and `main` advanced to `365f4d2` (Plan A/B). The merge (`2534d68`) resolved conflicts in `HuntingDogApp.kt`, `SensorsForegroundTest`, and `verify_android_vault.py` preserving both sides; merged-tree JVM suites pass (Free 475 / Pro 474). The screenshots/hierarchy evidence above was captured pre-reconciliation at the recorded heads.
+
 ## Limits
 
 - Live tile rendering requires network on the device (verified on the bench Wi-Fi); with no network the live modes show the MapLibre canvas without tiles and Offline mode remains fully functional from local packs.
