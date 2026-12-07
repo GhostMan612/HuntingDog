@@ -440,7 +440,6 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 Box(
                     Modifier.fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.45f))
-                        .semantics { contentDescription = "Close Settings" }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
