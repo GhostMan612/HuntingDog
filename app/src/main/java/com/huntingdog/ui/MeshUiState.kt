@@ -27,6 +27,10 @@ data class MeshUiState(
     val discoveredPeers: List<DiscoveredMeshPeer> = emptyList(),
     val activeBearers: Set<MeshBearer> = emptySet(),
     val transportMessage: String = "Mesh radios are stopped.",
+    // A-P3-10: receive-queue drops, counted by the transport. The count is
+    // also carried in the transport message text; this field lets the UI
+    // render it without parsing the message.
+    val droppedPackets: Int = 0,
     val generatedPack: String = "",
     val generatedForPeerId: String = "",
     val lastDecoded: String = "",
