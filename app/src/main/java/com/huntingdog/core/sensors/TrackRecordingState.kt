@@ -93,7 +93,7 @@ class TrackRecordingStateMachine {
      * it (jitter, spike, stale, or missing accuracy). Late fixes arriving
      * after [stop] are ignored, never resurrected.
      */
-    fun onFix(sample: FixSample, altitudeM: Double?, nowUtcMs: Long): Boolean {
+    internal fun onFix(sample: FixSample, altitudeM: Double?, nowUtcMs: Long): Boolean {
         if (!isRecording) return false
         if (!acceptFix(lastAccepted, sample)) return false
         val prev = lastAccepted
