@@ -114,13 +114,58 @@ def build_seed(output: Path = OUT_DB) -> Path:
     return output
 
 
+def dump_hash(db_path):
+    """SHA-256 of the canonical .dump text of a SQLite file, read-only.
+
+    One statement per line, LF-terminated, in iterdump order. The SQLite
+    file-header version stamp is not part of the dump, so this hash is
+    stable across benign SQLite version drift (the committed asset was built
+    with SQLite 3.50.4; a rebuild with 3.45.1 differs in 35 file bytes but
+    has a byte-identical .dump). Same shape as tools/verify_seed_gate.py;
+    kept local so this script stays self-contained for CI.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"seed asset is missing: {path}")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        digest = hashlib.sha256()
+        for line in conn.iterdump():
+            digest.update((line + "\n").encode("utf-8"))
+        return digest.hexdigest()
+    finally:
+        conn.close()
+
+
 def verify_reproducible() -> None:
-    first = hashlib.sha256(build_seed().read_bytes()).hexdigest()
+    # T4-F1: NEVER rebuild the committed asset in place. The old shape called
+    # build_seed() with the default OUT_DB first, so it overwrote the
+    # committed asset before hashing anything and only ever proved
+    # "build == build" — a manifest edit without a rebuilt asset passed CI
+    # silently. Now: hash the committed asset FIRST (read-only .dump hash),
+    # then build two fresh copies to temp and compare fresh==fresh
+    # (deterministic build) and fresh==committed (no drift). If the seed
+    # content changed deliberately, rebuild the asset and re-pin
+    # etl/seed_gate.json in the same PR.
+    committed = dump_hash(OUT_DB)
     with tempfile.TemporaryDirectory(prefix="huntingdog-seed-") as directory:
-        second = hashlib.sha256(build_seed(Path(directory) / "seed.db").read_bytes()).hexdigest()
-    if first != second:
-        raise AssertionError(f"Non-reproducible seed: {first} != {second}")
-    print(f"Reproducible SHA-256: {first} (SQLite {sqlite3.sqlite_version})")
+        first_path = build_seed(Path(directory) / "seed-a.db")
+        second_path = build_seed(Path(directory) / "seed-b.db")
+        first = hashlib.sha256(first_path.read_bytes()).hexdigest()
+        second = hashlib.sha256(second_path.read_bytes()).hexdigest()
+        if first != second:
+            raise AssertionError(f"Non-reproducible seed: {first} != {second}")
+        fresh = dump_hash(first_path)
+    if fresh != committed:
+        raise AssertionError(
+            f"Committed seed asset drifted from a fresh build: .dump SHA-256 "
+            f"{fresh} != committed {committed} (SQLite {sqlite3.sqlite_version}). "
+            "Rebuild the asset and re-pin etl/seed_gate.json in the same PR."
+        )
+    print(
+        f"Reproducible SHA-256: {first} (SQLite {sqlite3.sqlite_version}); "
+        f"committed asset matches (dump SHA-256 {committed})"
+    )
 
 
 if __name__ == "__main__":
