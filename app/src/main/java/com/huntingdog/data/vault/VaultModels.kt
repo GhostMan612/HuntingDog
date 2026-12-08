@@ -212,6 +212,8 @@ class VaultConverters {
     @TypeConverter fun pinTypeName(value: PinType): String = value.name
     @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
     @TypeConverter fun visibilityName(value: PinVisibility): String = value.name
+    @TypeConverter fun recordingStatus(value: String): RecordingSessionStatus = RecordingSessionStatus.valueOf(value)
+    @TypeConverter fun recordingStatusName(value: RecordingSessionStatus): String = value.name
 }
 
 object VaultPolicy {

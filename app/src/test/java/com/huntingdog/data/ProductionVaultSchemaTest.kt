@@ -78,6 +78,24 @@ class ProductionVaultSchemaTest {
         )
     }
 
+    @Test fun migrationFiveToSixCarriesRecordingSessionTables() {
+        // REA auto-copy wave 2 item 4 (OsmAnd 2C): the session store
+        // lands as Migration(5, 6) with four tables. The 5.json / 6.json
+        // Room schema exports are a laptop follow-up (no Android
+        // toolchain on this VM) — this pins the migration SQL, not the
+        // JSONs, so the follow-up cannot silently drop a table.
+        val source = vaultDatabaseSource()
+        assertTrue(source.contains("Migration(5, 6)"))
+        for (table in listOf(
+            "recording_sessions", "recording_segments",
+            "recording_fixes", "recording_waypoints"
+        )) {
+            assertTrue("Migration(5, 6) is missing table $table", source.contains(table))
+        }
+        assertTrue(source.contains("recordingSessionDao()"))
+        assertTrue(source.contains("version = 6"))
+    }
+
     @Test fun referenceSqlChecksAreNotProductionChecks() {
         val reference = File(repoRoot, "schemas/field_vault.sql").readText()
         assertTrue("Reference SQL lost its pin_type CHECK", reference.contains("CHECK"))
