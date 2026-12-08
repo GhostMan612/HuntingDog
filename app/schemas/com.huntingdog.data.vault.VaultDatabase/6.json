@@ -1,0 +1,596 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 6,
+    "identityHash": "21adb71c04c73d0b73b6f21e7f653fca",
+    "entities": [
+      {
+        "tableName": "tactical_pins",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`pin_id` TEXT NOT NULL, `pin_type` TEXT NOT NULL, `title` TEXT NOT NULL, `lat` REAL NOT NULL, `lon` REAL NOT NULL, `altitude_m` REAL, `facing_bearing_deg` REAL, `visibility` TEXT NOT NULL, `trap_check_interval_hours` INTEGER, `last_checked_utc` INTEGER, `notes` TEXT NOT NULL, `created_at_utc` INTEGER NOT NULL, `updated_at_utc` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `deleted_at_utc` INTEGER, PRIMARY KEY(`pin_id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "pin_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "pin_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lat",
+            "columnName": "lat",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lon",
+            "columnName": "lon",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "altitudeM",
+            "columnName": "altitude_m",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "facingBearingDeg",
+            "columnName": "facing_bearing_deg",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "visibility",
+            "columnName": "visibility",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "trapCheckIntervalHours",
+            "columnName": "trap_check_interval_hours",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastCheckedUtc",
+            "columnName": "last_checked_utc",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtUtc",
+            "columnName": "created_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtUtc",
+            "columnName": "updated_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deleted",
+            "columnName": "deleted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deletedAtUtc",
+            "columnName": "deleted_at_utc",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "pin_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_pins_type_vis",
+            "unique": false,
+            "columnNames": [
+              "pin_type",
+              "visibility"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_pins_type_vis` ON `${TABLE_NAME}` (`pin_type`, `visibility`)"
+          }
+        ]
+      },
+      {
+        "tableName": "field_journal_entries",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`entry_id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `created_at_utc` INTEGER NOT NULL, `pin_id` TEXT, `voice_transcript` TEXT, `lat` REAL, `lon` REAL, `barometer_hpa` REAL, `wind_dir_deg` REAL, `wind_speed_mps` REAL, `temp_c` REAL, `moon_phase` TEXT, `media_rel_path` TEXT, `exif_stripped` INTEGER NOT NULL, PRIMARY KEY(`entry_id`), FOREIGN KEY(`pin_id`) REFERENCES `tactical_pins`(`pin_id`) ON UPDATE NO ACTION ON DELETE SET NULL )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "entry_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "body",
+            "columnName": "body",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtUtc",
+            "columnName": "created_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pinId",
+            "columnName": "pin_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "voiceTranscript",
+            "columnName": "voice_transcript",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lat",
+            "columnName": "lat",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "lon",
+            "columnName": "lon",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "barometerHpa",
+            "columnName": "barometer_hpa",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "windDirDeg",
+            "columnName": "wind_dir_deg",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "windSpeedMps",
+            "columnName": "wind_speed_mps",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "tempC",
+            "columnName": "temp_c",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "moonPhase",
+            "columnName": "moon_phase",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mediaRelPath",
+            "columnName": "media_rel_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "exifStripped",
+            "columnName": "exif_stripped",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "entry_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_field_journal_entries_pin_id",
+            "unique": false,
+            "columnNames": [
+              "pin_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_field_journal_entries_pin_id` ON `${TABLE_NAME}` (`pin_id`)"
+          },
+          {
+            "name": "idx_journal_created",
+            "unique": false,
+            "columnNames": [
+              "created_at_utc"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_journal_created` ON `${TABLE_NAME}` (`created_at_utc`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "tactical_pins",
+            "onDelete": "SET NULL",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "pin_id"
+            ],
+            "referencedColumns": [
+              "pin_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "breadcrumb_tracks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`track_id` TEXT NOT NULL, `name` TEXT NOT NULL, `points_json` TEXT NOT NULL, `started_at_utc` INTEGER NOT NULL, `ended_at_utc` INTEGER, `visibility` TEXT NOT NULL, PRIMARY KEY(`track_id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "track_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "points",
+            "columnName": "points_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtUtc",
+            "columnName": "started_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endedAtUtc",
+            "columnName": "ended_at_utc",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "visibility",
+            "columnName": "visibility",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "track_id"
+          ]
+        }
+      },
+      {
+        "tableName": "mesh_peers",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`peer_id` TEXT NOT NULL, `display_name` TEXT NOT NULL, `ed25519_pubkey_hex` TEXT NOT NULL, `x25519_pubkey_hex` TEXT NOT NULL, `last_seen_utc` INTEGER, `trust_level` TEXT NOT NULL, PRIMARY KEY(`peer_id`))",
+        "fields": [
+          {
+            "fieldPath": "peerId",
+            "columnName": "peer_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ed25519PubkeyHex",
+            "columnName": "ed25519_pubkey_hex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "x25519PubkeyHex",
+            "columnName": "x25519_pubkey_hex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenUtc",
+            "columnName": "last_seen_utc",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "trustLevel",
+            "columnName": "trust_level",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "peer_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_mesh_peers_ed25519",
+            "unique": true,
+            "columnNames": [
+              "ed25519_pubkey_hex"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_mesh_peers_ed25519` ON `${TABLE_NAME}` (`ed25519_pubkey_hex`)"
+          }
+        ]
+      },
+      {
+        "tableName": "mesh_ledger",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`packet_id` TEXT NOT NULL, `sender_peer_id` TEXT NOT NULL, `packet_type` TEXT NOT NULL, `cbor_payload` BLOB NOT NULL, `signature_hex` TEXT NOT NULL, `received_at_utc` INTEGER NOT NULL, PRIMARY KEY(`packet_id`))",
+        "fields": [
+          {
+            "fieldPath": "packetId",
+            "columnName": "packet_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderPeerId",
+            "columnName": "sender_peer_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "packetType",
+            "columnName": "packet_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cborPayload",
+            "columnName": "cbor_payload",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signatureHex",
+            "columnName": "signature_hex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "receivedAtUtc",
+            "columnName": "received_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "packet_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_mesh_received",
+            "unique": false,
+            "columnNames": [
+              "received_at_utc"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_mesh_received` ON `${TABLE_NAME}` (`received_at_utc`)"
+          }
+        ]
+      },
+      {
+        "tableName": "drone_missions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`mission_id` TEXT NOT NULL, `name` TEXT NOT NULL, `adapter_type` TEXT NOT NULL, `home_lat` REAL NOT NULL, `home_lon` REAL NOT NULL, `waypoints_json` TEXT NOT NULL, `rth_altitude_m` REAL NOT NULL, `vlos_confirmed` INTEGER NOT NULL, `dnr_compliance_ack` INTEGER NOT NULL, `status` TEXT NOT NULL, `captured_media_json` TEXT NOT NULL DEFAULT '[]', `created_at_utc` INTEGER NOT NULL, PRIMARY KEY(`mission_id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "mission_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "adapterType",
+            "columnName": "adapter_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "homeLat",
+            "columnName": "home_lat",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "homeLon",
+            "columnName": "home_lon",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "waypointsJson",
+            "columnName": "waypoints_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rthAltitudeM",
+            "columnName": "rth_altitude_m",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "vlosConfirmed",
+            "columnName": "vlos_confirmed",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lawfulNonHuntingConfirmed",
+            "columnName": "dnr_compliance_ack",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capturedMediaJson",
+            "columnName": "captured_media_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'[]'"
+          },
+          {
+            "fieldPath": "createdAtUtc",
+            "columnName": "created_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "mission_id"
+          ]
+        }
+      },
+      {
+        "tableName": "delta_journal",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`delta_uuid` TEXT NOT NULL, `journal_id` TEXT NOT NULL, `project_id` TEXT NOT NULL, `method` TEXT NOT NULL, `local_layer_id` TEXT NOT NULL, `source_layer_id` TEXT NOT NULL, `local_pk` TEXT NOT NULL, `source_pk` TEXT NOT NULL, `delta_json` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `created_at_utc` INTEGER NOT NULL, PRIMARY KEY(`delta_uuid`))",
+        "fields": [
+          {
+            "fieldPath": "uuid",
+            "columnName": "delta_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "journalId",
+            "columnName": "journal_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectId",
+            "columnName": "project_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "method",
+            "columnName": "method",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localLayerId",
+            "columnName": "local_layer_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceLayerId",
+            "columnName": "source_layer_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localPk",
+            "columnName": "local_pk",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourcePk",
+            "columnName": "source_pk",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deltaJson",
+            "columnName": "delta_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sequence",
+            "columnName": "sequence",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtUtc",
+            "columnName": "created_at_utc",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "delta_uuid"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_delta_journal_id",
+            "unique": false,
+            "columnNames": [
+              "journal_id",
+              "sequence"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_delta_journal_id` ON `${TABLE_NAME}` (`journal_id`, `sequence`)"
+          },
+          {
+            "name": "idx_delta_journal_feature",
+            "unique": false,
+            "columnNames": [
+              "local_layer_id",
+              "local_pk"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_delta_journal_feature` ON `${TABLE_NAME}` (`local_layer_id`, `local_pk`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '21adb71c04c73d0b73b6f21e7f653fca')"
+    ]
+  }
+}
