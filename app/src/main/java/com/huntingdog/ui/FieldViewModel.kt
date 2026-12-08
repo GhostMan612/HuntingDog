@@ -146,9 +146,15 @@ internal class SerialPacketProcessor(
     fun tryOffer(text: String): Boolean = channel.trySend(text).isSuccess
 
     fun stop() {
+        // A-P3-14: stop() used to close the channel AND cancel the consumer
+        // job, discarding any packets still queued (up to 64) without
+        // processing. Closing a channel does not discard buffered elements —
+        // the consumer loop drains them — so stop() now only closes the
+        // channel and lets the job finish draining. The only caller is
+        // onCleared() (VM teardown), where viewModelScope cancellation bounds
+        // the drain, so packets still queued at teardown may still be lost;
+        // that residual loss is documented here instead of silent.
         channel.close()
-        job?.cancel()
-        job = null
     }
 }
 

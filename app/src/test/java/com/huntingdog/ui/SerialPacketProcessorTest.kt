@@ -35,6 +35,20 @@ class SerialPacketProcessorTest {
         processor.stop()
     }
 
+    // A-P3-14: stop() used to close the channel AND cancel the consumer job,
+    // discarding queued packets without processing. Closing a channel does
+    // not discard buffered elements — the consumer loop drains them.
+    @Test fun stopDrainsQueuedPacketsInsteadOfDiscardingThem() = runTest {
+        val processed = mutableListOf<String>()
+        val processor = SerialPacketProcessor { text -> processed += text }
+        processor.start(this)
+        processor.offer("first")
+        processor.offer("second")
+        processor.stop()
+        advanceUntilIdle()
+        assertEquals(listOf("first", "second"), processed)
+    }
+
     @Test fun tryOfferReportsOverflowWhenQueueIsSaturated() = runTest {
         val gate = CompletableDeferred<Unit>()
         val processor = SerialPacketProcessor(capacity = 2) { gate.await() }
