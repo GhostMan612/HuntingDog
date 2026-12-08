@@ -19,6 +19,23 @@ REQUIRED_PROGUARD_TOKENS = (
 )
 BILLING_NEEDLES = (b"com/android/billingclient", b"com.android.vending.BILLING")
 KEYSTORE_SUFFIXES = {".jks", ".keystore", ".p12", ".pem", ".key"}
+# Foreground-service permissions declared in app/src/main/AndroidManifest.xml
+# for TrackRecordingService (a location foreground service). Any OTHER
+# android.permission.FOREGROUND_SERVICE* permission in a merged release
+# manifest — e.g. one pulled in by a library — fails (T4-F8). The allowlist
+# is the declared set; extending it is a deliberate change, not a drive-by.
+ALLOWED_FOREGROUND_SERVICE_PERMISSIONS = frozenset({
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+})
+# NOTE (T4-F8, Free half — superseded, not an oversight): Free SHIPS Play
+# Billing by design since WO-014 (PR #50, 7-day trial + Free-to-Pro
+# upgrade): billing-ktx is a freeImplementation dependency, so the BILLING
+# permission and billing byte markers are EXPECTED in Free and must NOT be
+# failed there. Pro is the paid-up-front edition and must stay billing-free;
+# the BILLING checks below are Pro-only for that reason. The 5 Dec audit's
+# "Free merged release manifest measurably BILLING-free" claim (§9) is stale
+# since WO-014 and is corrected in docs/RELEASE_AUDIT_v0_1_0.md.
 
 
 def edition_manifests(root, edition):
@@ -42,10 +59,14 @@ def check_merged_manifest(path, edition):
         errors.append(f"{edition}: usesCleartextTraffic is not false")
     if "huntingdog://verify" in text or 'android:scheme="huntingdog"' in text:
         errors.append(f"{edition}: debug verification deep link leaked into release manifest")
-    if edition == "pro":
-        for permission in tree.getroot().iter("uses-permission"):
-            if permission.get(f"{ANDROID_NS}name") == "com.android.vending.BILLING":
-                errors.append("pro: BILLING permission present in merged release manifest")
+    for permission in tree.getroot().iter("uses-permission"):
+        name = permission.get(f"{ANDROID_NS}name") or ""
+        if edition == "pro" and name == "com.android.vending.BILLING":
+            errors.append("pro: BILLING permission present in merged release manifest")
+        if name.startswith("android.permission.FOREGROUND_SERVICE") and name not in ALLOWED_FOREGROUND_SERVICE_PERMISSIONS:
+            errors.append(
+                f"{edition}: unexpected foreground-service permission in merged release manifest: {name}"
+            )
     return errors
 
 
