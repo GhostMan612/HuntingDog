@@ -15,6 +15,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
+import kotlin.math.abs
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -52,6 +53,18 @@ data class VaultPin(
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
+
+    // Per-pin wind rule (REA 8C, onX Hunt Optimal Wind pattern — fresh
+    // reimplementation, ideas-only; see PinWindSettings below).
+    // @Ignore, declared in the class body (NOT the constructor), for the
+    // same Room-KSP reason as groupId above: carried in memory and in
+    // exchange formats, NOT a Room column yet — persisting it needs a
+    // Migration plus a regenerated app/schemas/.../*.json, which requires
+    // the Android toolchain; that is the follow-up, not this PR.
+    // NOTE: data-class copy() does NOT carry this field — every copy() of
+    // a pin with a wind rule must re-apply it (VaultPolicy.forStorage
+    // below does).
+    @Ignore var windSettings: PinWindSettings? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -119,6 +132,223 @@ object PinGroupPolicy {
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
         return attach(pin, newGroup)
+    }
+}
+
+// Per-pin wind rule (REA 8C — onX Hunt Optimal Wind, fresh reimplementation).
+//
+// Fresh HuntingDog model from the *behavioral spec* of onX Hunt 26.44.0
+// (build 1125, package onxmaps.hunt), pattern 8C in
+// `~/workspace/huntingdog/rea/rea-pass-2-2026-12-07.md` and
+// `~/workspace/huntingdog/rea/pass2-workers/onx-hunt-decomp.md`. onX Hunt
+// is proprietary; no onX code was read, decompiled, or reconstructed —
+// the shape below (a direction set + a display mode + a visibility flag
+// on the pin, live conditions paired with it, a Good/OK/Bad rating, and
+// a forward wind calendar) is reimplemented from the spec alone.
+//
+// Relation to wave-1 PR #39 (WindCast, merged): #39 is a *scorer* — it
+// ranks stands by wind against an approach bearing (scent logic) and
+// stores nothing on the pin. This is the *per-pin rule*: the hunter's
+// own preferred wind directions, stored on the pin, rated against live
+// conditions. The two compose but neither duplicates the other: a
+// follow-up can feed a pin's [PinWindSettings.optimal] directions into
+// [WindCast] as the approach set, and can use [PinWindRule.rate] as the
+// per-pin display rating while [WindCast.rank] orders the stands.
+// Vocabulary is aligned with #39 on purpose: directions are wind-FROM
+// degrees clockwise from north, speeds are m/s, timestamps are UTC ms.
+//
+// Deliberately NOT in this PR (follow-up wiring points):
+// - No wind fetch. onX fetches wind per waypoint server-side
+//   (`getWaypointWind`); HuntingDog's wind source is on-device/mesh, so
+//   the fetch is a separate slice: a `FieldSensorRepository` adapter (or
+//   a mesh-delivered observation) supplies [PinWindConditions], exactly
+//   as #39's wiring point supplies `WindObservation`s. [PinWindConditions]
+//   maps 1:1 onto `WindObservation`'s wind fields.
+// - No forecast provider, so [PinWindRule.buildCalendar] takes the
+//   forecast as input; producing it is follow-up.
+// - No UI: map wind icons and the detail-screen rating/calendar are
+//   follow-up; [PinWindSettings.isVisible] is the flag the map layer
+//   will read, matching onX's `OnyxWaypointWindLayer` role.
+enum class WindDisplayType { CURRENT, OPTIMAL }
+
+/**
+ * A pin's wind rule. `type` CURRENT shows the live conditions as-is;
+ * OPTIMAL rates them against [optimal] (see [PinWindRule.rate]) and
+ * enables the wind calendar. `isVisible` is the map-layer flag: when
+ * false the wind icon is hidden above the pin, but the rule and its
+ * rating still compute. `optimal` holds preferred wind-FROM directions
+ * in degrees clockwise from north; entries are normalized to [0, 360),
+ * deduplicated, and sorted by [PinWindRule.forStorage].
+ */
+@Serializable
+data class PinWindSettings(
+    val isVisible: Boolean = true,
+    val type: WindDisplayType = WindDisplayType.CURRENT,
+    val optimal: List<Double> = emptyList()
+)
+
+/**
+ * Live wind conditions at a pin: direction the wind blows FROM
+ * (degrees clockwise from north) and speed in m/s, as observed at
+ * [observedAtUtcMs]. This is the per-pin holder for what #39 calls a
+ * `WindObservation` (minus the observation's own lat/lon — a pin's
+ * conditions are already located by the pin).
+ */
+@Serializable
+data class PinWindConditions(
+    val windFromDeg: Double,
+    val speedMps: Double,
+    val observedAtUtcMs: Long
+)
+
+/** Detail-screen rating of current wind against the pin's optimal set. */
+enum class WindRating {
+    GOOD,
+    OK,
+    BAD,
+    /** No rating is defined: no conditions, CURRENT display mode, or an empty optimal set. */
+    NO_DATA
+}
+
+/**
+ * One favorable window of the Wind Calendar: conditions are rated GOOD
+ * or OK continuously from [startsAtUtcMs] to [endsAtUtcMs]. The window's
+ * [windFromDeg]/[speedMps] are those of its first step. A window ends at
+ * the timestamp of the first unfavorable step after it, or at the last
+ * forecast step when the run reaches the end of the forecast.
+ */
+@Serializable
+data class WindCalendarEntry(
+    val startsAtUtcMs: Long,
+    val endsAtUtcMs: Long,
+    val rating: WindRating,
+    val windFromDeg: Double,
+    val speedMps: Double
+)
+
+/**
+ * The pin's live wind rule paired with its current conditions — the
+ * single object the detail screen reads (onX's `CombinedWind` shape).
+ */
+@Serializable
+data class PinCombinedWind(
+    val settings: PinWindSettings,
+    val conditions: PinWindConditions? = null
+) {
+    val hasConditions: Boolean get() = conditions != null
+    val rating: WindRating get() = PinWindRule.rate(settings, conditions)
+}
+
+object PinWindRule {
+    /** A pin may prefer at most one direction per 16-point compass rose entry. */
+    const val MAX_OPTIMAL_DIRECTIONS = 16
+
+    /** Rating bands, in degrees off the nearest preferred direction. */
+    const val GOOD_MAX_DEG = 22.5 // one 16-point compass step
+    const val OK_MAX_DEG = 45.0 // two compass steps
+
+    /** Below this speed there is no usable wind to carry scent; matches the WindCastConfig.calmSpeedMps default. */
+    const val CALM_SPEED_MPS = 0.5
+
+    /** Normalizes any finite bearing into [0, 360). */
+    fun normalizeDeg(deg: Double): Double {
+        require(deg.isFinite()) { "Bearing must be finite" }
+        return ((deg % 360.0) + 360.0) % 360.0
+    }
+
+    /** Smallest angle between two bearings, in [0, 180]. */
+    fun smallestAngleDeg(aDeg: Double, bDeg: Double): Double {
+        val diff = abs(normalizeDeg(aDeg) - normalizeDeg(bDeg))
+        return if (diff > 180.0) 360.0 - diff else diff
+    }
+
+    /** Validates and normalizes a wind rule for storage (directions to [0, 360), deduplicated, sorted). */
+    fun forStorage(settings: PinWindSettings): PinWindSettings {
+        require(settings.optimal.size <= MAX_OPTIMAL_DIRECTIONS) {
+            "Optimal wind directions exceed $MAX_OPTIMAL_DIRECTIONS"
+        }
+        require(settings.optimal.all { it.isFinite() }) { "Optimal wind directions must be finite" }
+        return settings.copy(optimal = settings.optimal.map { normalizeDeg(it) }.distinct().sorted())
+    }
+
+    /**
+     * Rates [conditions] against the pin's optimal set: GOOD within
+     * [GOOD_MAX_DEG] of a preferred direction, OK within [OK_MAX_DEG],
+     * otherwise BAD. Calm air (below [CALM_SPEED_MPS]) rates BAD whatever
+     * the direction, because no wind means no scent to carry. Returns
+     * [WindRating.NO_DATA] when there are no conditions, when the pin is
+     * in CURRENT display mode (nothing to rate against), or when the
+     * optimal set is empty. `isVisible` does not gate the rating — it is
+     * a map-display flag only.
+     */
+    fun rate(settings: PinWindSettings, conditions: PinWindConditions?): WindRating {
+        if (conditions == null) return WindRating.NO_DATA
+        if (settings.type != WindDisplayType.OPTIMAL) return WindRating.NO_DATA
+        if (settings.optimal.isEmpty()) return WindRating.NO_DATA
+        require(conditions.windFromDeg.isFinite()) { "Wind direction must be finite" }
+        require(conditions.speedMps.isFinite() && conditions.speedMps >= 0.0) {
+            "Wind speed must be finite and >= 0"
+        }
+        if (conditions.speedMps < CALM_SPEED_MPS) return WindRating.BAD
+        val best = settings.optimal.minOf { smallestAngleDeg(conditions.windFromDeg, it) }
+        return when {
+            best <= GOOD_MAX_DEG -> WindRating.GOOD
+            best <= OK_MAX_DEG -> WindRating.OK
+            else -> WindRating.BAD
+        }
+    }
+
+    /**
+     * Builds the Wind Calendar: consecutive favorable (GOOD/OK) forecast
+     * steps merged into windows. [forecast] is the pin's ordered forecast
+     * (e.g. hourly steps, ascending by [PinWindConditions.observedAtUtcMs]);
+     * producing the forecast is follow-up work — this function only shapes
+     * it. BAD and NO_DATA steps break a window. An empty calendar means
+     * no favorable window in the forecast (or no optimal rule to rate
+     * against).
+     */
+    fun buildCalendar(
+        settings: PinWindSettings,
+        forecast: List<PinWindConditions>
+    ): List<WindCalendarEntry> {
+        require(forecast.zipWithNext().all { (a, b) -> a.observedAtUtcMs <= b.observedAtUtcMs }) {
+            "Forecast must be in ascending time order"
+        }
+        val windows = mutableListOf<WindCalendarEntry>()
+        var runStart: PinWindConditions? = null
+        var runRating = WindRating.NO_DATA
+        fun closeRun(endAtUtcMs: Long) {
+            val start = runStart ?: return
+            windows += WindCalendarEntry(
+                startsAtUtcMs = start.observedAtUtcMs,
+                endsAtUtcMs = endAtUtcMs,
+                rating = runRating,
+                windFromDeg = normalizeDeg(start.windFromDeg),
+                speedMps = start.speedMps
+            )
+            runStart = null
+        }
+        for (step in forecast) {
+            val rating = rate(settings, step)
+            if (rating == WindRating.GOOD || rating == WindRating.OK) {
+                if (runStart == null) {
+                    runStart = step
+                    runRating = rating
+                } else if (rating != runRating) {
+                    // Rating changed mid-run: close the old window, start a new one.
+                    closeRun(step.observedAtUtcMs)
+                    runStart = step
+                    runRating = rating
+                }
+            } else {
+                closeRun(step.observedAtUtcMs)
+            }
+        }
+        if (runStart != null) {
+            val last = forecast.last()
+            closeRun(last.observedAtUtcMs)
+        }
+        return windows
     }
 }
 
@@ -234,8 +464,20 @@ object VaultPolicy {
         require(pin.trapCheckIntervalHours == null || pin.trapCheckIntervalHours in 1..720)
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
+        // The per-pin wind rule (REA 8C): validated/normalized here, and
+        // re-applied after copy() because copy() drops @Ignore fields.
+        val windSettings = pin.windSettings?.let { PinWindRule.forStorage(it) }
+        val windChanged = windSettings != pin.windSettings
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
+                it.groupId = pin.groupId
+                it.windSettings = windSettings
+            }
+        } else if (windChanged) {
+            pin.copy().also {
+                it.groupId = pin.groupId
+                it.windSettings = windSettings
+            }
         } else pin
     }
 
