@@ -33,7 +33,7 @@ class PlayBillingGateway(context: Context) : BillingGateway {
     private val purchasesListener = PurchasesUpdatedListener { result, purchases ->
         when (result.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
-                val bought = purchases.orEmpty()
+                val bought = purchases.orEmpty().filter { PRODUCT_ID in it.products }
                 if (bought.any { it.purchaseState == Purchase.PurchaseState.PENDING }) {
                     mutable.value = GatewaySnapshot(BillingStateKind.PENDING, priceText = mutable.value.priceText)
                 } else if (bought.any { it.purchaseState == Purchase.PurchaseState.PURCHASED }) {
@@ -127,10 +127,12 @@ class PlayBillingGateway(context: Context) : BillingGateway {
             }
 
             override fun onBillingServiceDisconnected() {
-                mutable.value = GatewaySnapshot(
-                    BillingStateKind.UNAVAILABLE,
-                    errorReason = "Play Billing disconnected. Try again when reconnected."
-                )
+                if (mutable.value.kind != BillingStateKind.ENTITLED) {
+                    mutable.value = GatewaySnapshot(
+                        BillingStateKind.UNAVAILABLE,
+                        errorReason = "Play Billing disconnected. Try again when reconnected."
+                    )
+                }
             }
         })
     }
@@ -169,10 +171,11 @@ class PlayBillingGateway(context: Context) : BillingGateway {
                 }
                 return@queryPurchasesAsync
             }
+            val owned = purchases.filter { PRODUCT_ID in it.products }
             when {
-                purchases.any { it.purchaseState == Purchase.PurchaseState.PURCHASED } ->
-                    acknowledgePurchases(purchases)
-                purchases.any { it.purchaseState == Purchase.PurchaseState.PENDING } ->
+                owned.any { it.purchaseState == Purchase.PurchaseState.PURCHASED } ->
+                    acknowledgePurchases(owned)
+                owned.any { it.purchaseState == Purchase.PurchaseState.PENDING } ->
                     mutable.value = GatewaySnapshot(
                         BillingStateKind.PENDING,
                         priceText = mutable.value.priceText
@@ -198,21 +201,22 @@ class PlayBillingGateway(context: Context) : BillingGateway {
             mutable.value = GatewaySnapshot(BillingStateKind.ENTITLED, priceText = mutable.value.priceText)
             return
         }
-        var remaining = unacknowledged.size
+        val remaining = java.util.concurrent.atomic.AtomicInteger(unacknowledged.size)
+        val ackFailed = java.util.concurrent.atomic.AtomicBoolean(false)
         unacknowledged.forEach { purchase ->
             val params = AcknowledgePurchaseParams.newBuilder()
                 .setPurchaseToken(purchase.purchaseToken)
                 .build()
             activeClient.acknowledgePurchase(params) { result ->
-                remaining--
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                    if (remaining <= 0) {
+                    if (remaining.decrementAndGet() == 0 && !ackFailed.get()) {
                         mutable.value = GatewaySnapshot(
                             BillingStateKind.ENTITLED,
                             priceText = mutable.value.priceText
                         )
                     }
                 } else {
+                    ackFailed.set(true)
                     mutable.value = failureSnapshot(result)
                 }
             }

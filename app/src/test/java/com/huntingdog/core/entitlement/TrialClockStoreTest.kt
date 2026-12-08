@@ -154,6 +154,30 @@ class TrialClockStoreTest {
         coordinator.close()
     }
 
+    @Test fun concurrentActivateAndRefreshLeaveValidStateWithoutTempFiles() {
+        val store = newStore()
+        val coordinator = coordinator(
+            store,
+            FakeGateway(GatewaySnapshot(BillingStateKind.UNAVAILABLE)),
+            { 1_700_000_000_000L }
+        )
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        repeat(16) { index ->
+            pool.submit {
+                latch.await()
+                if (index % 2 == 0) coordinator.activateTrial() else coordinator.refresh()
+            }
+        }
+        latch.countDown()
+        pool.shutdown()
+        assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS))
+        val loaded = store.load()
+        assertTrue(loaded is TrialClockStore.LoadResult.Ok)
+        assertFalse(File(tempFolder.root, TrialClockStore.FILE_NAME + ".tmp").exists())
+        coordinator.close()
+    }
+
     @Test fun pendingPurchaseDoesNotEntitle() {
         val store = newStore()
         val gateway = FakeGateway(GatewaySnapshot(BillingStateKind.PENDING))

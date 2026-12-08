@@ -138,8 +138,7 @@ private class UnavailableBillingGateway : BillingGateway {
     override fun restorePurchases() = Unit
 }
 
-private class KeystoreHmac(context: Context) {
-    private val appContext = context.applicationContext
+private class KeystoreHmac(@Suppress("UNUSED_PARAMETER") context: Context) {
 
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
