@@ -298,3 +298,15 @@ Fit here — ranked #5 in the Drive masterbook gap audit (6 Dec 2026). `ndkVersi
 Source — Google Drive folder "Android Gradle KTS, NDK & 16 KB Compliance Cheat Sheets (10-Pack)", file "00 - Android Gradle KTS, NDK & 16 KB Compliance Complete 10-Pack Masterbook (21 Pages).pdf", 1,857,423 bytes, modified 2026-12-05. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `c1f957284d9a60ac96032929097a56fe60b107f86d34926f1a1888fb5de4dc94`).
 
 Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
+
+# SQL & SQLite Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 5 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `sql_sqlite_complete_masterbook.pdf` — SQL & SQLite Complete 10-Pack Masterbook, all 10 packs, 24 pp. Packs: 1 Core Queries, Joins, Grouping & CTEs; 2 FTS5, JSONB, sqlite-vec & Graph CTEs; 3 Indexing, WAL PRAGMAs, Migrations & Pitfalls; 4 Window Functions, Keyset Pagination & Analytical SQL; 5 Transactions, WAL Checkpointing & Lock Elimination; 6 Schema Craft STRICT Tables, WITHOUT ROWID & Triggers; 7 Covering Indexes, Expression Indexes & EXPLAIN PLAN; 8 Safe Migrations, Live Backups, Integrity & Recovery; 9 SQLite in Python, Android Room, Node & CI Gates; 10 Schema Gallery, Superset Decoder, Engine Chooser & Index.
+
+Fit here — ranked #6 in the Drive masterbook gap audit (6 Dec 2026). Room 2.7.2 + SQLCipher vault, `app/schemas/` Room schema exports (v5 migration), `VaultDatabase`. Note: no FTS in HuntingDog — zero `FTS` hits in `AtlasRepository.kt`; the book's FTS content is not the fit, Room/SQLite/migrations are.
+
+Source — Google Drive folder "SQL & SQLite Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - SQL & SQLite Complete 10-Pack Masterbook (24 Pages).pdf", 1,844,512 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `c599d23c75c89bb3a0962ea926a6c40a8cbeb391b5bfaf91f2a635a83e10d3cc`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
