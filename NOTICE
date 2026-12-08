@@ -58,6 +58,9 @@ MIT License
   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   Applies to: llama.cpp, tag b8999 (native, fetched at build time).
+  Applies to: app/src/main/java/com/huntingdog/core/track/GpxLogger.kt
+  (vendored source from mikhail-angelov/2maps-and, master 9359cd2;
+  Copyright (c) 2025-2026 Mikhail Angelov).
 
 Eclipse Public License 1.0
   Copyright the JUnit contributors. Licensed under the Eclipse Public

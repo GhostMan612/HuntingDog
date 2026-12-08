@@ -34,6 +34,17 @@ a follow-up; it is not built in Plan E.
 Compose libraries resolve through the Compose BOM (`androidx.compose:compose-bom:2026.11.01`);
 their individual resolved versions are whatever that BOM pins, and are not restated here.
 
+## Vendored source code (copied into the repo, not a Gradle dependency)
+
+| Component | Source | Licence |
+| --- | --- | --- |
+| `app/src/main/java/com/huntingdog/core/track/GpxLogger.kt` | mikhail-angelov/2maps-and, master `9359cd2`, `app/src/main/java/com/bconf/a2maps_and/location/GpxLogger.kt` (REA auto-copy, 8 Dec 2026) | MIT License |
+
+The full MIT notice is kept in the file header. Vendored source is not a
+Gradle dependency, so it is not recorded in
+`manifests/third_party_dependencies.json` and `tools/generate_sbom.py --check`
+does not cover it; this section is the inventory record for it.
+
 ## Test-only libraries (not shipped in the APK)
 
 | Component | Version | Licence |
