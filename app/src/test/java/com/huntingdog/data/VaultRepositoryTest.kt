@@ -89,6 +89,27 @@ class VaultRepositoryTest {
         assertTrue(failure.exceptionOrNull() is IllegalStateException)
     }
 
+    // A-P3-4: imports are new private records. The invariant used to live only
+    // at the single production caller; the repository now forces it.
+    @Test fun spatialImportForcesPrivateVisibility() = runTest {
+        val exported = VaultPin(
+            "imp-1", PinType.CAMP, "camp", 46.0, -94.5,
+            visibility = PinVisibility.EXPORTABLE, createdAtUtc = 1, updatedAtUtc = 1
+        )
+        vault.importSpatial(listOf(exported), emptyList())
+        assertEquals(PinVisibility.PRIVATE_VAULT, dao.pins().single().visibility)
+    }
+
+    // G5: lastSeenUtc was only updated on receive. A successful send is
+    // contact too.
+    @Test fun notePeerContactUpdatesLastSeen() = runTest {
+        val peer = MeshPeerEntity("peer-1", "Partner", "a".repeat(64), "b".repeat(64))
+        vault.pairMeshPeer(peer)
+        assertNull(dao.peers().single().lastSeenUtc)
+        vault.notePeerContact("peer-1", 12345L)
+        assertEquals(12345L, dao.peers().single().lastSeenUtc)
+    }
+
     private class FakeVaultDao : VaultDao {
         private val pinFlow = MutableStateFlow<List<VaultPin>>(emptyList())
         private val journalFlow = MutableStateFlow<List<JournalEntry>>(emptyList())
