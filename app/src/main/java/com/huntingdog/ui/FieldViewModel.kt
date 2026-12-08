@@ -1227,6 +1227,13 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         refreshSharedStore()
     }
 
+    private fun formatSharedDownloadBytes(bytes: Long): String = when {
+        bytes < 0 -> "unknown size"
+        bytes < 1024L * 1024 -> "$bytes bytes"
+        bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
     /** Cancels a running shared-folder download; no partial file is left behind. */
     fun cancelSharedDownload() {
         sharedDownloadJob?.cancel()
