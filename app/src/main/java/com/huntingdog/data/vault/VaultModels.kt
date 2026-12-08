@@ -52,6 +52,17 @@ data class VaultPin(
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
+
+    // Mesh-supplied glyph (REA 1C, Meshtastic ideas-only): the single
+    // Unicode code point rendered for this pin when set — e.g. a mesh peer
+    // sharing a waypoint with an emoji icon. @Ignore, same pattern as
+    // groupId above: in-memory / exchange only, NOT a Room column yet —
+    // persisting it needs a migration, which is the follow-up, not this PR.
+    // Validated at render time by MapGlyphRegistry (invalid -> type
+    // default); do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field either — every
+    // copy() of a pin with a glyph must re-apply it, same as groupId.
+    @Ignore var glyph: String? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -111,10 +122,10 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }
+        return pin.copy().also { it.groupId = group.id; it.glyph = pin.glyph }
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null; it.glyph = pin.glyph }
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
@@ -235,7 +246,7 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId; it.glyph = pin.glyph }
         } else pin
     }
 
