@@ -54,8 +54,9 @@ class HoundAiDeviceTest {
         if (BuildConfig.IS_PRO_EDITION) {
             compose.onNodeWithText("soul.md").performScrollTo()
             compose.waitUntil(timeoutMillis = 15_000) {
-                compose.onNodeWithText("soul.md").fetchSemanticsNode()?.config
-                    ?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == null
+                val node = compose.onNodeWithText("soul.md").fetchSemanticsNode()
+                    ?: return@waitUntil false
+                node.config.none { it.key == androidx.compose.ui.semantics.SemanticsProperties.Disabled }
             }
             compose.onNodeWithText("soul.md").performTextReplacement("unsaved device test draft")
             compose.waitForIdle()
