@@ -263,7 +263,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 meshIdentity = withContext(Dispatchers.IO) {
-                    AndroidMeshIdentityStore(application).loadOrCreate("Hunting Dog device")
+                    // G4: the mesh display name was hardcoded. It now comes
+                    // from UiPreferences (settings UI); it applies at identity
+                    // creation — an existing identity keeps its stored name
+                    // (loadOrCreate returns the stored identity as-is).
+                    val displayName = UiPreferences.load(application.noBackupFilesDir).meshDisplayName
+                    AndroidMeshIdentityStore(application).loadOrCreate(displayName)
                 }
                 refreshMeshIdentityState()
                 meshMutable.update {
@@ -1741,7 +1746,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addJournal(title: String, body: String, onSaved: () -> Unit) = operation(onSaved) { repository ->
-        repository.addJournal(JournalEntry(UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis()))
+        // G1: journal telemetry/media columns were never populated — every
+        // entry was created bare. Fill the columns the VM can know: the last
+        // fix (only when fresh — a stale fix would mislabel the entry),
+        // barometer, manual wind direction, and moon phase. Wind speed and
+        // temperature have no source here and stay null; media import is not
+        // implemented (the repository rejects media claims).
+        val current = telemetry.value
+        val freshFix = current.fixAgeMs != null && current.fixAgeMs <= 120_000
+        repository.addJournal(
+            JournalEntry(
+                UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis(),
+                lat = if (freshFix) current.latitude else null,
+                lon = if (freshFix) current.longitude else null,
+                barometerHpa = current.pressureHpa,
+                windDirDeg = mutable.value.windText.toDoubleOrNull(),
+                moonPhase = current.solunar?.moonPhaseName
+            )
+        )
     }
 
     fun addPin(title: String, lat: String, lon: String, secret: Boolean, onSaved: () -> Unit) =
