@@ -48,9 +48,12 @@ class SharedGgufGrantLossDeviceTest {
         assertNull(store.storedTreeUri)
 
         // Simulate the revoked / cleared state: a stored tree URI the OS
-        // holds no persistable permission for.
+        // holds no persistable permission for. (D11: the grant store now
+        // persists a StoredGrant — tree URI + folder document ID — not a
+        // bare string; the document ID is null here, the URI is what the
+        // lost-grant check reads.)
         val storedUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
-        SharedGgufGrantStore.save(context.noBackupFilesDir, storedUri)
+        SharedGgufGrantStore.save(context.noBackupFilesDir, SharedGgufGrantStore.StoredGrant(storedUri))
         try {
             assertEquals(storedUri, store.storedTreeUri)
             assertFalse("a grant the OS does not hold is not held", store.hasGrant())
