@@ -218,6 +218,142 @@ CI). This section is the manual UI leg.
 | Device tests: fd load, migration, grant loss | Written as `@Ignore`d/manual tests; fd load and migration have the device legs above; grant loss has the unit test + §C (no dedicated instrumented test — gap, see notes) | §A, §B, §C |
 | Draft PR per repo; CI green + MERGEABLE/CLEAN; merge under the standing mandate | Coordinator's step after this build; device-only legs are specced here for the laptop/phone | — |
 
+## E. Hardened status quo (SPEC D9–D13) device legs
+
+Spec: `~/workspace/shared-gguf-store/SPEC.md` D9–D13 + design
+`~/workspace/shared-gguf-store/GLOBAL-SHARED-PATH-DESIGN.md` §6 (legs T1,
+T2, T7). These legs verify what CI cannot: the picker hint, the
+rename-resilient resolution, grant recovery, rescan-rebuild, and the
+lease deletion guard. Build: a debug APK from branch
+`feat/global-gguf-path-hardening`. Setup §0 applies (same phone, same
+LFM3 file).
+
+### E1. T1 — Picker opens at the canonical folder (D9)
+
+1. Uninstall the app (fresh install, no grant stored) or clear data.
+2. Open Hound Mind & Soul → "Choose shared folder".
+3. **Pass:** the system picker opens at `Documents/.Sovereign_GGUFs`
+   when the folder already exists (created in §0). Record the exact
+   picker behaviour when the folder does NOT yet exist (delete it first
+   via adb, then pick): where the picker lands, and whether picking
+   Documents still creates/adopts the folder. If the initial URI is
+   wrong, the string to correct is `CANONICAL_GGUF_FOLDER_INITIAL_URI`
+   in `SharedGgufStore.kt`.
+
+### E2. T7 — Rename resilience (D10)
+
+1. With the folder set up and the LFM3 model listed, rename the folder
+   via the Files app (or adb): `Documents/.Sovereign_GGUFs` →
+   `Documents/.Sovereign_GGUFs-old`.
+2. Reopen the Model screen (or tap Rescan).
+3. **Pass:** the model is still listed — the app resolved the folder by
+   its stored document ID, no second empty folder was created.
+   **Fail:** an empty folder appears and the model vanishes (the pre-D10
+   behaviour). Confirm via adb that only one `.Sovereign_GGUFs*` folder
+   holds the model file.
+4. Rename it back and confirm the listing survives.
+
+### E3. T2 — Grant recovery after data-clear (D11)
+
+1. With the folder set up, go to Settings → Apps → HuntingDog →
+   Storage → Clear data. (This wipes the stored tree URI file.)
+2. Reopen the app → Hound Mind & Soul.
+3. **Pass:** the shared folder and model appear WITHOUT a re-prompt —
+   the persisted OS grant was recovered. **Fail / re-prompt:** the
+   section asks to pick the folder again — record whether
+   `getPersistedUriPermissions()` still listed the grant (the recovery
+   only works if the system grant survives clear-data; if it does not,
+   the re-prompt is the correct fallback, and D11's device leg is
+   answered "grant does not survive").
+
+### E4. Rescan-rebuild after a lost index (D12)
+
+1. With the folder set up and the model listed, delete `models.json`
+   via adb (`adb shell rm /sdcard/Documents/.Sovereign_GGUFs/models.json`).
+2. Tap Rescan.
+3. **Pass:** the model is still listed, and `models.json` exists again
+   with an entry for it (rebuilt from disk truth). **Fail:** the model
+   drops from the list or the index stays empty.
+
+### E5. Deletion guard — live lease blocks, stale lease does not (D13)
+
+1. Load the LFM3 model from the shared folder (this writes this app's
+   lease, `last_open` = now). Unload it.
+2. In the Model screen, tap Delete on the model.
+3. **Pass (live lease):** the prompt names the file AND this app's
+   package (`com.huntingdog`) as the leasing app. Cancel — the file
+   must still be on disk.
+4. To prove the stale path without waiting 30 days: edit `models.json`
+   on the laptop, set the lease's `last_open` to 40 days ago, push it
+   back, tap Rescan, then Delete.
+5. **Pass (stale lease):** the prompt is the only-copy confirmation
+   (no leasing app named), and confirming deletes the file AND removes
+   the stale lease entry from `models.json`.
+6. **Only-copy rule:** with no leases at all in `models.json`, Delete
+   still prompts with the only-copy confirmation naming the file.
+7. **Two-copy case:** copy the same file under a second name in the
+   folder, Rescan, Delete one copy — **pass** when the prompt is the
+   plain delete confirmation (another copy exists, no lease blocks it).
+
+### E6. Missing-model scan lists absent + wrong files (D14)
+
+1. Empty the shared folder (move the models out on the laptop), Rescan.
+2. **Pass:** the "Missing models" list shows Qwen3.5-0.8B and LFM3-1.7B,
+   each with size + expected RAM + a fits line, and the recommended
+   model (Qwen3.5-0.8B on the Moto G) is marked "★ Recommended".
+3. Put a truncated copy of `lfm3-1.7b-q4_k_m.gguf` in the folder
+   (first 100 MB), Rescan.
+4. **Pass:** LFM3-1.7B still lists as missing with "wrong size" (the
+   truncated file is 100 MB against the exact 1,099,627,808 bytes),
+   and the row names the on-disk file.
+5. Replace it with a full-size file of random bytes under the same
+   name, Rescan.
+6. **Pass:** LFM3-1.7B still lists as missing, now with "wrong hash".
+7. Put the real LFM3 file in, Rescan.
+8. **Pass:** LFM3-1.7B leaves the missing list; the suggestion shows
+   it as present and verified.
+
+### E7. Per-model download into the shared folder (D14/D6)
+
+1. Empty folder, Rescan, tap "Download into shared folder" on LFM3-1.7B.
+2. The licence dialog names "LFM Open License v1.0" and the $10M
+   commercial-use note. Check "This licence permits commercial use",
+   confirm.
+3. **Pass:** progress shows, the file lands in `.Sovereign_GGUFs`
+   as `lfm3-1.7b-q4_k_m.gguf` with the pinned SHA-256, `models.json`
+   gains the entry (`added_by` = this app, `verified_at` = now), and
+   no copy remains in the app's private models dir or cache staging
+   dir afterwards. The missing list shrinks and the model loads.
+4. In the Pro edition, the dialog's Download button stays disabled
+   until the licence checkbox is checked — **pass** when an unchecked
+   tap cannot start the download.
+
+### E8. Free-space gate blocks with numbers (D6)
+
+1. Fill the phone's free space (large dummy file on the laptop via
+   `adb push`) until under 2× the LFM3 size (2,199,255,616 bytes).
+2. Tap "Download into shared folder" on LFM3-1.7B and confirm the licence.
+3. **Pass:** no network starts; the message names the space needed
+   (2.05 GB) and the space available. Delete the dummy file and retry
+   — **pass** when the download starts.
+4. (Boundary is unit-tested: exactly 2× passes, 2× − 1 byte blocks.)
+
+### E9. Leased wrong file blocks a re-download (D13 × D14)
+
+1. Put a wrong-hash `lfm3-1.7b-q4_k_m.gguf` in the folder, Rescan
+   (it lists as missing, wrong hash). Load it? No — it cannot load.
+   Instead: write a live lease for it in `models.json` (another app's
+   package, `last_open` = now), Rescan, tap Download on LFM3-1.7B,
+   confirm the licence.
+2. **Pass:** the download is blocked before any network, and the
+   message names the leasing app's package. The wrong file is still
+   on disk.
+3. Edit the lease's `last_open` to 40 days ago, Rescan, tap Download
+   again, confirm.
+4. **Pass:** the download proceeds (the stale lease does not block),
+   the wrong file is replaced by the verified build, and the stale
+   lease entry is gone from `models.json`.
+
 ## Notes / known edges (not built in this step)
 
 - **Folder deleted externally:** if the user deletes `.Sovereign_GGUFs`

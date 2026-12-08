@@ -13,13 +13,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.huntingdog.BuildConfig
 import com.huntingdog.core.ai.HoundToolRouter
 import com.huntingdog.core.ai.GgufModelSpec
 import com.huntingdog.core.ai.MigrationChoice
 import com.huntingdog.core.ai.MigrationOutcome
 import com.huntingdog.core.ai.PersonaStack
 import com.huntingdog.core.ai.SHARED_GGUF_FOLDER_NAME
+import com.huntingdog.core.ai.SharedCatalogEntry
+import com.huntingdog.core.ai.SharedDeletionCheck
 import com.huntingdog.core.ai.SharedGgufIndex
+import com.huntingdog.core.ai.SharedMissingReason
 import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.HoundMindState
@@ -121,30 +125,36 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
 
 /**
  * Shared model folder (spec §10/§11): the onboarding picker, the folder +
- * scan + suggestion display, the one-time legacy migration prompt, and the
- * unknown-hash confirmation. No downloader lives here — spec §7 was not part
- * of Pieces 1–3 and there is no download backend to wire a button to, so
- * none is shown; the section says so once instead of faking one. The legacy
- * "Model import / download" section below is untouched.
+ * scan + suggestion display, the missing-model list with per-model
+ * downloads (spec D14/D6 — the download button wires to the verified
+ * legacy download core via a cache staging dir, never app-private), the
+ * one-time legacy migration prompt, and the unknown-hash confirmation.
+ * The legacy "Model import / download" section below is untouched.
  */
 @Composable
 private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindState) {
     // First Model screen visit: refresh grant state, scan, suggestion, and
     // the migration prompt. Runs once per entry into this section.
     LaunchedEffect(Unit) { model.refreshSharedStore() }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    // Spec D9: the picker opens at the canonical Documents/.Sovereign_GGUFs
+    // folder so every Sovereign app nudges the user to the same one.
+    val folderPicker = rememberLauncherForActivityResult(OpenSharedGgufTree()) { uri ->
         uri?.let { model.adoptSharedStore(it) }
     }
     var confirmLoad by remember { mutableStateOf<SharedModelInfo?>(null) }
+    // Spec D14: the licence dialog for a missing-model download — the
+    // catalog pins the licence name, the user confirms commercial use.
+    var downloadTarget by remember { mutableStateOf<SharedCatalogEntry?>(null) }
+    var licenceCommercialOk by remember { mutableStateOf(false) }
     Text("Shared model folder", style = MaterialTheme.typography.titleMedium)
     when {
         state.sharedFolderName == null && !state.sharedGrantLost -> {
-            Text("Your Sovereign apps share one model folder so you download each model once. Pick Documents (recommended) and we'll create a hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
+            Text("Your Sovereign apps share one model folder — Documents/$SHARED_GGUF_FOLDER_NAME — so you download each model once. In the picker, pick Documents and we'll create or adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
             Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder") }
             Text("Without a shared folder there is nowhere to load a shared model from. Models are never downloaded into this app privately.")
         }
         state.sharedGrantLost -> {
-            Text("Access to the shared model folder was revoked (or app data was cleared). Pick the folder again to restore it. Models are never downloaded into this app privately.")
+            Text("Access to the shared model folder was revoked (or app data was cleared). Pick Documents again and we'll re-adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it. Models are never downloaded into this app privately.")
             Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder again") }
         }
         else -> {
@@ -179,6 +189,10 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                             TextButton(enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
                         }
                     }
+                    // Deletion guard (spec D13): the check runs first and
+                    // decides the prompt — a live lease or a sole copy is
+                    // never deleted silently.
+                    TextButton(enabled = !state.busy, onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
                 }
             }
             state.sharedSuggestion?.let { suggestion ->
@@ -189,11 +203,44 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     Text("Suggested: $name • ${formatSharedBytes(size)} • expected RAM ${formatSharedBytes(suggestion.expectedRamBytes)}")
                     Text(suggestion.reason)
                     if (suggestion.info == null) {
-                        Text("This model is not in the shared folder yet. Downloading into the shared folder is not built yet (spec §7 follow-up); a model placed here by another Sovereign app appears after Rescan.")
+                        Text("This model is not in the shared folder yet — download it from the missing-models list below. A model placed here by another Sovereign app appears after Rescan.")
                     }
                 } else {
                     Text("No model fits this device.")
                     Text(suggestion.reason)
+                }
+            }
+            // Missing-model scan (spec D14): catalog models absent from
+            // the folder, or present with the wrong size/hash. Each row
+            // shows fit info and a download button; the suggester's
+            // recommendation is highlighted when it is missing.
+            if (state.sharedMissingModels.isNotEmpty()) {
+                Text("Missing models", style = MaterialTheme.typography.titleMedium)
+                Text("Catalog models that are absent from the shared folder, or present with the wrong size or hash. Downloading replaces a wrong file with the verified publisher build; nothing downloads without your tap.")
+                state.sharedMissingModels.forEach { missing ->
+                    val entry = missing.entry
+                    val recommended = state.sharedSuggestion?.catalog?.name == entry.name
+                    Text(
+                        (if (recommended) "★ Recommended: " else "") +
+                            "${entry.name} • ${formatSharedBytes(entry.approxBytes)} • expected RAM ${formatSharedBytes(missing.expectedRamBytes)}" +
+                            if (missing.fits) "" else " • does not fit this device"
+                    )
+                    Text(when (val reason = missing.reason) {
+                        SharedMissingReason.Absent -> "Not in the shared folder."
+                        is SharedMissingReason.WrongSize ->
+                            "Present with the wrong size (${formatSharedBytes(reason.actualBytes)} on disk, ${formatSharedBytes(reason.expectedBytes)} expected) — counts as missing."
+                        is SharedMissingReason.WrongHash ->
+                            "Present with the wrong hash — counts as missing."
+                    })
+                    missing.presentFile?.let { Text("On disk as ${it.file}") }
+                    val downloadable = entry.sourceUrl.isNotBlank() && entry.expectedSha256 != null
+                    when {
+                        !missing.fits -> Text("Download unavailable: this model does not fit this device.")
+                        !downloadable -> Text("Download unavailable: no verified publisher build is pinned for this model yet.")
+                        else -> TextButton(enabled = !state.busy, onClick = { downloadTarget = entry }) {
+                            Text("Download into shared folder")
+                        }
+                    }
                 }
             }
             Row {
@@ -247,6 +294,64 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 TextButton(onClick = { model.loadSharedModel(info, confirmedSha256 = info.sha256); confirmLoad = null }) { Text("Load anyway") }
             },
             dismissButton = { TextButton(onClick = { confirmLoad = null }) { Text("Cancel") } })
+    }
+    // Deletion guard (spec D13): the prompt wording comes from the check —
+    // a live lease names the leasing app, a sole copy names the file.
+    state.sharedDeletionPending?.let { pending ->
+        val info = pending.info
+        AlertDialog(onDismissRequest = { model.dismissSharedDeletion() },
+            title = { Text("Delete shared model?") },
+            text = {
+                Text(when (val check = pending.check) {
+                    is SharedDeletionCheck.BlockedByLease ->
+                        "${info.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. Delete it anyway? That app will have to download it again."
+                    SharedDeletionCheck.ConfirmOnlyCopy ->
+                        "${info.file} is the only copy of this model in the shared folder. Delete it? You will have to download it again."
+                    SharedDeletionCheck.Allowed ->
+                        "Delete ${info.file} from the shared folder? Another copy exists, so it can be downloaded again from the shared folder."
+                })
+            },
+            confirmButton = {
+                TextButton(onClick = { model.deleteSharedModel(info) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { model.dismissSharedDeletion() }) { Text("Cancel") } })
+    }
+    // Missing-model download (spec D14/D6): the catalog pins the
+    // licence name; the user confirms commercial use, as in the manual
+    // download below. The Pro edition requires the confirmation to start
+    // the download (legacy licence gate); the free edition records the
+    // answer and proceeds either way. The free-space gate runs in the
+    // ViewModel before any network and names the numbers if it blocks.
+    downloadTarget?.let { entry ->
+        AlertDialog(onDismissRequest = { downloadTarget = null; licenceCommercialOk = false },
+            title = { Text("Download ${entry.name}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Downloads ${formatSharedBytes(entry.approxBytes)} into the shared folder. Free space must be at least twice the model size.")
+                    Text("Weight licence: ${entry.weightLicense.ifBlank { "not recorded" }}.")
+                    entry.licenceNote.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = licenceCommercialOk, onCheckedChange = { licenceCommercialOk = it }, enabled = !state.busy)
+                        Text("This licence permits commercial use")
+                    }
+                    if (BuildConfig.IS_PRO_EDITION) {
+                        Text("The Pro edition requires this confirmation before downloading.")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy && (!BuildConfig.IS_PRO_EDITION || licenceCommercialOk),
+                    onClick = {
+                        model.downloadSharedModel(entry, licenceCommercialOk)
+                        downloadTarget = null
+                        licenceCommercialOk = false
+                    }
+                ) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadTarget = null; licenceCommercialOk = false }) { Text("Cancel") }
+            })
     }
 }
 

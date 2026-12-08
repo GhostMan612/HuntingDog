@@ -262,6 +262,7 @@ class SharedGgufLoaderTest {
     ) {
         val fds = mutableListOf<FakeFd>()
         val marked = mutableListOf<Pair<SharedModelInfo, String>>()
+        val leased = mutableListOf<SharedModelInfo>()
         var resolveCalls = 0
         var hashCalls = 0
         var openCalls = 0
@@ -276,6 +277,7 @@ class SharedGgufLoaderTest {
             hashUri = { hashCalls++; hash(it) },
             readIndex = { index },
             markVerified = { info, sha -> marked.add(info to sha) },
+            refreshLease = { info -> leased.add(info) },
             catalog = catalog,
             runtime = runtime
         )
@@ -373,5 +375,42 @@ class SharedGgufLoaderTest {
         assertTrue(first.closed)
         assertEquals(2, harness.runtime.loadCalls.size)
         assertFalse(harness.fds.last().closed)
+    }
+
+    // ---- deletion-guard lease (spec D13) ----
+
+    @Test fun successfulLoadRefreshesLeaseOnce() = runBlocking {
+        val harness = Harness(index = indexWithVerifiedEntry())
+        harness.loader.loadSharedModel(info(sha256 = HASH_A, verified = true), 1024, ::noConfirm)
+        assertEquals(listOf(FILE_LFM), harness.leased.map { it.file })
+    }
+
+    @Test fun refusedLoadNeverRefreshesLease() = runBlocking {
+        val harness = Harness(hash = { HASH_B }) // catalog expects the pinned LFM3 hash, not HASH_B
+        runCatching { harness.loader.loadSharedModel(info(), 1024, ::noConfirm) }
+        assertTrue(harness.leased.isEmpty())
+        assertEquals(emptyList<String>(), harness.runtime.loadCalls)
+    }
+
+    @Test fun failedNativeLoadNeverRefreshesLease() = runBlocking {
+        val harness = Harness(index = indexWithVerifiedEntry())
+        harness.runtime.failLoad = IllegalStateException("native load failed")
+        runCatching {
+            harness.loader.loadSharedModel(info(sha256 = HASH_A, verified = true), 1024, ::noConfirm)
+        }
+        assertTrue(harness.leased.isEmpty())
+    }
+
+    @Test fun withVerifiedEntryPreservesLeases() {
+        val lease = SharedModelLease(
+            packageName = "com.other", file = "a.gguf", lastOpen = "2026-12-06T00:00:00Z"
+        )
+        val index = SharedModelsIndex(leases = listOf(lease))
+        val updated = SharedGgufLoaderLogic.withVerifiedEntry(
+            index, info(sha256 = HASH_A, verified = true), HASH_A,
+            "2026-12-07T00:00:00Z", "com.huntingdog"
+        )
+        // A verification write-back must never drop another app's lease.
+        assertEquals(listOf(lease), updated.leases)
     }
 }

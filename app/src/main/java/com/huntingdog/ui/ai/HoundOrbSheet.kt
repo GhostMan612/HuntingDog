@@ -87,7 +87,7 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     state.sharedGgufFiles.take(20).forEach { Text(it) }
                 }
                 val linkTree = rememberLauncherForActivityResult(
-                    ActivityResultContracts.OpenDocumentTree()
+                    OpenSharedGgufTree()
                 ) { treeUri -> treeUri?.let(model::linkSovereignGgufTree) }
                 TextButton(onClick = { linkTree.launch(null) }) {
                     Text("Link .Sovereign_GGUFs folder")
