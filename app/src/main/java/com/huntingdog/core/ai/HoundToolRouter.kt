@@ -68,7 +68,17 @@ class HoundToolRouter(
             is HoundToolCall.LogJournal -> {
                 require(call.mediaRelPath == null && !call.exifStripped) { "Media import and EXIF sanitization are unavailable." }
                 require(call.text.isNotBlank() && call.text.length <= 16_384)
-                vault().addJournal(JournalEntry(UUID.randomUUID().toString(), "Hound field note", call.text.trim(), now()))
+                // G1: the Hound path also created bare entries. Fill the
+                // columns the tool context can know (location, manual wind
+                // direction); barometer and moon phase are not in the context
+                // and stay null.
+                val ctx = context()
+                vault().addJournal(
+                    JournalEntry(
+                        UUID.randomUUID().toString(), "Hound field note", call.text.trim(), now(),
+                        lat = ctx.location?.lat, lon = ctx.location?.lon, windDirDeg = ctx.manualWindFromDeg
+                    )
+                )
                 HoundToolResult("log_journal", "Saved text to the encrypted journal. No media was imported or sanitized.")
             }
             is HoundToolCall.RememberPreference -> {
