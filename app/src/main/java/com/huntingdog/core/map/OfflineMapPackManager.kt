@@ -32,6 +32,15 @@ class OfflineMapPackManager(
     private val entitlement: () -> EntitlementSnapshot,
     private val inspect: (File, MapPackFormat) -> MapPackDetails
 ) {
+    /**
+     * Download queue for offline packs (REA auto-copy C1, adapted from Organic
+     * Maps MapManager.java, Apache-2.0 — see PackDownloadQueue.kt). Owns the
+     * queue, progress reporting, retry, and free-space gate; the transport
+     * that moves bytes reports through it. Kept out of the constructor so
+     * existing call sites (trailing-lambda `inspect`) keep compiling.
+     */
+    val downloadQueue: PackDownloadQueue = PackDownloadQueue(directory)
+
     fun packs(): List<OfflineMapPack> = synchronized(lock) {
         directory.listFiles().orEmpty().filter { it.name.endsWith(".pack.json") }.sortedBy { it.name }.mapNotNull {
             runCatching { Json.decodeFromString<OfflineMapPack>(it.readText()) }.getOrNull()?.takeIf { pack ->
