@@ -14,6 +14,39 @@ class SpatialExchangeCodecTest {
     private fun track(visibility: PinVisibility = PinVisibility.EXPORTABLE) =
         BreadcrumbTrack("track", "Trail <&>", listOf(TrackPoint(45.0, -93.0, 100.0, 1), TrackPoint(45.1, -93.1, 110.0, 2)),
             1, 2, visibility)
+    @Test fun kmlRoundTripPinsTracksAndGroups() {
+        val group = PinGroupPolicy.forStorage(PinGroup("group-1", "North Stand", "Opening-week stand set",
+            listOf("stand", "2026"), PinVisibility.EXPORTABLE, createdAtUtc = 1, updatedAtUtc = 2))
+        val grouped = pin().copy(id = "grouped", groupId = "group-1")
+        val ungrouped = pin().copy(id = "plain")
+        val parsed = SpatialExchangeCodec.importKml(
+            SpatialExchangeCodec.exportKml(listOf(grouped, ungrouped), tracks = listOf(track()), groups = listOf(group)))
+        assertEquals(listOf(group), parsed.groups)
+        assertEquals(listOf(grouped, ungrouped).sortedBy { it.id }, parsed.pins.sortedBy { it.id })
+        assertEquals(listOf(track()), parsed.tracks)
+    }
+    @Test fun kmlGroupVisibilityCapsItsPins() {
+        val privateGroup = PinGroupPolicy.forStorage(PinGroup("g-private", "Private",
+            visibility = PinVisibility.PRIVATE_VAULT, createdAtUtc = 1, updatedAtUtc = 1))
+        val sharedPin = pin().copy(id = "shared", groupId = "g-private", visibility = PinVisibility.EXPORTABLE)
+        val locked = SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(sharedPin), groups = listOf(privateGroup)))
+        assertTrue(locked.pins.isEmpty()); assertTrue(locked.groups.isEmpty())
+        val unlocked = SpatialExchangeCodec.importKml(
+            SpatialExchangeCodec.exportKml(listOf(sharedPin), true, groups = listOf(privateGroup)))
+        assertEquals(listOf(sharedPin), unlocked.pins); assertEquals(listOf(privateGroup), unlocked.groups)
+    }
+    @Test fun kmlExternalImportDefaultsPrivate() {
+        val xml = """<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder><name>Stands</name><Placemark><name>Local</name><Point><coordinates>-93,45</coordinates></Point></Placemark></Folder></Document></kml>"""
+        val parsed = SpatialExchangeCodec.importKml(xml)
+        assertEquals(PinVisibility.PRIVATE_VAULT, parsed.pins.single().visibility)
+        assertEquals("Stands", parsed.groups.single().name)
+        assertEquals(PinVisibility.PRIVATE_VAULT, parsed.groups.single().visibility)
+        assertEquals(parsed.groups.single().id, parsed.pins.single().groupId)
+    }
+    @Test fun kmlRejectsEntitiesAndWrongNamespace() {
+        assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importKml("""<!DOCTYPE kml [<!ENTITY x SYSTEM "file:///secret">]><kml/>""") }
+        assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importKml("""<kml xmlns="http://example.invalid"><Document/></kml>""") }
+    }
     @Test fun geoJsonRoundTripPinsAndTracks() {
         val parsed = SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin()), tracks = listOf(track())))
         assertEquals(listOf(pin()), parsed.pins); assertEquals(listOf(track()), parsed.tracks)
@@ -33,6 +66,7 @@ class SpatialExchangeCodecTest {
             val expected = if (type == PinType.SECRET_FISHING_SPOT || visibility == PinVisibility.PRIVATE_VAULT) 0 else 1
             assertEquals(expected, SpatialExchangeCodec.importGpx(SpatialExchangeCodec.exportGpx(pins)).pins.size)
             assertEquals(expected, SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(pins)).pins.size)
+            assertEquals(expected, SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(pins)).pins.size)
         }
     }
     @Test fun explicitLocalUnlockDoesNotUnlockMesh() {
@@ -51,6 +85,7 @@ class SpatialExchangeCodecTest {
         val a = pin().copy(id = "a"); val b = pin().copy(id = "b")
         assertEquals(SpatialExchangeCodec.exportGpx(listOf(a, b)), SpatialExchangeCodec.exportGpx(listOf(b, a)))
         assertEquals(SpatialExchangeCodec.exportGeoJson(listOf(a, b)), SpatialExchangeCodec.exportGeoJson(listOf(b, a)))
+        assertEquals(SpatialExchangeCodec.exportKml(listOf(a, b)), SpatialExchangeCodec.exportKml(listOf(b, a)))
     }
     @Test fun malformedCoordinatesAreRejected() {
         for (lat in listOf(Double.NaN, Double.POSITIVE_INFINITY, -91.0, 91.0)) {
