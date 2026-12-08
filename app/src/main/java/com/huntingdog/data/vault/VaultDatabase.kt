@@ -78,8 +78,17 @@ interface VaultDao {
     @Query("SELECT * FROM breadcrumb_tracks ORDER BY track_id")
     fun observeTracks(): Flow<List<BreadcrumbTrack>>
 
+    @Query("SELECT * FROM breadcrumb_tracks WHERE track_id = :id")
+    suspend fun trackById(id: String): BreadcrumbTrack?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertTrack(track: BreadcrumbTrack)
+
+    @Update
+    suspend fun updateTrack(track: BreadcrumbTrack): Int
+
+    @Query("DELETE FROM breadcrumb_tracks WHERE track_id = :id")
+    suspend fun deleteTrack(id: String)
 
     @Transaction
     suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>, limit: Int) {
@@ -161,13 +170,14 @@ interface VaultDao {
 }
 
 @Database(
-    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class],
-    version = 4,
+    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class],
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
 abstract class VaultDatabase : RoomDatabase() {
     abstract fun dao(): VaultDao
+    abstract fun deltaJournalDao(): DeltaJournalDao
 
     companion object {
         const val NAME = "field_vault.db"
@@ -209,6 +219,24 @@ abstract class VaultDatabase : RoomDatabase() {
                                 rth_altitude_m REAL NOT NULL, vlos_confirmed INTEGER NOT NULL,
                                 dnr_compliance_ack INTEGER NOT NULL, status TEXT NOT NULL,
                                 captured_media_json TEXT NOT NULL DEFAULT '[]', created_at_utc INTEGER NOT NULL)""")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(4, 5) {
+                        // REA auto-copy C9 (QField delta journal, ideas-only): the
+                        // journal lives in the DB as delta_journal rows, one per
+                        // delta, with the full entry JSON as the source of truth.
+                        // The method CHECK mirrors the packet_type CHECK precedent
+                        // in Migration(2, 3): it lives in migration SQL only, not
+                        // in the Room entity or the exported schema JSON.
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS delta_journal (
+                                delta_uuid TEXT NOT NULL PRIMARY KEY, journal_id TEXT NOT NULL,
+                                project_id TEXT NOT NULL, method TEXT NOT NULL CHECK(method IN ('create', 'patch', 'delete')),
+                                local_layer_id TEXT NOT NULL, source_layer_id TEXT NOT NULL,
+                                local_pk TEXT NOT NULL, source_pk TEXT NOT NULL,
+                                delta_json TEXT NOT NULL, sequence INTEGER NOT NULL, created_at_utc INTEGER NOT NULL)""")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence)")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk)")
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
