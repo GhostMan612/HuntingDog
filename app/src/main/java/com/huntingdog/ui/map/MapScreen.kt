@@ -16,7 +16,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,6 +94,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var northUpSignal by remember { mutableLongStateOf(0L) }
     var compassMessage by remember { mutableStateOf<String?>(null) }
     var layerMenuOpen by remember { mutableStateOf(false) }
+    var showTileInfo by remember { mutableStateOf(false) }
     var lastKnownLoc by remember { mutableStateOf<GeoCoordinate?>(null) }
     var lastKnownAccuracy by remember { mutableStateOf<Float?>(null) }
     fun queryLastKnown() {
@@ -157,12 +162,18 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Image(
+                painter = painterResource(R.drawable.ic_splash_hound),
+                contentDescription = null,
+                modifier = Modifier.size(30.dp)
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
                 "Hunting Dog • Map",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onOpenSettings) {
@@ -297,20 +308,43 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp, animated = false)
                 }
             }
-            Text(
-                if (layerMode == MapLayerMode.OFFLINE) {
-                    if (pack == null) "Offline layers: no tile pack installed. Local markers only."
-                    else "Offline: ${pack.name}"
-                } else {
-                    "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
-                },
-                style = MaterialTheme.typography.bodySmall.merge(
-                    TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
-                ),
-                textAlign = TextAlign.End,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 72.dp)
+        ) {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (showTileInfo) {
+                        Text(
+                            if (layerMode == MapLayerMode.OFFLINE) {
+                                if (pack == null) "Offline layers: no tile pack installed. Local markers only."
+                                else "Offline: ${pack.name}"
+                            } else {
+                                "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
+                            ),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(220.dp).padding(bottom = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        modifier = Modifier.size(36.dp)
+                            .clickable { showTileInfo = !showTileInfo }
+                            .semantics { contentDescription = "Tile information" }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Info,
+                            contentDescription = null,
+                            modifier = Modifier.padding(7.dp)
+                        )
+                    }
+                }
+            }
         }
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
