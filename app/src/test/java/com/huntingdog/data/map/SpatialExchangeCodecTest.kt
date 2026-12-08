@@ -17,7 +17,7 @@ class SpatialExchangeCodecTest {
     @Test fun kmlRoundTripPinsTracksAndGroups() {
         val group = PinGroupPolicy.forStorage(PinGroup("group-1", "North Stand", "Opening-week stand set",
             listOf("stand", "2026"), PinVisibility.EXPORTABLE, createdAtUtc = 1, updatedAtUtc = 2))
-        val grouped = pin().copy(id = "grouped", groupId = "group-1")
+        val grouped = pin().copy(id = "grouped").also { it.groupId = "group-1" }
         val ungrouped = pin().copy(id = "plain")
         val parsed = SpatialExchangeCodec.importKml(
             SpatialExchangeCodec.exportKml(listOf(grouped, ungrouped), tracks = listOf(track()), groups = listOf(group)))
@@ -28,7 +28,7 @@ class SpatialExchangeCodecTest {
     @Test fun kmlGroupVisibilityCapsItsPins() {
         val privateGroup = PinGroupPolicy.forStorage(PinGroup("g-private", "Private",
             visibility = PinVisibility.PRIVATE_VAULT, createdAtUtc = 1, updatedAtUtc = 1))
-        val sharedPin = pin().copy(id = "shared", groupId = "g-private", visibility = PinVisibility.EXPORTABLE)
+        val sharedPin = pin().copy(id = "shared", visibility = PinVisibility.EXPORTABLE).also { it.groupId = "g-private" }
         val locked = SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(sharedPin), groups = listOf(privateGroup)))
         assertTrue(locked.pins.isEmpty()); assertTrue(locked.groups.isEmpty())
         val unlocked = SpatialExchangeCodec.importKml(
