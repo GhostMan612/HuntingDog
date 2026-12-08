@@ -390,6 +390,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onRemovePack = { toolsSheet = false; removePack = true },
             orphanedFiles = state.orphanedMapFiles,
             onRemoveOrphanedFile = model::removeOrphanedMapFile,
+            corruptPackFiles = state.corruptPackFiles,
+            onRemoveCorruptPackFile = model::removeCorruptPackFile,
             onSelectPack = { model.selectMapPack(it) },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
@@ -566,6 +568,8 @@ private fun MapToolsSheet(
     onRemovePack: () -> Unit,
     orphanedFiles: List<String>,
     onRemoveOrphanedFile: (String) -> Unit,
+    corruptPackFiles: List<String>,
+    onRemoveCorruptPackFile: (String) -> Unit,
     onSelectPack: (String) -> Unit,
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
@@ -613,6 +617,16 @@ private fun MapToolsSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { onRemoveOrphanedFile(name) }) { Text("Remove") }
+                }
+            }
+        }
+        // J1: corrupt .pack.json registrations were invisible and unremovable.
+        if (corruptPackFiles.isNotEmpty()) {
+            Text("Corrupt pack registrations (unreadable)", style = MaterialTheme.typography.titleMedium)
+            corruptPackFiles.forEach { name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { onRemoveCorruptPackFile(name) }) { Text("Remove") }
                 }
             }
         }
