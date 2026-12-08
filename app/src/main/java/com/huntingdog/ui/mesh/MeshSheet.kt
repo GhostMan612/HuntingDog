@@ -32,7 +32,7 @@ import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshPermissionPolicy
 import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
-import java.time.Instant
+import com.huntingdog.ui.MESH_LEDGER_PAGE_SIZE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -311,18 +311,27 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         readOnly = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    // Plan D, A-P2-4: the send button is disabled until a pack
+                    // exists. A successful send clears the pack (and this button
+                    // with it), so the same signed bytes can never be re-sent
+                    // and reported as a fresh success while the peer rejects the
+                    // replayed packetId.
                     CyberdeckButton(
-                        enabled = state.canSend && selectedRadio != null && !state.busy,
-                        onClick = {
-                            val radio = selectedRadio
-                            if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
-                                confirmWifiRecipient = true
-                            } else {
-                                radio?.let { model.sendPendingMeshViaRadio(it) }
-                            }
+                        enabled = state.canSend && state.generatedPack.isNotBlank() && selectedRadio != null && !state.busy,
+                    onClick = {
+                        val radio = selectedRadio
+                        if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
+                            confirmWifiRecipient = true
+                        } else {
+                            radio?.let { model.sendPendingMeshViaRadio(it) }
                         }
-                    ) { Text("Send generated pack by selected radio") }
+                    }
+                ) { Text("Send generated pack by selected radio") }
                 }
+                if (state.generatedPack.isBlank()) {
+                    Text("Create a text, pin-share, SOS, or stand-status pack first; sending enables once a pack exists. A sent pack is cleared and cannot be re-sent.")
+                }
+
                 OutlinedTextField(
                     value = incoming,
                     onValueChange = { incoming = it.take(90_000) },
@@ -338,16 +347,36 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 ) { Text("Verify & record packet") }
                 if (state.lastDecoded.isNotBlank()) Text(state.lastDecoded)
                 Text("Mesh ledger", style = MaterialTheme.typography.titleMedium)
-                if (state.ledger.isEmpty()) {
+                // Plan D, A-P2-9: paginated ledger, newest first. The count
+                // is explicit, undecodable rows say so, and nothing is
+                // hidden behind a silent take(20).
+                if (state.ledgerTotal == 0) {
                     Text("No verified packets recorded yet.")
                 } else {
-                    state.ledger.take(20).forEach { entry ->
-                        val decoded = state.decodedLedger[entry.packetId]?.take(200).orEmpty()
+                    val totalPages = ledgerTotalPages(state.ledgerTotal, MESH_LEDGER_PAGE_SIZE)
+                    Text(
+                        "Showing ${state.ledger.size} of ${state.ledgerTotal} stored packets " +
+                            "(page ${state.ledgerPage + 1} of $totalPages). " +
+                            "Older packets are retained up to the ledger cap (newest 500 / last 90 days)."
+                    )
+                    state.ledger.forEach { entry ->
                         Text(
-                            "${entry.packetType} • ${entry.senderPeerId.take(8)} • ${entry.packetId.take(8)} • " +
-                                Instant.ofEpochMilli(entry.receivedAtUtc) +
-                                if (decoded.isNotBlank()) " • $decoded" else ""
+                            ledgerEntryLine(
+                                entry,
+                                state.decodedLedger[entry.packetId],
+                                entry.packetId in state.undecodableLedgerIds
+                            )
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = state.ledgerPage > 0 && !state.busy,
+                            onClick = { model.ledgerPreviousPage() }
+                        ) { Text("Newer") }
+                        Button(
+                            enabled = state.ledgerPage + 1 < totalPages && !state.busy,
+                            onClick = { model.ledgerNextPage() }
+                        ) { Text("Older") }
                     }
                 }
             }

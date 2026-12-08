@@ -206,7 +206,9 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             guidanceTarget = guidanceTargetPin?.let { GeoCoordinate(it.lat, it.lon) },
             centerSignal = centerSignal,
             northUpSignal = northUpSignal,
-            allowLiveTiles = layerMode != MapLayerMode.OFFLINE)
+            allowLiveTiles = layerMode != MapLayerMode.OFFLINE,
+            // A-P3-22: any open bottom sheet pushes the camera focal point up.
+            sheetOpen = sheet || toolsSheet || legendsSheet || houndSheet || reconSheet || remoteMarkerSheet || editing != null)
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
             DialTape(
                 headingDeg = smoothedHeading,
@@ -331,7 +333,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         Text(
                             if (layerMode == MapLayerMode.OFFLINE) {
                                 if (pack == null) "Offline layers: no tile pack installed. Local markers only."
-                                else "Offline: ${pack.name}"
+                                // A-P3-26: the pack's own attribution string now appears
+                                // on the canvas (behind the tile-info 'i' button), not
+                                // only in the Map Tools sheet. The 'i'-button shape is
+                                // per Glenn's 7 Dec map-tab call, not an always-visible
+                                // overlay.
+                                else "Offline: ${pack.name}" + pack.details.attribution.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
                             } else {
                                 "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
                             },
