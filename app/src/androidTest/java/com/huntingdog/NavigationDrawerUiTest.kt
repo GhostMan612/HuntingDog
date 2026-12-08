@@ -22,14 +22,17 @@ class NavigationDrawerUiTest {
             compose.onNodeWithText(tab).performClick()
             compose.onNodeWithText("Hunting Dog • $tab").assertIsDisplayed()
         }
-        compose.onNodeWithContentDescription("Open Settings").performClick()
+        compose.onNodeWithContentDescription("Open global settings").performClick()
         compose.onNodeWithText(
             if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK"
-            else "Free edition • trial activation and checkout unavailable"
+            else "Edition & billing"
         ).assertIsDisplayed()
         compose.onNodeWithText("Red-light mode").assertExists()
+        compose.onNodeWithContentDescription("Back to app").performClick()
+        compose.onNodeWithContentDescription("Open Settings").performClick()
+        compose.onNodeWithText("Hound Mind & Soul").assertExists()
         compose.onNodeWithContentDescription("Close Settings").performClick()
-        compose.onNodeWithText("Red-light mode").assertDoesNotExist()
+        compose.onNodeWithText("Hound Mind & Soul").assertDoesNotExist()
         compose.onNodeWithText("Hunting Dog • Vault").assertIsDisplayed()
     }
 }

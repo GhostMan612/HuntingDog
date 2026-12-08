@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.entitlement
 
+import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,7 +14,13 @@ class EditionEntitlementProvider : EntitlementRepository {
     )
     override val snapshot: StateFlow<EntitlementSnapshot> = _snapshot.asStateFlow()
 
+    private val _billingUi = MutableStateFlow(BillingUiSnapshot.proPermanent())
+    override val billingUi: StateFlow<BillingUiSnapshot> = _billingUi.asStateFlow()
+
     override suspend fun startProTrialIfEligible(): Boolean = false
 
     override suspend fun refreshEntitlements() = Unit
 }
+
+fun createEntitlementRepository(context: Context): EntitlementRepository =
+    EditionEntitlementProvider()

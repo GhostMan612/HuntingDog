@@ -3,6 +3,7 @@
 
 package com.huntingdog.core.entitlement
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class EntitlementTier {
@@ -39,6 +40,16 @@ data class EntitlementSnapshot(
 
 interface EntitlementRepository {
     val snapshot: StateFlow<EntitlementSnapshot>
+    val billingUi: StateFlow<BillingUiSnapshot>
+        get() = BillingUiDefaults.FLOW
     suspend fun startProTrialIfEligible(): Boolean
     suspend fun refreshEntitlements()
+    fun startTrial() {}
+    fun purchase(host: Any) {}
+    fun restorePurchases() {}
+}
+
+object BillingUiDefaults {
+    val FLOW: StateFlow<BillingUiSnapshot> =
+        MutableStateFlow(BillingUiSnapshot.freeDefault())
 }

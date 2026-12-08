@@ -231,6 +231,15 @@ private class MemoryVaultDao : VaultDao {
     override fun observeJournal() = journalFlow
     override suspend fun journal() = journalFlow.value
     override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
+    override suspend fun upsertPin(pin: VaultPin) {
+        pinFlow.value = pins().filterNot { it.id == pin.id } + pin
+    }
+    override suspend fun upsertTrack(track: BreadcrumbTrack) {
+        trackFlow.value = trackFlow.value.filterNot { it.id == track.id } + track
+    }
+    override suspend fun upsertJournal(entry: JournalEntry) {
+        journalFlow.value = journal().filterNot { it.id == entry.id } + entry
+    }
     override suspend fun deleteJournal(id: String) { journalFlow.value = journal().filterNot { it.id == id } }
     override fun observePeers() = peerFlow
     override suspend fun peers() = peerFlow.value
