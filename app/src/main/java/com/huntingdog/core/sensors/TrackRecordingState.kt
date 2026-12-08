@@ -30,6 +30,13 @@ import java.util.UUID
  * [com.huntingdog.data.map.SpatialExchangeCodec] already imports and exports
  * (GeoJSON / GPX); recording stops being import/export-only and starts
  * producing tracks the codec can carry.
+ *
+ * REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh reimplementation
+ * — proprietary, no source copied): the accuracy filter, the accepted /
+ * skipped counters, the Discarded phase, and the typed start result below
+ * follow onX's TrackService behavior as a spec. The smoothing itself lives
+ * in [com.huntingdog.data.map.SpatialExchangeCodec.replaceUnsmoothedPoints];
+ * the service applies it when a track is saved.
  */
 data class TrackRecordingStatistics(
     val startedAtUtc: Long,
@@ -41,16 +48,54 @@ data class TrackRecordingStatistics(
     val maxSpeedMps: Double?,
     val maxAltitudeM: Double?,
     val minAltitudeM: Double?,
-    val lastFixAtUtc: Long?
+    val lastFixAtUtc: Long?,
+    val locationsAccepted: Int = 0,
+    val locationsSkipped: Int = 0
 )
 
-enum class TrackRecordingPhase { IDLE, RECORDING }
+/**
+ * Typed result of starting a recording (onX 8G `StartTrackingResult`).
+ * The service maps its pre-flight checks onto this instead of a bare
+ * Boolean, so the UI can tell "GPS is off" from "permission missing" from
+ * "the service itself failed to start".
+ */
+enum class StartTrackingResult { Started, GpsDisabled, LocationPermissionRequired, ServiceNotStarted }
 
-class TrackRecordingStateMachine {
+enum class TrackRecordingPhase { IDLE, RECORDING, DISCARDED }
+
+class TrackRecordingStateMachine(
+    /**
+     * Minimum-accuracy filter (onX 8G `currentMinAccuracy`): a fix whose
+     * reported accuracy is worse than this is skipped before it can reach
+     * the track, and counts toward [locationsSkipped]. Defaults to the
+     * shared [ACCEPT_FIX_MAX_ACCURACY_METERS] cap; a stricter value narrows
+     * the gate, a looser one cannot widen it past the shared cap because
+     * [acceptFix] still enforces 25 m (a spike fix must never reach an SOS
+     * pack built from a saved track).
+     */
+    private val minAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS
+) {
+    init {
+        require(minAccuracyMeters.isFinite() && minAccuracyMeters > 0) {
+            "minAccuracyMeters must be a finite positive distance"
+        }
+    }
+
     var phase: TrackRecordingPhase = TrackRecordingPhase.IDLE
         private set
 
     val isRecording: Boolean get() = phase == TrackRecordingPhase.RECORDING
+
+    /** True after [discard] until the next [start]. */
+    val isDiscarded: Boolean get() = phase == TrackRecordingPhase.DISCARDED
+
+    /** Fixes accepted into the current session (onX `locationsAccepted`). */
+    var locationsAccepted: Int = 0
+        private set
+
+    /** Fixes offered while recording and rejected (onX `locationsSkipped`). */
+    var locationsSkipped: Int = 0
+        private set
 
     /** Null when idle or before the first accepted fix. */
     var statistics: TrackRecordingStatistics? = null
@@ -81,6 +126,8 @@ class TrackRecordingStateMachine {
         lastSpeedMps = null
         maxAltitudeM = null
         minAltitudeM = null
+        locationsAccepted = 0
+        locationsSkipped = 0
         points.clear()
         statistics = null
         phase = TrackRecordingPhase.RECORDING
@@ -89,13 +136,24 @@ class TrackRecordingStateMachine {
 
     /**
      * Offers a fix to the recording. Returns true when the fix was accepted
-     * into the track; false when idle, or when the [acceptFix] gate rejected
-     * it (jitter, spike, stale, or missing accuracy). Late fixes arriving
-     * after [stop] are ignored, never resurrected.
+     * into the track; false when idle, or when the accuracy filter or the
+     * [acceptFix] gate rejected it (jitter, spike, stale, or missing
+     * accuracy). Every rejection while recording counts toward
+     * [locationsSkipped]; every acceptance toward [locationsAccepted].
+     * Late fixes arriving after [stop] are ignored, never resurrected, and
+     * never counted.
      */
     internal fun onFix(sample: FixSample, altitudeM: Double?, nowUtcMs: Long): Boolean {
         if (!isRecording) return false
-        if (!acceptFix(lastAccepted, sample)) return false
+        val accuracy = sample.accuracyMeters
+        if (accuracy == null || !accuracy.isFinite() || accuracy > minAccuracyMeters) {
+            locationsSkipped++
+            return false
+        }
+        if (!acceptFix(lastAccepted, sample)) {
+            locationsSkipped++
+            return false
+        }
         val prev = lastAccepted
         if (prev != null) {
             val segmentMeters = haversineDistanceMeters(prev.latitude, prev.longitude, sample.latitude, sample.longitude)
@@ -117,6 +175,7 @@ class TrackRecordingStateMachine {
             minAltitudeM = minOf(minAltitudeM ?: it, it)
         }
         points += TrackPoint(sample.latitude, sample.longitude, altitudeM?.takeIf { it.isFinite() }, nowUtcMs)
+        locationsAccepted++
         publishStatistics()
         return true
     }
@@ -147,6 +206,25 @@ class TrackRecordingStateMachine {
         return track
     }
 
+    /**
+     * Discards the session without saving: the recorded points are dropped,
+     * no track is returned, and the machine lands in [TrackRecordingPhase.DISCARDED]
+     * (onX 8G `TrackState.Discarded`) instead of IDLE, so the UI can tell a
+     * deliberate discard from a session that never started. Returns false
+     * when idle or already discarded. A later [start] begins a clean
+     * session; [stop] after a discard returns null.
+     */
+    fun discard(): Boolean {
+        if (!isRecording) return false
+        points.clear()
+        lastAccepted = null
+        statistics = null
+        locationsAccepted = 0
+        locationsSkipped = 0
+        phase = TrackRecordingPhase.DISCARDED
+        return true
+    }
+
     private fun publishStatistics() {
         val durationMs = ((lastElapsedNanos - firstElapsedNanos) / 1_000_000).coerceAtLeast(0)
         statistics = TrackRecordingStatistics(
@@ -159,7 +237,9 @@ class TrackRecordingStateMachine {
             maxSpeedMps = if (maxSpeedMps > 0) maxSpeedMps else null,
             maxAltitudeM = maxAltitudeM,
             minAltitudeM = minAltitudeM,
-            lastFixAtUtc = lastFixAtUtc
+            lastFixAtUtc = lastFixAtUtc,
+            locationsAccepted = locationsAccepted,
+            locationsSkipped = locationsSkipped
         )
     }
 

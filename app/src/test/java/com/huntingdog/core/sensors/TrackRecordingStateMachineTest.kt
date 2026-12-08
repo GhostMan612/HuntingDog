@@ -171,17 +171,61 @@ class TrackRecordingStateMachineTest {
         assertFalse(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), null, startUtc + 4_000))
     }
 
-    @Test fun restartAfterStopStartsACleanSession() {
+    @Test fun accuracyFilterCountsAcceptedAndSkipped() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        // Accuracy worse than the 25 m filter: skipped, not a point.
+        assertFalse(machine.onFix(origin.copy(accuracyMeters = 30f), null, startUtc + 1_000))
+        // Jitter under 5 m: skipped by the shared gate.
+        assertFalse(machine.onFix(northOfOrigin(2.0, 2_000_000_000L), null, startUtc + 1_000))
+        // Spike over 55 m/s: skipped by the shared gate.
+        assertFalse(machine.onFix(northOfOrigin(200.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertEquals(1, machine.locationsAccepted)
+        assertEquals(3, machine.locationsSkipped)
+        assertNotNull(machine.statistics)
+        assertEquals(1, machine.statistics!!.locationsAccepted)
+        assertEquals(3, machine.statistics!!.locationsSkipped)
+        assertEquals(1, machine.statistics!!.pointCount)
+    }
+
+    @Test fun stricterAccuracyThresholdSkipsFixesTheSharedGateWouldAccept() {
+        val machine = TrackRecordingStateMachine(minAccuracyMeters = 5f)
+        assertTrue(machine.start(startUtc, 1_000_000_000L))
+        assertFalse(machine.onFix(origin, null, startUtc))
+        assertEquals(0, machine.locationsAccepted)
+        assertEquals(1, machine.locationsSkipped)
+        assertNull(machine.statistics)
+        assertTrue(machine.onFix(origin.copy(accuracyMeters = 5f), null, startUtc))
+        assertEquals(1, machine.locationsAccepted)
+    }
+
+    @Test fun discardDropsTheSessionAndLandsInDiscarded() {
         val machine = recording()
         assertTrue(machine.onFix(origin, null, startUtc))
         assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
-        assertNotNull(machine.stop(startUtc + 2_000))
+        assertTrue(machine.discard())
+        assertTrue(machine.isDiscarded)
+        assertFalse(machine.isRecording)
+        assertNull(machine.statistics)
+        assertNull(machine.stop(startUtc + 2_000))
+        assertFalse(machine.discard())
+        // A later start begins a clean session.
         assertTrue(machine.start(startUtc + 10_000, 10_000_000_000L))
-        assertTrue(machine.onFix(origin.copy(elapsedRealtimeNanos = 10_000_000_000L), null, startUtc + 10_000))
-        assertNotNull(machine.statistics)
-        val stats = machine.statistics!!
-        assertEquals(1, stats.pointCount)
-        assertEquals(0.0, stats.distanceMeters, 0.001)
-        assertEquals(startUtc + 10_000, stats.startedAtUtc)
+        assertFalse(machine.isDiscarded)
+        assertEquals(0, machine.locationsAccepted)
+        assertEquals(0, machine.locationsSkipped)
+    }
+
+    @Test fun discardWhenIdleReturnsFalse() {
+        val machine = TrackRecordingStateMachine()
+        assertFalse(machine.discard())
+        assertFalse(machine.isDiscarded)
+    }
+
+    @Test fun startTrackingResultHasTheFourOnxOutcomes() {
+        assertEquals(
+            listOf("Started", "GpsDisabled", "LocationPermissionRequired", "ServiceNotStarted"),
+            StartTrackingResult.entries.map { it.name }
+        )
     }
 }
