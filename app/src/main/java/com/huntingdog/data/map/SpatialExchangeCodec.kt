@@ -22,9 +22,9 @@ data class SpatialImport(val pins: List<VaultPin>, val tracks: List<BreadcrumbTr
 object SpatialExchangeCodec {
     const val MAX_BYTES = 2 * 1024 * 1024
     const val MAX_ITEMS = 10_000
-    private const val GPX_NS = "http://www.topografix.com/GPX/1/1"
+    internal const val GPX_NS = "http://www.topografix.com/GPX/1/1"
     private const val KML_NS = "http://www.opengis.net/kml/2.2"
-    private const val HD_NS = "urn:huntingdog:spatial:1"
+    internal const val HD_NS = "urn:huntingdog:spatial:1"
 
     fun exportGeoJson(pins: List<VaultPin>, includePrivateVault: Boolean = false, tracks: List<BreadcrumbTrack> = emptyList()): String {
         require(pins.size + tracks.size <= MAX_ITEMS)
@@ -128,7 +128,13 @@ object SpatialExchangeCodec {
         return result
     }
 
-    fun importGpx(text: String): SpatialImport {
+    // Shared hardened XML entry point (REA 2A, GpxDocumentCodec): size
+    // cap, DOCTYPE/ENTITY rejection, a SAX pre-scan enforcing depth/node
+    // limits with external entities blocked, then a DOM parse with entity
+    // expansion off and a blocked entity resolver. The hardening lives in
+    // exactly this one place; importGpx/importKml used to carry their own
+    // copies of this block.
+    internal fun parseXmlDocument(text: String): Element {
         checkSize(text)
         require(!Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "XML declarations are not allowed" }
         val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
@@ -149,7 +155,11 @@ object SpatialExchangeCodec {
         }
         val builder = factory.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        val root = builder.parse(InputSource(StringReader(text))).documentElement
+        return builder.parse(InputSource(StringReader(text))).documentElement
+    }
+
+    fun importGpx(text: String): SpatialImport {
+        val root = parseXmlDocument(text)
         require(root.localName == "gpx" && root.namespaceURI == GPX_NS && root.getAttribute("version") == "1.1")
         val waypoints = root.children("wpt")
         val segments = root.children("trk")
@@ -234,27 +244,7 @@ object SpatialExchangeCodec {
     }
 
     fun importKml(text: String): SpatialImport {
-        checkSize(text)
-        require(!Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "XML declarations are not allowed" }
-        val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
-        reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        reader.contentHandler = object : DefaultHandler() {
-            private var depth = 0
-            private var nodes = 0
-            override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
-                depth++; nodes++
-                require(depth <= 32 && nodes <= MAX_ITEMS * 10) { "Spatial XML exceeds nesting or element limits" }
-            }
-            override fun endElement(uri: String?, localName: String?, qName: String?) { depth-- }
-        }
-        reader.parse(InputSource(StringReader(text)))
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            isExpandEntityReferences = false
-        }
-        val builder = factory.newDocumentBuilder()
-        builder.setEntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        val root = builder.parse(InputSource(StringReader(text))).documentElement
+        val root = parseXmlDocument(text)
         require(root.localName == "kml" && root.namespaceURI == KML_NS)
         val document = root.kmlChildren("Document").singleOrNull() ?: root
         val documentId = stableId(text)
@@ -361,7 +351,7 @@ object SpatialExchangeCodec {
         require(elements.length <= 1)
         return elements.item(0)?.textContent
     }
-    private fun xml(value: String): String {
+    internal fun xml(value: String): String {
         require(value.all { it == '\t' || it == '\n' || it == '\r' || it >= ' ' && it != '\uFFFE' && it != '\uFFFF' })
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
     }
@@ -394,13 +384,13 @@ object SpatialExchangeCodec {
             ?.singleOrNull { it.getAttribute("name") == name } ?: return null
         return data.kmlChildText("value")
     }
-    private fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
+    internal fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
     private fun validateIds(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         require(pins.map { it.id }.distinct().size == pins.size && tracks.map { it.id }.distinct().size == tracks.size)
         require(tracks.sumOf { it.points.size.toLong() } + pins.size <= MAX_ITEMS)
     }
-    private fun checkSize(text: String) { require(text.length <= MAX_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Spatial file exceeds 2 MiB" } }
-    private fun parseJson(text: String): JsonElement {
+    internal fun checkSize(text: String) { require(text.length <= MAX_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Spatial file exceeds 2 MiB" } }
+    internal fun parseJson(text: String): JsonElement {
         checkSize(text)
         var depth = 0
         var quoted = false
