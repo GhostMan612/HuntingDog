@@ -212,10 +212,14 @@ class DeltaJournalTest {
         store.pins["pin-1"] = pin("pin-1", "One")
         val journal = DeltaJournal(projectId = "p1")
         val first = journal.addPatchPin(pin("pin-1", "One"), pin("pin-1", "Two"))!!
+        // Second patch folds into the first (patch+patch merges, same uuid).
         journal.addPatchPin(pin("pin-1", "Two"), pin("pin-1", "Three"))
+        // A delete after a patch is appended, not folded: the patch stays as
+        // the delete's undo history. This is the "later delta" of pin-1.
+        journal.addDeletePin(pin("pin-1", "Three"))
         journal.addCreatePin(pin("pin-2", "Untouched"))
         assertEquals(DeltaApplyResult.Success(3), journal.apply(store))
-        assertEquals("Three", store.pins["pin-1"]!!.title)
+        assertFalse("pin-1" in store.pins)
         assertTrue(journal.revertDelta(first.uuid, store))
         assertEquals("One", store.pins["pin-1"]!!.title)
         assertEquals(listOf("pin-2"), journal.deltas.map { it.localPk })
