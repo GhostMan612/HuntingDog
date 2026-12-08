@@ -345,6 +345,20 @@ class SharedGgufLoaderTest {
         assertEquals(listOf(info(file = FILE_CUSTOM) to HASH_B), harness.marked)
     }
 
+    @Test fun hashVerifiedLoadMarksIndexVerified() = runBlocking {
+        // §4.1, orchestration level: a hash-verified load (catalog match,
+        // not the unknown-hash path) must record verified_at in the index
+        // — the gate-level tests prove Allow(needsIndexUpdate = true), this
+        // proves the loader actually performs the write-back. The LFM3
+        // catalog hash is the pinned publisher hash, not a test constant.
+        val pinnedLfmHash = "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+        val harness = Harness(hash = { pinnedLfmHash })
+        val loaded = harness.loader.loadSharedModel(info(), 1024, ::noConfirm)
+        assertEquals(pinnedLfmHash, loaded.sha256)
+        assertEquals(listOf("/proc/self/fd/42"), harness.runtime.loadCalls)
+        assertEquals(listOf(info() to pinnedLfmHash), harness.marked)
+    }
+
     @Test fun missingFileRefusesBeforeHashingOrLoading() = runBlocking {
         val harness = Harness(resolve = { null })
         val failure = runCatching {

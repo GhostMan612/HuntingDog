@@ -23,7 +23,10 @@ import com.huntingdog.core.ai.SHARED_GGUF_FOLDER_NAME
 import com.huntingdog.core.ai.SharedCatalogEntry
 import com.huntingdog.core.ai.SharedDeletionCheck
 import com.huntingdog.core.ai.SharedGgufIndex
+import com.huntingdog.core.ai.SharedGgufVerificationStatus
 import com.huntingdog.core.ai.SharedMissingReason
+import com.huntingdog.core.ai.SharedModelCatalog
+import com.huntingdog.core.ai.SharedVerificationState
 import com.huntingdog.core.ai.SharedModelInfo
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.HoundMindState
@@ -126,10 +129,12 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
 /**
  * Shared model folder (spec §10/§11): the onboarding picker, the folder +
  * scan + suggestion display, the missing-model list with per-model
- * downloads (spec D14/D6 — the download button wires to the verified
- * legacy download core via a cache staging dir, never app-private), the
- * one-time legacy migration prompt, and the unknown-hash confirmation.
- * The legacy "Model import / download" section below is untouched.
+ * downloads (spec D14/D6 + Part D §7 downloader — Range resume, SHA-256
+ * verify, cache staging + SAF copy-in, never app-private), the one-time
+ * legacy migration prompt, and the unknown-hash confirmation. The
+ * suggestion card and the missing-model rows download pinned models
+ * into the shared folder through the licence dialog — verified, indexed,
+ * once. The legacy "Model import / download" section below is untouched.
  */
 @Composable
 private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindState) {
@@ -146,6 +151,8 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
     // catalog pins the licence name, the user confirms commercial use.
     var downloadTarget by remember { mutableStateOf<SharedCatalogEntry?>(null) }
     var licenceCommercialOk by remember { mutableStateOf(false) }
+    // Part C: the failed-verification file's delete confirmation.
+    var deleteTarget by remember { mutableStateOf<String?>(null) }
     Text("Shared model folder", style = MaterialTheme.typography.titleMedium)
     when {
         state.sharedFolderName == null && !state.sharedGrantLost -> {
@@ -165,28 +172,48 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             } else {
                 state.sharedModels.forEach { info ->
                     Text("${info.name} • ${formatSharedBytes(info.bytes)} • ${info.quant} • ${formatSharedParams(info.paramsB)}\n${info.file}")
+                    // Per-model SHA-256 status (Part B.1): explicit and always —
+                    // never show a model as verified when it is not. A verifier
+                    // result (Part C) overrides the scan status: a file the
+                    // verifier proved bad is FAILED even if the index once
+                    // claimed it verified.
+                    val status = state.sharedVerification[info.file]?.state
+                        ?: SharedGgufVerificationStatus.statusFor(info)
+                    val shortSha = SharedGgufVerificationStatus.shortSha256(info.sha256)
                     when {
-                        !info.recognized -> Text("Unrecognized file: listed only, never suggested or loaded.")
+                        status == SharedVerificationState.UNRECOGNIZED -> Text("Unrecognized file: listed only, never suggested or loaded.")
                         state.sharedLoadedModel == info.file -> {
                             Text("Loaded from the shared folder • GGUF native tokenizer")
                             TextButton(enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
                         }
-                        info.verified || info.file !in state.sharedUnconfirmedFiles -> {
-                            // Verified, or known to a catalog/index (the loader
-                            // verifies against that hash): load directly.
-                            if (info.verified) {
-                                Text("Verified • SHA-256 ${info.sha256}")
-                                TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
-                            } else if (SharedGgufIndex.isValidSha256(info.sha256)) {
-                                Text("Not marked verified • SHA-256 ${info.sha256}")
-                                TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
-                            } else {
-                                Text("Load unavailable: this file could not be hashed, so it cannot be verified. Rescan to try again.")
+                        status == SharedVerificationState.FAILED -> {
+                            Text("Failed verification — will not load")
+                            TextButton(enabled = !state.busy, onClick = { deleteTarget = info.file }) { Text("Delete file") }
+                            if (SharedModelCatalog.entries.any { it.file.equals(info.file, ignoreCase = true) }) {
+                                TextButton(enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = SharedModelCatalog.entries.first { it.file.equals(info.file, ignoreCase = true) } }) { Text("Re-download") }
                             }
                         }
-                        else -> {
-                            Text("Not verified • SHA-256 ${info.sha256}")
+                        status == SharedVerificationState.INDEX_CATALOG_MISMATCH -> {
+                            val result = state.sharedVerification[info.file]
+                            Text("Index/catalog disagreement — index SHA-256 ${SharedGgufVerificationStatus.shortSha256(result?.indexSha256 ?: "")}…, catalog SHA-256 ${SharedGgufVerificationStatus.shortSha256(result?.catalogSha256 ?: "")}…. The loader trusts the index hash.")
+                            TextButton(enabled = !state.busy, onClick = { model.reverifySharedModelAgainstCatalog(info.file) }) { Text("Re-verify against catalog hash") }
+                        }
+                        status == SharedVerificationState.VERIFIED -> {
+                            Text("Verified • SHA-256 $shortSha…")
+                            TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                        }
+                        status == SharedVerificationState.UNVERIFIED && info.file !in state.sharedUnconfirmedFiles -> {
+                            // Known to a catalog/index (the loader verifies
+                            // against that hash): load directly.
+                            Text("Unverified • SHA-256 $shortSha…")
+                            TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                        }
+                        status == SharedVerificationState.UNVERIFIED -> {
+                            Text("Not verified • SHA-256 $shortSha…")
                             TextButton(enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
+                        }
+                        else -> {
+                            Text("Load unavailable: this file could not be hashed, so it cannot be verified. Rescan to try again.")
                         }
                     }
                     // Deletion guard (spec D13): the check runs first and
@@ -197,13 +224,19 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             }
             state.sharedSuggestion?.let { suggestion ->
                 Text("Suggestion", style = MaterialTheme.typography.titleMedium)
+                // Device-profile line (Part B.2): the measured facts the
+                // recommendation rests on, so it is auditable from the screen.
+                state.sharedDeviceProfileLine?.let { Text(it) }
                 if (suggestion.fits) {
                     val size = suggestion.info?.bytes ?: suggestion.catalog?.approxBytes ?: 0L
                     val name = suggestion.info?.name ?: suggestion.catalog?.name ?: "Unknown model"
                     Text("Suggested: $name • ${formatSharedBytes(size)} • expected RAM ${formatSharedBytes(suggestion.expectedRamBytes)}")
                     Text(suggestion.reason)
                     if (suggestion.info == null) {
-                        Text("This model is not in the shared folder yet — download it from the missing-models list below. A model placed here by another Sovereign app appears after Rescan.")
+                        Text("This model is not in the shared folder yet — download it from the missing-models list below, or here. A model placed here by another Sovereign app appears after Rescan.")
+                        suggestion.catalog?.let { entry ->
+                            Button(enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = entry }) { Text("Download ${entry.name}") }
+                        }
                     }
                 } else {
                     Text("No model fits this device.")
@@ -243,9 +276,19 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     }
                 }
             }
+            // In-flight shared download (Part D): progress + cancel.
+            state.sharedDownload?.let { download ->
+                Text("Downloading ${download.file}: ${download.phase} • ${formatSharedBytes(download.receivedBytes)} / ${download.totalBytes?.let { formatSharedBytes(it) } ?: "unknown size"}")
+                TextButton(onClick = { model.cancelSharedDownload() }) { Text("Cancel download") }
+            }
             Row {
-                TextButton(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Change folder") }
-                TextButton(enabled = !state.busy, onClick = { model.refreshSharedStore() }) { Text("Rescan") }
+                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { folderPicker.launch(null) }) { Text("Change folder") }
+                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { model.refreshSharedStore() }) { Text("Rescan") }
+                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { model.verifySharedModels() }) { Text("Verify installed models") }
+            }
+            if (state.sharedVerifying) {
+                state.sharedVerifyProgress?.let { Text(it) }
+                TextButton(onClick = { model.cancelSharedVerification() }) { Text("Cancel verification") }
             }
             Text("Picking a different parent creates a second $SHARED_GGUF_FOLDER_NAME folder; Documents keeps all Sovereign apps on the same one.")
         }
@@ -343,7 +386,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 TextButton(
                     enabled = !state.busy && (!BuildConfig.IS_PRO_EDITION || licenceCommercialOk),
                     onClick = {
-                        model.downloadSharedModel(entry, licenceCommercialOk)
+                        model.downloadSharedModel(entry, licenceCommercialOk, replaceExisting = true)
                         downloadTarget = null
                         licenceCommercialOk = false
                     }
@@ -352,6 +395,15 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             dismissButton = {
                 TextButton(onClick = { downloadTarget = null; licenceCommercialOk = false }) { Text("Cancel") }
             })
+    }
+    deleteTarget?.let { file ->
+        AlertDialog(onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete failed model?") },
+            text = { Text("$file failed verification and will not load. Delete it from the shared folder? Its index entry is removed too.") },
+            confirmButton = {
+                TextButton(onClick = { model.deleteSharedModel(file); deleteTarget = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } })
     }
 }
 

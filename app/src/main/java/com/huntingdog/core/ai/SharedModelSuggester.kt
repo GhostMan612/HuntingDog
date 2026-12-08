@@ -76,6 +76,24 @@ object SharedModelSuggester {
     fun estimatedRamBytes(paramsB: Double): Long =
         (paramsB * BYTES_PER_BILLION_PARAMS + KV_RESERVE_BYTES).toLong()
 
+
+    /**
+     * Device-profile line for the recommendation card (Part B.2): the
+     * measured device facts the recommendation rests on — total RAM, tier
+     * with its param cap and context tokens, and free `/data`. The measured
+     * RAM and free space are always shown, even when no tier fits, so the
+     * card stays auditable from the screen instead of naming a bare model.
+     * e.g. "4.0 GiB RAM • LITE_1B_Q4 tier (≤ 2.0B params, 1024 context
+     * tokens) • 8.0 GiB free /data".
+     */
+    fun deviceProfileLine(hardware: HoundHardware): String {
+        val advice = HardwareTierAdvisor.advise(hardware)
+        val tierText = advice.tier?.let { tier ->
+            "${tier.name} tier (≤ ${paramCap(tier)}B params, ${tier.contextTokens} context tokens)"
+        } ?: "no supported tier (${advice.reason})"
+        return "${formatGiB(hardware.totalRamBytes)} RAM • $tierText • ${formatGiB(hardware.freeDataBytes)} free /data"
+    }
+
     fun suggest(
         hardware: HoundHardware,
         present: List<SharedModelInfo>,

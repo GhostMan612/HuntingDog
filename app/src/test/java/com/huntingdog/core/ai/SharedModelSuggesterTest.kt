@@ -133,6 +133,65 @@ class SharedModelSuggesterTest {
         assertNull(unknownSize.info)
     }
 
+    // ---- Part B.4: display inputs for the picker rows / recommendation card ----
+
+    @Test fun motoGDeviceProfileLineShowsLiteCapAndContext() {
+        // Moto G 2025 profile: 4 GiB RAM, plenty of free /data, arm64.
+        val line = SharedModelSuggester.deviceProfileLine(motoG())
+        assertTrue(line, line.contains("4.0 GiB RAM"))
+        assertTrue(line, line.contains("LITE_1B_Q4"))
+        assertTrue(line, line.contains("2.0B params"))
+        assertTrue(line, line.contains("1024 context tokens"))
+        assertTrue(line, line.contains("8.0 GiB free /data"))
+    }
+
+    @Test fun standardDeviceProfileLineShowsStandardCapAndContext() {
+        val bigPhone = HoundHardware(8 * gib, 16 * gib, listOf("arm64-v8a"))
+        val line = SharedModelSuggester.deviceProfileLine(bigPhone)
+        assertTrue(line, line.contains("8.0 GiB RAM"))
+        assertTrue(line, line.contains("STANDARD_3B_Q4"))
+        assertTrue(line, line.contains("3.5B params"))
+        assertTrue(line, line.contains("2048 context tokens"))
+        assertTrue(line, line.contains("16.0 GiB free /data"))
+    }
+
+    @Test fun deviceProfileLineStillShowsMeasurementsWhenNoTierFits() {
+        val oneGb = HoundHardware(1 * gib, 8 * gib, listOf("arm64-v8a"))
+        val line = SharedModelSuggester.deviceProfileLine(oneGb)
+        assertTrue(line, line.contains("1.0 GiB RAM"))
+        assertTrue(line, line.contains("no supported tier"))
+        assertTrue(line, line.contains("8.0 GiB free /data"))
+    }
+
+    @Test fun suggestedButAbsentReturnsCatalogEntryForDownload() {
+        // Nothing present: the suggestion names a catalog entry with no
+        // present model — that is the download affordance (Part B.3): the
+        // card shows a Download action for it, never a bare name.
+        val suggestion = SharedModelSuggester.suggest(motoG(), emptyList())
+        assertTrue(suggestion.fits)
+        assertNull(suggestion.info)
+        assertNotNull(suggestion.catalog)
+        assertEquals("Qwen3.5-0.8B", suggestion.catalog?.name)
+    }
+
+    @Test fun nothingFitsUnderTwoGiBRamNamesBlocker() {
+        val oneGb = HoundHardware(1 * gib, 8 * gib, listOf("arm64-v8a"))
+        val suggestion = SharedModelSuggester.suggest(oneGb, emptyList())
+        assertFalse(suggestion.fits)
+        assertNull(suggestion.info)
+        assertNull(suggestion.catalog)
+        assertTrue(suggestion.reason, suggestion.reason.contains("Insufficient RAM"))
+    }
+
+    @Test fun nothingFitsForNonArm64AbiNamesBlocker() {
+        val x86 = HoundHardware(4 * gib, 8 * gib, listOf("x86_64"))
+        val suggestion = SharedModelSuggester.suggest(x86, emptyList())
+        assertFalse(suggestion.fits)
+        assertNull(suggestion.info)
+        assertNull(suggestion.catalog)
+        assertTrue(suggestion.reason, suggestion.reason.contains("arm64-v8a"))
+    }
+
     @Test fun fitMathMatchesSpec() {
         // estimated RAM = paramsB x 0.58 GiB + 256 MiB. The implementation holds
         // 0.58 GiB as a rounded Long constant, so assert within a few bytes of
