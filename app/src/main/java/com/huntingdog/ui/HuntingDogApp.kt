@@ -124,7 +124,11 @@ internal fun sensorsActiveForTab(
     tab == "Map" || tab == "Vault" || meshSheetOpen || settingsDrawerOpen
 
 @Composable
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@OptIn(
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class
+)
 fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
@@ -212,6 +216,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
+    val bannerTopPadding = androidx.compose.foundation.layout.WindowInsets
+        .statusBars.asPaddingValues().calculateTopPadding()
     val tabs = listOf(
         "Map" to (Icons.Rounded.Map to Icons.Outlined.Map),
         "Atlas" to (Icons.Rounded.MenuBook to Icons.Outlined.MenuBook),
@@ -239,7 +245,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         )
       } else {
       Box(Modifier.fillMaxSize()) {
-        Scaffold(contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0), modifier = Modifier.semantics {
+        Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, topBar = {
             // Unified banner lives in the topBar slot so Scaffold applies the
@@ -249,7 +255,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 tab = tab,
                 night = redLight,
                 onOpenGlobalSettings = { showGlobalSettings = true },
-                onOpenDrawer = { settingsDrawerOpen = true }
+                onOpenDrawer = { settingsDrawerOpen = true },
+                topPadding = bannerTopPadding
             )
         }, bottomBar = {
             ShortNavigationBar {
@@ -552,7 +559,8 @@ internal fun AppBanner(
     night: Boolean,
     onOpenGlobalSettings: () -> Unit,
     onOpenDrawer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val drawableRes = when (tab) {
         "Atlas" -> R.drawable.bg_fishing_bathymetry
@@ -571,7 +579,7 @@ internal fun AppBanner(
     // from #35's map-tab feedback (2dp padding, 32dp logo) is GONE —
     // Glenn chose the 52dp structure knowing it stands against that
     // earlier feedback.
-    Box(modifier.fillMaxWidth().statusBarsPadding().height(52.dp)) {
+    Box(modifier.fillMaxWidth().padding(top = topPadding).height(52.dp)) {
         CyberdeckBannerBackground()
         Image(
             painter = painterResource(drawableRes),
