@@ -57,6 +57,8 @@ import androidx.compose.material.icons.rounded.Tune
 import com.huntingdog.ui.ai.AnimatedHoundOrb
 import com.huntingdog.ui.ai.HoundOrbMode
 import com.huntingdog.ui.ai.HoundOrbSheet
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.DialTape
 import com.huntingdog.ui.recon.ReconMissionSheet
 import com.huntingdog.R
 import java.util.UUID
@@ -189,7 +191,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             northUpSignal = northUpSignal,
             allowLiveTiles = layerMode != MapLayerMode.OFFLINE)
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
-            TacticalCompassTape(
+            DialTape(
                 headingDeg = smoothedHeading,
                 userLocation = telemetryLocation,
                 pins = state.pins,
@@ -284,8 +286,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
-                    Button(onClick = { toolsSheet = true }) { Text("Map tools") }
+                    CyberdeckButton(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
+                    CyberdeckButton(onClick = { toolsSheet = true }) { Text("Map tools") }
                 }
                 Box(
                     Modifier.align(Alignment.Center)

@@ -9,6 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckTheme
 
 private val FieldDarkColors = darkColorScheme(
     primary = Color(0xFF4CAF50),
@@ -48,6 +49,12 @@ fun HuntingDogTheme(
             else -> FieldLightColors
         },
         motionScheme = MotionScheme.expressive(),
-        content = content
+        content = {
+            // The cyberdeck palette always matches this theme's mode, so no
+            // component can forget the red-light variant.
+            CyberdeckTheme(nightVisionMode = nightVisionMode, darkTheme = darkTheme) {
+                content()
+            }
+        }
     )
 }
