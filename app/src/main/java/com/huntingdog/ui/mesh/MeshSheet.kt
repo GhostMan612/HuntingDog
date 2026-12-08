@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -154,11 +156,11 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.busy
                 )
-                Button(
+                CyberdeckButton(
                     enabled = peerCard.isNotBlank() && !state.busy,
                     onClick = { model.pairMeshPeer(peerCard) }
                 ) { Text("Pair peer") }
-                TextButton(onClick = { requestScan("trust") }) { Text("Scan trust card QR") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { requestScan("trust") }) { Text("Scan trust card QR") }
                 if (scanStatus.isNotBlank()) Text(scanStatus)
                 if (state.peers.isEmpty()) {
                     Text("No partners paired yet. Exchange trust cards in person first.")
@@ -179,14 +181,14 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 }
                 if (missingPermissions.isNotEmpty()) {
                     Text("Radio permissions are optional for QR packs. They are needed only for BLE/Wi-Fi Direct discovery.")
-                    TextButton(onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
                         Text("Enable nearby radio permissions (${missingPermissions.size})")
                     }
                     Text("Permission state ${permissionTick + 1}.")
                 }
                 if (locationToggleBlocked) {
                     Text("Android Location is off. Bluetooth and Wi-Fi Direct partner discovery need Location turned on. QR packs work without it.")
-                    TextButton(
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                         onClick = {
                             runCatching {
                                 context.startActivity(
@@ -199,13 +201,13 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
                         Text("Discover BLE")
                     }
-                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
                         Text("Discover Wi-Fi")
                     }
-                    TextButton(enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
                         Text("Stop radios")
                     }
                 }
@@ -244,21 +246,21 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && message.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             model.createMeshText(selectedPeerId, message)
                         }
                     ) { Text("Create text pack") }
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             model.createMeshPinShare(selectedPeerId)
                         }
                     ) { Text("Share mesh pins") }
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -284,7 +286,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = state.canSend && !state.busy
                 )
-                Button(
+                CyberdeckButton(
                     enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -299,7 +301,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         readOnly = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedRadio != null && !state.busy,
                         onClick = {
                             val radio = selectedRadio
@@ -318,9 +320,9 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.busy
                 )
-                TextButton(onClick = { requestScan("pack") }) { Text("Scan pack QR") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { requestScan("pack") }) { Text("Scan pack QR") }
                 if (scanStatus.isNotBlank()) Text(scanStatus)
-                Button(
+                CyberdeckButton(
                     enabled = incoming.isNotBlank() && !state.busy,
                     onClick = { model.receiveMeshPacket(incoming) }
                 ) { Text("Verify & record packet") }
@@ -354,7 +356,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                     enabled = radio != null,
                     onClick = {
                         radio?.let { model.sendPendingMeshViaRadio(it, recipientConfirmed = true) }
@@ -363,7 +365,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 ) { Text("Send") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
             }
         )
     }

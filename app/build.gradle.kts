@@ -104,6 +104,11 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    // P6 layer 2: AndroidX splash screen (branded icon on all API levels).
+    implementation("androidx.core:core-splashscreen:1.0.1")
+    // P6 layer 3: Lottie vector launch animation (Apache-2.0). 6.7.1 is the
+    // latest verified on Maven Central (31 Oct 2025).
+    implementation("com.airbnb.android:lottie-compose:6.7.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")

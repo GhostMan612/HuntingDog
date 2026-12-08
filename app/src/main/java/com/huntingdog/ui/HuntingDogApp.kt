@@ -4,10 +4,12 @@
 package com.huntingdog.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,8 +51,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,7 +66,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -96,12 +96,20 @@ import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.SurvivalCategories
 import com.huntingdog.ui.theme.HuntingDogTheme
+import com.huntingdog.ui.theme.cyberdeck.BrassFrame
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckBannerBackground
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckIconButton
+import com.huntingdog.ui.theme.cyberdeck.LaunchScreen
+import com.huntingdog.ui.theme.cyberdeck.LocalCyberdeckPalette
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
 import com.huntingdog.ui.ai.HoundMindSoulSettings
 import com.huntingdog.ui.billing.BillingUpgradeSection
 import com.huntingdog.ui.mesh.MeshSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal fun sensorsActiveForTab(
@@ -122,6 +130,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
+    // P6 layer 3: the animated launch screen shows once per process start,
+    // about 1.4s, then the app replaces it. Never indefinite.
+    var launching by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(1400); launching = false }
     var meshSheet by remember { mutableStateOf(false) }
     var settingsDrawerOpen by remember { mutableStateOf(false) }
     var showGlobalSettings by remember { mutableStateOf(false) }
@@ -207,7 +219,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     )
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
-      if (showGlobalSettings) {
+      Crossfade(targetState = launching, animationSpec = tween(400), label = "launch-fade") { isLaunching ->
+        if (isLaunching) {
+          LaunchScreen(Modifier.fillMaxSize())
+        } else if (showGlobalSettings) {
         GlobalSettingsScreen(
             model = model,
             mind = mind,
@@ -270,10 +285,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 Text(regulation.limits)
                                 Text(regulation.notes)
                                 Text("Source: ${regulation.sourceUrl}", style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { dnrUrl = regulation.sourceUrl }) { Text("View official source") }
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { dnrUrl = regulation.sourceUrl }) { Text("View official source") }
                             }
                         }
-                        item { TextButton(onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }) { Text("MN DNR LakeFinder (online)") } }
+                        item { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }) { Text("MN DNR LakeFinder (online)") } }
                         item { Text("Public lands • verify access and closures", style = MaterialTheme.typography.titleLarge) }
                         items(state.lands, key = { it.id }) { land ->
                             FieldCard { Text(land.name); Text(land.agency); Text(land.notes) }
@@ -343,18 +358,17 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        expandedGuideIds = if (expanded) {
-                                            expandedGuideIds - guide.id
-                                        } else {
-                                            expandedGuideIds + guide.id
-                                        }
-                                    }) {
-                                        Icon(
-                                            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                            contentDescription = if (expanded) "Collapse guide" else "Expand guide"
-                                        )
-                                    }
+                                    CyberdeckIconButton(
+                                        onClick = {
+                                            expandedGuideIds = if (expanded) {
+                                                expandedGuideIds - guide.id
+                                            } else {
+                                                expandedGuideIds + guide.id
+                                            }
+                                        },
+                                        icon = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (expanded) "Collapse guide" else "Expand guide"
+                                    )
                                 }
                                 if (expanded) {
                                     guide.steps.split("\n").filter { it.isNotBlank() }.forEach { step ->
@@ -369,7 +383,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
                         item { VaultTransferSection(model) }
                         item {
-                            Button(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
+                            CyberdeckButton(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
                         }
                         if (state.vaultLoading) item { LoadingRadar() }
                         state.vaultError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
@@ -379,7 +393,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                     Text("New journal entry", style = MaterialTheme.typography.titleMedium)
                                     OutlinedTextField(entryTitle, { entryTitle = it }, label = { Text("Journal title") })
                                     OutlinedTextField(entryBody, { entryBody = it }, label = { Text("Journal notes") })
-                                    Button(
+                                    CyberdeckButton(
                                         enabled = entryTitle.isNotBlank() && entryBody.isNotBlank(),
                                         onClick = { model.addJournal(entryTitle, entryBody) { entryTitle = ""; entryBody = "" } }
                                     ) { Text("Save journal entry") }
@@ -390,7 +404,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 FieldCard {
                                     Text(entry.title, style = MaterialTheme.typography.titleMedium)
                                     Text(entry.body)
-                                    TextButton(onClick = { model.deleteJournal(entry.id) }) { Text("Delete entry") }
+                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deleteJournal(entry.id) }) { Text("Delete entry") }
                                 }
                             }
                             item {
@@ -403,7 +417,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                         Text("Secret fishing spot")
                                         Switch(secret, { secret = it })
                                     }
-                                    Button(
+                                    CyberdeckButton(
                                         enabled = pinTitle.isNotBlank() && lat.isNotBlank() && lon.isNotBlank(),
                                         onClick = { model.addPin(pinTitle, lat, lon, secret) { pinTitle = ""; lat = ""; lon = ""; secret = false } }
                                     ) { Text("Save private pin") }
@@ -424,7 +438,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                             Text("${pin.lat}, ${pin.lon}")
                                         }
                                     }
-                                    TextButton(onClick = { model.deletePin(pin.id) }) { Text("Delete pin") }
+                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deletePin(pin.id) }) { Text("Delete pin") }
                                 }
                             }
                         }
@@ -437,8 +451,19 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         if (meshSheet) MeshSheet(model) { meshSheet = false }
         dnrUrl?.let { url -> DnrMiniBrowserScreen(url) { dnrUrl = null } }
         if (tab != "Map" && !settingsDrawerOpen) {
+            // Swipe-zone fix (P4, carried over from #35's logo case): the
+            // zone is on the RIGHT edge now (WO-014's drawer slides in
+            // from the right), and it used to run the full height — which
+            // put it over the Tune button's right 14dp at the top of the
+            // 52dp banner. The zone starts 96dp below the top instead:
+            // 96dp clears the status bar + the 52dp banner with margin,
+            // so the Tune button is the tap target up there and the swipe
+            // is for the content area below it. (The Map tab has no swipe
+            // zone under WO-014 — its drawer opens via Tune only — so
+            // there is nothing to offset there.)
             Box(
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(24.dp)
+                    .offset(y = 96.dp)
                     .pointerInput(tab) {
                         detectHorizontalDragGestures { _, amount ->
                             if (amount < -40f) settingsDrawerOpen = true
@@ -488,9 +513,11 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Settings • $tab", style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { settingsDrawerOpen = false }) {
-                                Icon(Icons.Default.Close, contentDescription = "Close Settings")
-                            }
+                            CyberdeckIconButton(
+                                onClick = { settingsDrawerOpen = false },
+                                icon = Icons.Default.Close,
+                                contentDescription = "Close Settings"
+                            )
                         }
                         Text("Per-screen settings for $tab. Global user settings are under the logo at the top-left of the banner.")
                         HoundMindSoulSettings(model, mind)
@@ -506,6 +533,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }
+      }
       }
       }
     }
@@ -524,13 +552,30 @@ internal fun AppBanner(
         "Survival" -> R.drawable.bg_survival_journal
         else -> R.drawable.bg_menu_topo
     }
+    // Cyberdeck theme (P4, rebased onto WO-014 — Glenn's call, 8 Dec 2026):
+    // the STRUCTURE is WO-014's — unified 52dp banner, 34dp logo to the
+    // full-screen GlobalSettingsScreen, Tune to the per-tab drawer — and
+    // the VISUALS are the theme's: the procedural brushed-gunmetal +
+    // topo texture is the base, WO-014's per-tab photo stays as a faint
+    // overlay on top (same alphas as WO-014, so the tab stays
+    // identifiable and the per-tab drawables stay referenced — the
+    // asset-manifest check fails on dead media), and the brass bottom
+    // rule sits above the overlay so it stays crisp. The short banner
+    // from #35's map-tab feedback (2dp padding, 32dp logo) is GONE —
+    // Glenn chose the 52dp structure knowing it stands against that
+    // earlier feedback.
     Box(modifier.fillMaxWidth().height(52.dp)) {
+        CyberdeckBannerBackground()
         Image(
             painter = painterResource(drawableRes),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alpha = if (night) 0.55f else 0.32f,
             modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
+                .background(Color(LocalCyberdeckPalette.current.brass))
         )
         Row(
             Modifier.fillMaxSize().padding(horizontal = 10.dp),
@@ -549,9 +594,11 @@ internal fun AppBanner(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = onOpenDrawer) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
-            }
+            CyberdeckIconButton(
+                onClick = onOpenDrawer,
+                icon = Icons.Rounded.Tune,
+                contentDescription = "Open Settings"
+            )
         }
     }
 }
@@ -574,9 +621,11 @@ private fun GlobalSettingsScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back to app")
-                }
+                CyberdeckIconButton(
+                    onClick = onBack,
+                    icon = Icons.Default.ArrowBack,
+                    contentDescription = "Back to app"
+                )
                 Text("User settings", style = MaterialTheme.typography.titleLarge)
             }
             Column(
@@ -633,7 +682,8 @@ private fun LoadingRadar() {
 
 @Composable
 private fun FieldCard(content: @Composable () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    // P3: section frames share the cyberdeck shape + chrome.
+    BrassFrame(modifier = Modifier.fillMaxWidth()) {
+        content()
     }
 }
