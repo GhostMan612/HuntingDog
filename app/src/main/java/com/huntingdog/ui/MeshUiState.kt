@@ -5,6 +5,7 @@ package com.huntingdog.ui
 
 import com.huntingdog.core.mesh.DiscoveredMeshPeer
 import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.core.mesh.SosBroadcastPack
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 
@@ -29,6 +30,9 @@ data class MeshUiState(
     val transportMessage: String = "Mesh radios are stopped.",
     val generatedPack: String = "",
     val generatedForPeerId: String = "",
+    // REA 8I: one generated SOS pack per paired peer from activateMeshSos().
+    // The mesh has no broadcast primitive, so a broadcast is one pack per peer.
+    val sosPacks: List<SosBroadcastPack> = emptyList(),
     val lastDecoded: String = "",
     val message: String = "Sovereign Mantle identity/trust initialization is pending."
 )

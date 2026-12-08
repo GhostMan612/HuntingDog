@@ -50,6 +50,10 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     var standExpiry by remember { mutableStateOf("120") }
     var selectedRadioKey by remember { mutableStateOf("") }
     var confirmWifiRecipient by remember { mutableStateOf(false) }
+    // REA 8I: SOS activation confirm + the fan-out pack awaiting a Wi-Fi
+    // Direct recipient confirm (null = no SOS pack is being confirmed).
+    var confirmSos by remember { mutableStateOf(false) }
+    var confirmWifiSosPack by remember { mutableStateOf<String?>(null) }
     var permissionTick by remember { mutableIntStateOf(0) }
     val grantedRadioPermissions = MeshPermissionPolicy.allRuntimePermissions.filter {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -276,6 +280,48 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         }
                     ) { Text("Create SOS pack") }
                 }
+                // REA 8I — SOS activation, reimagined as a mesh broadcast. One
+                // button composes a pre-loaded SOS (mesh identity + current GPS
+                // fix) and creates one encrypted pack per paired peer. Mesh
+                // broadcast only: no SMS, no call center, no satellite service.
+                Text("SOS activation", style = MaterialTheme.typography.titleMedium)
+                Text("One button composes a pre-loaded SOS — your mesh identity plus your current GPS fix — and creates one encrypted pack per paired peer. This is a mesh broadcast only: no SMS is sent and no call center is contacted. A peer that receives it sees it in the mesh ledger.")
+                if (state.peers.isEmpty()) {
+                    Text("No paired peers yet — pair a partner first; SOS has nobody to broadcast to.")
+                }
+                Button(
+                    enabled = state.canSend && state.peers.isNotEmpty() && !state.busy,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        confirmSos = true
+                    }
+                ) { Text("Activate SOS broadcast") }
+                if (state.sosPacks.isNotEmpty()) {
+                    Text("SOS packs (${state.sosPacks.size}) — send each by the selected radio, or show its QR pack text.", style = MaterialTheme.typography.titleMedium)
+                    state.sosPacks.forEach { pack ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("SOS → ${pack.displayName}")
+                            Button(
+                                enabled = state.canSend && selectedRadio != null && !state.busy,
+                                onClick = {
+                                    val radio = selectedRadio
+                                    if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
+                                        confirmWifiSosPack = pack.peerId
+                                    } else {
+                                        radio?.let { model.sendSosPackViaRadio(pack.peerId, it) }
+                                    }
+                                }
+                            ) { Text("Send by radio") }
+                        }
+                        OutlinedTextField(
+                            value = pack.packText,
+                            onValueChange = {},
+                            label = { Text("SOS QR pack for ${pack.displayName}") },
+                            readOnly = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("OCCUPIED", "VACANT", "EN_ROUTE", "LEFT_STAND").forEach { status ->
                         FilterChip(
@@ -352,28 +398,65 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
     }
-    if (confirmWifiRecipient) {
+    if (confirmWifiRecipient || confirmWifiSosPack != null) {
         val radio = selectedRadio
+        // REA 8I: the same Wi-Fi Direct confirm covers a fan-out SOS pack;
+        // the pack is encrypted for its own recipient peer, not the
+        // single-pack generatedForPeerId.
+        val sosPackId = confirmWifiSosPack
         AlertDialog(
-            onDismissRequest = { confirmWifiRecipient = false },
+            onDismissRequest = { confirmWifiRecipient = false; confirmWifiSosPack = null },
             title = { Text("Confirm Wi-Fi Direct recipient") },
             text = {
                 Text(
                     "Send this encrypted pack via Wi-Fi Direct device ${radio?.label ?: "selected device"} (${radio?.key ?: ""})? " +
-                        "The pack is encrypted for peer ${state.generatedForPeerId.take(8)}, but Wi-Fi Direct cannot cryptographically verify the device identity before connecting."
+                        "The pack is encrypted for peer ${(sosPackId ?: state.generatedForPeerId).take(8)}, but Wi-Fi Direct cannot cryptographically verify the device identity before connecting."
                 )
             },
             confirmButton = {
                 TextButton(
                     enabled = radio != null,
                     onClick = {
-                        radio?.let { model.sendPendingMeshViaRadio(it, recipientConfirmed = true) }
-                        confirmWifiRecipient = false
+                        if (sosPackId != null) {
+                            radio?.let { model.sendSosPackViaRadio(sosPackId, it, recipientConfirmed = true) }
+                            confirmWifiSosPack = null
+                        } else {
+                            radio?.let { model.sendPendingMeshViaRadio(it, recipientConfirmed = true) }
+                            confirmWifiRecipient = false
+                        }
                     }
                 ) { Text("Send") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmWifiRecipient = false; confirmWifiSosPack = null }) { Text("Cancel") }
+            }
+        )
+    }
+    // REA 8I: SOS activation confirm. The dialog states the peer count and
+    // the fix status; the composed message itself is built by
+    // SosActivationComposer at activation time.
+    if (confirmSos) {
+        AlertDialog(
+            onDismissRequest = { confirmSos = false },
+            title = { Text("Activate SOS broadcast?") },
+            text = {
+                Text(
+                    "This creates one encrypted SOS pack for each of your ${state.peers.size} paired peer(s), " +
+                        "carrying your mesh identity and your current GPS fix" +
+                        (if (telemetry.gnssState == "FIX" && telemetry.latitude != null && telemetry.longitude != null) "." else " — no fresh fix is available, so the SOS will carry NO coordinates.") +
+                        " It is a mesh broadcast only — no SMS is sent and no call center is contacted. " +
+                        "Send each pack by radio below, or show its QR pack text."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    model.activateMeshSos()
+                    confirmSos = false
+                }) { Text("Activate SOS") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSos = false }) { Text("Cancel") }
             }
         )
     }

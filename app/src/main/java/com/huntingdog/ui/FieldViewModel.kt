@@ -50,7 +50,9 @@ import com.huntingdog.core.mesh.MeshIdentity
 import com.huntingdog.core.mesh.PeerTrust
 import com.huntingdog.core.mesh.PinSharePayload
 import com.huntingdog.core.mesh.QrPinPackCodec
+import com.huntingdog.core.mesh.SosActivationComposer
 import com.huntingdog.core.mesh.SosBeaconPayload
+import com.huntingdog.core.mesh.SosBroadcastPack
 import com.huntingdog.core.mesh.StandStatusPayload
 import com.huntingdog.core.mesh.TextMessagePayload
 import com.huntingdog.core.recon.AircraftTelemetry
@@ -216,6 +218,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
     private val reconBridge: ReconAircraftBridge = DjiMobileSdkBridge()
     private var pendingMeshBytes: ByteArray? = null
+    // REA 8I: one generated SOS pack per paired peer, keyed by recipient peer
+    // id. Created by activateMeshSos(), sent by sendSosPackViaRadio().
+    private var pendingSosPacks: Map<String, ByteArray> = emptyMap()
     private val nativeUnloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val incomingQueue = SerialPacketProcessor { text ->
         try {
@@ -1604,6 +1609,50 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    // REA 8I — SOS activation, reimagined as a mesh broadcast. One button,
+    // one pre-loaded message (GPS coordinates + account identity, composed by
+    // SosActivationComposer), one signed encrypted pack per paired peer.
+    // This is a mesh broadcast ONLY: no SMS, no call center, no satellite
+    // service — the onX SOS flow is a negative pattern here, not a model.
+    // The transport is unicast per peer, so "broadcast" is a fan-out: the
+    // same beacon payload encrypted separately for each recipient. Packs are
+    // created, not sent — send each by radio (sendSosPackViaRadio) or show
+    // its QR pack text. The old unicast createMeshSos() is untouched.
+    fun activateMeshSos() = meshAction {
+        val identity = checkNotNull(meshIdentity) { "Mesh identity unavailable" }
+        val peers = meshMutable.value.peers
+        require(peers.isNotEmpty()) {
+            "No paired peers — pair a partner first. SOS broadcasts to paired peers only; there is no call center to send to."
+        }
+        val current = telemetry.value
+        val hasFix = current.gnssState == "FIX" &&
+            (current.fixAgeMs ?: Long.MAX_VALUE) <= 120_000 &&
+            current.latitude != null && current.longitude != null
+        val activation = SosActivationComposer.compose(
+            displayName = identity.displayName,
+            peerId = identity.peerId,
+            latitude = if (hasFix) current.latitude else null,
+            longitude = if (hasFix) current.longitude else null,
+            atUtc = System.currentTimeMillis()
+        )
+        val payload = activation.toPayload()
+        val packs = mutableMapOf<String, ByteArray>()
+        val summaries = peers.map { peer ->
+            val bytes = meshService.create(payload, peer.toTrust())
+            packs[peer.peerId] = bytes.copyOf()
+            SosBroadcastPack(peer.peerId, peer.displayName, QrPinPackCodec.encodeText(bytes))
+        }
+        pendingSosPacks = packs
+        meshMutable.update {
+            it.copy(
+                sosPacks = summaries,
+                message = "SOS activated: ${summaries.size} encrypted pack(s) created — one per paired peer. " +
+                    "Send each by radio below or show its QR pack text." +
+                    if (hasFix) "" else " This SOS carries no GPS coordinates — no fresh fix was available when it was created."
+            )
+        }
+    }
+
     fun createMeshStandStatus(peerId: String, status: String, expiryMinutes: String) = meshAction {
         val peer = meshPeer(peerId)
         val minutes = expiryMinutes.toInt()
@@ -1667,6 +1716,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
         val bytes = pendingMeshBytes ?: throw IllegalStateException("Create a mesh packet first")
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed)
+    }
+
+    // REA 8I: send one fan-out SOS pack by radio. The pack bytes were created
+    // by activateMeshSos() and are keyed by recipient peer id.
+    fun sendSosPackViaRadio(packPeerId: String, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
+        val bytes = pendingSosPacks[packPeerId]
+            ?: throw IllegalStateException("Activate SOS first — no SOS pack exists for that peer")
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed)
+    }
+
+    private suspend fun sendMeshBytesViaRadio(bytes: ByteArray, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean) {
         val header = MantlePacketCodec.decodeHeader(bytes).header
         require(RadioRecipientBinding.canSendViaRadio(peer.bearer, peer.key, header.recipientPeerId, recipientConfirmed)) {
             if (peer.bearer == MeshBearer.WIFI_DIRECT) {
