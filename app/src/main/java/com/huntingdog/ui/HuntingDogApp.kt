@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -216,13 +219,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
-    val rootView = androidx.compose.ui.platform.LocalView.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val bannerTopPadding = remember(rootView, density) {
-        val topPx = rootView.rootWindowInsets
-            ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars())?.top ?: 0
-        with(density) { topPx.toDp() }
-    }
+    val bannerTopPadding = androidx.compose.foundation.layout.WindowInsets
+        .statusBars.asPaddingValues().calculateTopPadding()
     val tabs = listOf(
         "Map" to (Icons.Rounded.Map to Icons.Outlined.Map),
         "Atlas" to (Icons.Rounded.MenuBook to Icons.Outlined.MenuBook),
