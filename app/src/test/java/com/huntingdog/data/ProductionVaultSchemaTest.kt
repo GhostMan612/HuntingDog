@@ -86,4 +86,23 @@ class ProductionVaultSchemaTest {
             schemaJson(4).contains("CHECK(")
         )
     }
+
+    @Test fun schemaJsonsFiveAndSixAwaitToolchainExport() {
+        // Known gap pinned here, not hidden: Migration(4, 5) (REA C9) and
+        // Migration(5, 6) (REA wave 2, item 02, geofence) both shipped
+        // without regenerated schema JSONs — exporting 5.json/6.json needs
+        // the Android toolchain, which the authoring VM does not have.
+        // The genuine v5 identity hash therefore cannot be forged yet
+        // either, which is why VaultMigrationDeviceTest proves Migration
+        // (5, 6) from a genuine v4 database instead of a v5 one. When the
+        // JSONs are exported, update this test to assert presence (and
+        // that 6.json carries the geofence_json column) instead of absence;
+        // do not delete it silently.
+        for (version in 5..6) {
+            assertFalse(
+                "Unexpected Room schema JSON for version $version — update this test and VaultMigrationDeviceTest to use its identity hash",
+                File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/$version.json").isFile
+            )
+        }
+    }
 }

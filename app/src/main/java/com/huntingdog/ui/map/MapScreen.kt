@@ -671,6 +671,19 @@ private fun PinDropSheet(
     var interval by remember { mutableStateOf((existing?.trapCheckIntervalHours ?: 24).toString()) }
     var checked by remember { mutableStateOf(existing?.lastCheckedUtc) }
     var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
+    // Geofence (REA wave 2, item 02; spec docs/rea/specs/geofence-model.md):
+    // circle radius in whole metres (blank = no circle), WSEN box bounds
+    // in decimal degrees (all four or none), notify toggles defaulting
+    // off. Pre-filled from the pin being edited; cleared on save when all
+    // shape fields are blank. Editing a geofence on a PRIVATE_VAULT pin is
+    // allowed — privacy governs sharing, not local use.
+    var radius by remember { mutableStateOf(existing?.geofence?.circleRadiusM?.toString().orEmpty()) }
+    var boxSouth by remember { mutableStateOf(existing?.geofence?.boxSouth?.toString().orEmpty()) }
+    var boxWest by remember { mutableStateOf(existing?.geofence?.boxWest?.toString().orEmpty()) }
+    var boxNorth by remember { mutableStateOf(existing?.geofence?.boxNorth?.toString().orEmpty()) }
+    var boxEast by remember { mutableStateOf(existing?.geofence?.boxEast?.toString().orEmpty()) }
+    var notifyEnter by remember { mutableStateOf(existing?.geofence?.notifyEnter ?: false) }
+    var notifyExit by remember { mutableStateOf(existing?.geofence?.notifyExit ?: false) }
     var localError by remember { mutableStateOf<String?>(null) }
     val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
@@ -702,21 +715,64 @@ private fun PinDropSheet(
             }
         }
         OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
+        Text("Geofence (optional)", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Alert / exclusion zone around this pin. Circle is centred on the pin; box bounds are decimal degrees. Leave all shape fields blank for no geofence.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        OutlinedTextField(radius, { radius = it }, label = { Text("Circle radius m (blank = none)") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(boxSouth, { boxSouth = it }, label = { Text("Box south °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(boxNorth, { boxNorth = it }, label = { Text("Box north °") }, singleLine = true, modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(boxWest, { boxWest = it }, label = { Text("Box west °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(boxEast, { boxEast = it }, label = { Text("Box east °") }, singleLine = true, modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = notifyEnter, onClick = { notifyEnter = !notifyEnter }, label = { Text("Notify on enter") })
+            FilterChip(selected = notifyExit, onClick = { notifyExit = !notifyExit }, label = { Text("Notify on exit") })
+        }
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             try {
                 val now = System.currentTimeMillis()
+                // Geofence: a partial box (some bounds entered, others
+                // blank) has no well-defined rectangle — require all four
+                // or none. buildStored returns null when no shape survives,
+                // so clearing every shape field clears the geofence.
+                val boxFields = listOf(boxSouth, boxWest, boxNorth, boxEast)
+                require(boxFields.all { it.isBlank() } || boxFields.none { it.isBlank() }) {
+                    "Enter all four box bounds or leave them all blank."
+                }
+                val geofence = GeofenceModel.buildStored(
+                    circleRadiusM = radius.takeIf { it.isNotBlank() }?.toInt(),
+                    boxSouth = boxSouth.takeIf { it.isNotBlank() }?.toDouble(),
+                    boxWest = boxWest.takeIf { it.isNotBlank() }?.toDouble(),
+                    boxNorth = boxNorth.takeIf { it.isNotBlank() }?.toDouble(),
+                    boxEast = boxEast.takeIf { it.isNotBlank() }?.toDouble(),
+                    notifyEnter = notifyEnter,
+                    notifyExit = notifyExit
+                )
                 val pin = VaultPolicy.forStorage(VaultPin(
                     id = existing?.id ?: UUID.randomUUID().toString(), type = type, title = title.trim(),
                     lat = latitude.toDouble(), lon = longitude.toDouble(), altitudeM = existing?.altitudeM,
                     facingBearingDeg = bearing.takeIf { it.isNotBlank() }?.toDouble(), visibility = visibility,
                     trapCheckIntervalHours = if (type == PinType.TRAP) interval.toInt() else null,
                     lastCheckedUtc = if (type == PinType.TRAP) checked else null, notes = notes,
-                    createdAtUtc = existing?.createdAtUtc ?: now, updatedAtUtc = now))
+                    createdAtUtc = existing?.createdAtUtc ?: now, updatedAtUtc = now,
+                    geofence = geofence))
                 localError = null
                 onSave(pin)
-            } catch (_: IllegalArgumentException) { localError = "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)." }
+            } catch (failure: IllegalArgumentException) {
+                // Geofence validation failures carry their own message
+                // (partial box, out-of-range bounds); everything else keeps
+                // the existing generic hint.
+                localError = failure.message?.takeIf {
+                    it.contains("box bounds") || it.contains("Geofence")
+                } ?: "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)."
+            }
         }) { Text("Save tactical pin") }
         onDelete?.let { TextButton(onClick = it) { Text("Delete pin") } }
         Spacer(Modifier.height(24.dp))

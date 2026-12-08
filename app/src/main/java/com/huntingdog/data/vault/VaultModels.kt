@@ -10,6 +10,7 @@ import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,7 +38,19 @@ data class VaultPin(
     @ColumnInfo(name = "last_checked_utc") val lastCheckedUtc: Long? = null,
     val notes: String = "",
     @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
-    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long
+    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long,
+    // Geofence (REA auto-copy wave 2, item 02; spec docs/rea/specs/geofence-model.md):
+    // one optional geofence per pin — circle radius in whole metres centred
+    // on the pin itself and/or a WSEN box, plus enter/exit notify flags.
+    // Null means no geofence. Persisted as one nullable JSON column
+    // (geofence_json, Migration 5->6); carried in exchange formats via
+    // kotlinx.serialization like the rest of VaultPin. The single decode
+    // source is GeofenceModel.decode — never parse these fields directly.
+    // @EncodeDefault(NEVER): a null geofence is omitted from JSON, so
+    // GeoJSON/GPX/KML exports of ungeofenced pins are byte-identical to
+    // before this field existed, and old clients can still import them.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @ColumnInfo(name = "geofence_json") val geofence: PinGeofence? = null
 ) {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
     // @Ignore, declared in the class body (NOT the constructor): Room's
@@ -212,6 +225,10 @@ class VaultConverters {
     @TypeConverter fun pinTypeName(value: PinType): String = value.name
     @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
     @TypeConverter fun visibilityName(value: PinVisibility): String = value.name
+    // Geofence (REA wave 2, item 02): one nullable JSON column holds the
+    // whole PinGeofence; NULL reads back as "no geofence".
+    @TypeConverter fun geofence(value: String?): PinGeofence? = value?.let { Json.decodeFromString(it) }
+    @TypeConverter fun geofenceJson(value: PinGeofence?): String? = value?.let { Json.encodeToString(it) }
 }
 
 object VaultPolicy {
@@ -234,9 +251,21 @@ object VaultPolicy {
         require(pin.trapCheckIntervalHours == null || pin.trapCheckIntervalHours in 1..720)
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
-        return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
-        } else pin
+        // Geofence (REA wave 2, item 02): normalize the stored form through
+        // the single decode source's rules — a radius <= 0 drops the
+        // circle, a partial or all-zero box drops the box, box corners are
+        // normalized, and a geofence with no surviving shape stores as
+        // null. Out-of-range box bounds throw, like out-of-range pin
+        // coordinates above. (The (0,0) pin guard does NOT live here — the
+        // entity is storage; the guard lives in the decode paths.)
+        var result = pin
+        val normalizedGeofence = GeofenceModel.normalizeStored(pin.geofence)
+        if (normalizedGeofence !== pin.geofence) {
+            result = result.copy(geofence = normalizedGeofence).also { it.groupId = pin.groupId }
+        }
+        return if (result.type == PinType.SECRET_FISHING_SPOT) {
+            result.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+        } else result
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {

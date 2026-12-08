@@ -196,7 +196,7 @@ interface VaultDao {
 
 @Database(
     entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
@@ -262,6 +262,20 @@ abstract class VaultDatabase : RoomDatabase() {
                                 delta_json TEXT NOT NULL, sequence INTEGER NOT NULL, created_at_utc INTEGER NOT NULL)""")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence)")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk)")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(5, 6) {
+                        // REA auto-copy wave 2, item 02 (geofence build, spec
+                        // docs/rea/specs/geofence-model.md section 5.1): one
+                        // nullable JSON column carries the whole geofence
+                        // (circle radius, WSEN box, notify flags). Every
+                        // pre-existing row reads back NULL, i.e. "no
+                        // geofence"; no rows are rewritten or re-encrypted.
+                        // No 6.json export yet — same gap as the missing
+                        // 5.json: regenerating schema JSONs needs the
+                        // Android toolchain (see ProductionVaultSchemaTest).
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL(GeofenceMigration.ADD_COLUMN_SQL)
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
