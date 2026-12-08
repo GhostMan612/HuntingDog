@@ -3,6 +3,9 @@
 
 package com.huntingdog.data
 
+import com.huntingdog.core.vault.TransferJournal
+import com.huntingdog.core.vault.TransferPin
+import com.huntingdog.core.vault.VaultTransferPayload
 import com.huntingdog.data.vault.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +48,39 @@ class VaultRepositoryTest {
         assertEquals(PinType.TRAIL_MARKER, dao.pins().single().type)
     }
 
+    @Test fun vaultTransferImportIsIdempotentAndSkipsSecretRetype() = runTest {
+        vault.addPin(secretSpot())
+        val payload = VaultTransferPayload(
+            formatVersion = 1,
+            exportedAtUtc = 100L,
+            sourceEdition = "free",
+            itemCounts = mapOf("pins" to 2, "journal" to 1),
+            pins = listOf(
+                TransferPin(
+                    id = "secret-1", type = "TRAIL_MARKER", title = "retyped secret",
+                    lat = 46.0, lon = -94.5, visibility = "EXPORTABLE",
+                    createdAtUtc = 1, updatedAtUtc = 2
+                ),
+                TransferPin(
+                    id = "stand-1", type = "STAND_BLIND", title = "North Stand",
+                    lat = 46.1, lon = -94.6, visibility = "TRUSTED_MESH",
+                    createdAtUtc = 3, updatedAtUtc = 3
+                )
+            ),
+            journal = listOf(
+                TransferJournal(id = "entry-1", title = "Wind", body = "NW wind", createdAtUtc = 50L)
+            )
+        )
+        val first = vault.importVaultTransfer(payload)
+        assertEquals(1, first.pins)
+        assertEquals(1, first.journal)
+        assertEquals(1, first.skippedRetypes)
+        val second = vault.importVaultTransfer(payload)
+        assertEquals(first, second)
+        assertEquals(2, dao.pins().size)
+        assertEquals(PinType.SECRET_FISHING_SPOT, dao.pins().single { it.id == "secret-1" }.type)
+    }
+
     @Test fun editOfMissingPinStillFails() = runTest {
         val failure = runCatching {
             vault.editPin(secretSpot().copy(id = "missing"))
@@ -79,6 +115,15 @@ class VaultRepositoryTest {
         override fun observeJournal() = journalFlow
         override suspend fun journal() = journalFlow.value
         override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
+        override suspend fun upsertPin(pin: VaultPin) {
+            pinFlow.value = pins().filterNot { it.id == pin.id } + pin
+        }
+        override suspend fun upsertTrack(track: BreadcrumbTrack) {
+            trackFlow.value = trackFlow.value.filterNot { it.id == track.id } + track
+        }
+        override suspend fun upsertJournal(entry: JournalEntry) {
+            journalFlow.value = journal().filterNot { it.id == entry.id } + entry
+        }
         override suspend fun deleteJournal(id: String) { journalFlow.value = journal().filterNot { it.id == id } }
         override fun observePeers() = peerFlow
         override suspend fun peers() = peerFlow.value

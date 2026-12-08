@@ -19,7 +19,7 @@ class EditionEntitlementProviderTest {
 
         assertFalse(BuildConfig.IS_PRO_EDITION)
         assertEquals("com.huntingdog", BuildConfig.APPLICATION_ID)
-        assertEquals(14, BuildConfig.PRO_TRIAL_DAYS)
+        assertEquals(7, BuildConfig.PRO_TRIAL_DAYS)
         assertEquals(EntitlementTier.FREE, provider.snapshot.value.tier)
         assertNull(provider.snapshot.value.trialExpiresAtEpochMs)
     }
