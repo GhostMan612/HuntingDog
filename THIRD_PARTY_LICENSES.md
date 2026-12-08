@@ -3,9 +3,11 @@
 Plan E (A-P2-17). The licence inventory for everything the app ships or
 builds with. The machine-readable source of truth is
 `manifests/third_party_dependencies.json`; `tools/generate_sbom.py` turns it
-into a CycloneDX SBOM in CI, and `--check` fails the build when a dependency
-declared in Gradle (or the llama.cpp tag in CMake) has no record here. The
-generated attribution file is `NOTICE`.
+into a CycloneDX SBOM, and `--check` fails when a dependency declared in
+Gradle (or the llama.cpp tag in CMake) has no record here. NOTE (T4-F2,
+8 Dec 2026): the CI step that runs `--check` is not yet wired into
+`.github/workflows/ci.yml` — that wiring is a workflow change, not part of
+this inventory. The generated attribution file is `NOTICE`.
 
 No AboutLibraries integration was added: it would pull a new Gradle plugin
 and runtime dependency into the app for the same inventory this generated
@@ -17,6 +19,7 @@ a follow-up; it is not built in Plan E.
 | Component | Version | Licence |
 | --- | --- | --- |
 | androidx.core:core-ktx | 1.15.0 | Apache License 2.0 |
+| androidx.documentfile:documentfile | 1.0.1 | Apache License 2.0 |
 | androidx.activity:activity-compose | 1.10.1 | Apache License 2.0 |
 | androidx.lifecycle:lifecycle-runtime-compose | 2.9.0 | Apache License 2.0 |
 | androidx.lifecycle:lifecycle-viewmodel-compose | 2.9.0 | Apache License 2.0 |
@@ -29,6 +32,7 @@ a follow-up; it is not built in Plan E.
 | org.maplibre.gl:android-sdk | 11.8.0 | BSD 2-Clause License |
 | androidx.camera:camera-core, camera-camera2, camera-lifecycle, camera-view | 1.3.4 | Apache License 2.0 |
 | com.google.zxing:core | 3.5.3 | Apache License 2.0 |
+| com.android.billingclient:billing-ktx (Free flavor only — WO-014 trial + Free-to-Pro upgrade) | 7.1.1 | Android Software Development Kit License Agreement |
 | llama.cpp (native, fetched at build time by CMake FetchContent, tag `b8999`) | b8999 | MIT License |
 
 Compose libraries resolve through the Compose BOM (`androidx.compose:compose-bom:2026.11.01`);
@@ -75,9 +79,13 @@ does not cover it; this section is the inventory record for it.
   (https://www.apache.org/licenses/LICENSE-2.0) and is not reproduced here.
 - **SQLCipher:** the `sqlcipher-android` AAR ships native `.so` files under
   the SQLCipher Community Edition BSD-style licence.
+- **Play Billing Library:** `billing-ktx` is licensed under the Android
+  Software Development Kit License Agreement, not Apache 2.0 (Google's Play
+  Billing Library 4.1 release notes). There is no SPDX identifier for that
+  licence; the inventory records it as `LicenseRef-Android-SDK`.
 - **llama.cpp:** fetched at build time, not vendored; the pinned tag is
   `b8999` in `app/src/main/cpp/CMakeLists.txt`. Bumping the tag requires a
-  matching inventory update, or CI fails.
+  matching inventory update, or the `--check` step fails.
 - **No model weights are bundled.** GGUF weights are downloaded or imported
   by the user; their licences are recorded per model in
   `manifests/gguf_models.json` (currently empty — no model is shipped or
