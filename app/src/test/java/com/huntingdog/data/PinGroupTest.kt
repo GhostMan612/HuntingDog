@@ -31,13 +31,19 @@ class PinGroupTest {
     }
 
     @Test fun groupVisibilityCapsPinVisibility() {
-        assertEquals(PinVisibility.PRIVATE_VAULT, PinGroupPolicy.effectiveVisibility(pin(), group()))
-        assertEquals(PinVisibility.EXPORTABLE,
-            PinGroupPolicy.effectiveVisibility(pin(), group(visibility = PinVisibility.EXPORTABLE)))
+        val privateGroup = group()
+        val sharedGroup = group(visibility = PinVisibility.EXPORTABLE)
+        // The cap applies to a pin that belongs to the group.
         assertEquals(PinVisibility.PRIVATE_VAULT,
-            PinGroupPolicy.effectiveVisibility(pin(visibility = PinVisibility.PRIVATE_VAULT),
-                group(visibility = PinVisibility.EXPORTABLE)))
+            PinGroupPolicy.effectiveVisibility(PinGroupPolicy.attach(pin(), privateGroup), privateGroup))
+        assertEquals(PinVisibility.EXPORTABLE,
+            PinGroupPolicy.effectiveVisibility(PinGroupPolicy.attach(pin(), sharedGroup), sharedGroup))
+        assertEquals(PinVisibility.PRIVATE_VAULT,
+            PinGroupPolicy.effectiveVisibility(
+                PinGroupPolicy.attach(pin(visibility = PinVisibility.PRIVATE_VAULT), sharedGroup), sharedGroup))
+        // A pin in no group keeps its own visibility.
         assertEquals(PinVisibility.EXPORTABLE, PinGroupPolicy.effectiveVisibility(pin(), null))
+        assertEquals(PinVisibility.EXPORTABLE, PinGroupPolicy.effectiveVisibility(pin(), privateGroup))
     }
 
     @Test fun secretSpotCannotJoinSharedGroup() {
