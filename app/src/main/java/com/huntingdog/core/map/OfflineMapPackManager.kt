@@ -41,6 +41,17 @@ class OfflineMapPackManager(
      */
     val downloadQueue: PackDownloadQueue = PackDownloadQueue(directory)
 
+    /**
+     * Managed map-download service (REA auto-copy Locus 9E, ideas-only)
+     * built on [downloadQueue]: draw-the-area selection, the too-big-area
+     * refusal, per-provider daily limits with next-day resume,
+     * partial-coverage reduction, and resumable checkpoints. Defaults (no
+     * daily limit, full coverage) — the app configures a provider limit /
+     * coverage source when it wires a tile provider. Kept out of the
+     * constructor so existing call sites keep compiling.
+     */
+    val downloadService: MapDownloadService = MapDownloadService(downloadQueue, directory)
+
     fun packs(): List<OfflineMapPack> = synchronized(lock) {
         directory.listFiles().orEmpty().filter { it.name.endsWith(".pack.json") }.sortedBy { it.name }.mapNotNull {
             runCatching { Json.decodeFromString<OfflineMapPack>(it.readText()) }.getOrNull()?.takeIf { pack ->
