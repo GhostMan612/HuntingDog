@@ -71,6 +71,49 @@ class VerifyReleaseHygieneTest(unittest.TestCase):
             errors = verify(root)
             self.assertTrue(any("BILLING permission" in error for error in errors))
 
+    def test_billing_permission_in_free_is_allowed(self):
+        # WO-014 (PR #50): Free ships Play Billing by design (7-day trial +
+        # Free-to-Pro upgrade), so the BILLING permission is expected in the
+        # Free merged manifest. This test pins that policy: do not "fix" the
+        # verifier by failing Free on BILLING.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extra = '<uses-permission android:name="com.android.vending.BILLING" />'
+            manifest = MANIFEST_TEMPLATE.format(extra="").replace(
+                "<application", extra + "\n<application"
+            )
+            build_fixture(root, free_manifest=manifest)
+            self.assertEqual([], verify(root))
+
+    def test_unexpected_foreground_service_permission_fails(self):
+        # T4-F8: a library-added FOREGROUND_SERVICE* permission outside the
+        # declared allowlist must fail in either edition.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extra = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />'
+            manifest = MANIFEST_TEMPLATE.format(extra="").replace(
+                "<application", extra + "\n<application"
+            )
+            build_fixture(root, pro_manifest=manifest)
+            errors = verify(root)
+            self.assertTrue(any("unexpected foreground-service permission" in error for error in errors))
+            self.assertTrue(any("FOREGROUND_SERVICE_DATA_SYNC" in error for error in errors))
+
+    def test_declared_foreground_service_permissions_pass(self):
+        # T4-F8: the two declared permissions (TrackRecordingService, location
+        # foreground service) pass in both editions.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extra = (
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+                '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />'
+            )
+            manifest = MANIFEST_TEMPLATE.format(extra="").replace(
+                "<application", extra + "\n<application"
+            )
+            build_fixture(root, free_manifest=manifest, pro_manifest=manifest)
+            self.assertEqual([], verify(root))
+
     def test_billing_marker_in_pro_apk_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
