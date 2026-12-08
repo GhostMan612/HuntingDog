@@ -216,3 +216,15 @@ permissions and magic-byte validation, never `File(uri.path)`; Room
 `Migration(n, n+1)` chain, `fallbackToDestructiveMigration()` destroys
 restores; PRAGMA quick_check / user_version; `data_extraction_rules` API 31+;
 "Keystore keys die with the phone" — correct, and live in HuntingDog today.
+
+# Jetpack Compose Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 4 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `jetpack_compose_complete_masterbook.pdf` — Jetpack Compose Complete 10-Pack Masterbook, all 10 packs, 63 pp. Packs: 1 UI & Screen Architecture; 2 Canvas HUDs, Maps & Audio EQ; 3 Motion, Gestures & AGSL Shaders; 4 Architecture, StateFlow & Offline Data; 5 Testing, ADB QA & Release Hardening; 6 Material 3 Theming & Adaptive Layouts; 7 AI, Voice & Hardware Visual Quick-Peek; 8 Visual UI Wireframe Gallery; 9 Full-Screen App Archetypes Gallery; 10 Master Call-It-By-Name Index & Prompt-Builder.
+
+Fit here — strongest gap, ranked #1 in the Drive masterbook gap audit (6 Dec 2026). The entire UI is Compose: `kotlin.plugin.compose`, `compose-bom:2026.11.01`, Material 3, 11 Kotlin files with `androidx.compose` imports (`HuntingDogApp`, `MapScreen`, orb, sheets/drawers). The book's pack map is HuntingDog-shaped: Pack 2 Canvas HUDs/Maps, Pack 4 Room/FTS5/SQLCipher vaults, Pack 5 Compose UI tests + 16 KB + R8 + Free/Pro flavors, Pack 7 GGUF LLM / PTT voice / sensors / CameraX / BLE mesh / Keystore.
+
+Source — Google Drive folder "Jetpack Compose Cheat Sheets (10-Pack)", file "00 - Master Handbook (All 10 Packs Combined).pdf", 2,200,787 bytes, modified 2026-12-04. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `39370a1989c082279add8c6cd347b2d8b941beff1acf461808ae248917284c62`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
