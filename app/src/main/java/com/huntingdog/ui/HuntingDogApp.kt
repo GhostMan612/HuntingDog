@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -123,7 +124,9 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var tab by rememberSaveable { mutableStateOf("Map") }
     var meshSheet by remember { mutableStateOf(false) }
     var settingsDrawerOpen by remember { mutableStateOf(false) }
+    var showGlobalSettings by remember { mutableStateOf(false) }
     BackHandler(enabled = settingsDrawerOpen) { settingsDrawerOpen = false }
+    BackHandler(enabled = showGlobalSettings) { showGlobalSettings = false }
     var dnrUrl by remember { mutableStateOf<String?>(null) }
     var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
     var survivalMenuExpanded by remember { mutableStateOf(false) }
@@ -204,24 +207,22 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     )
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
+      if (showGlobalSettings) {
+        GlobalSettingsScreen(
+            model = model,
+            mind = mind,
+            telemetry = telemetry,
+            dark = dark,
+            onDarkChange = { dark = it },
+            redLight = redLight,
+            onRedLightChange = { redLight = it },
+            uiPreferencesError = state.uiPreferencesError,
+            onBack = { showGlobalSettings = false }
+        )
+      } else {
       Box(Modifier.fillMaxSize()) {
         Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
-        }, topBar = {
-            // The Map tab carries its own settings button in the
-            // "Hunting Dog • Map" banner (MapScreen), so the app bar stays
-            // empty there. Other tabs keep the Tune button (plus the
-            // right-edge swipe that opens settings).
-            if (tab != "Map") {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    IconButton(onClick = { settingsDrawerOpen = true }) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
-                    }
-                }
-            }
         }, bottomBar = {
             ShortNavigationBar {
                 tabs.forEach { (label, icons) ->
@@ -238,23 +239,18 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding).statusBarsPadding(), onOpenSettings = { settingsDrawerOpen = true })
-            else LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    BackdropHeader(
-                        title = "Hunting Dog • $tab",
-                        drawableRes = when (tab) {
-                            "Atlas" -> R.drawable.bg_fishing_bathymetry
-                            "Survival" -> R.drawable.bg_survival_journal
-                            "Vault" -> R.drawable.bg_menu_topo
-                            else -> R.drawable.bg_menu_topo
-                        },
-                        night = redLight
-                    )
-                }
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding).statusBarsPadding(), onOpenSettings = { settingsDrawerOpen = true }, onOpenGlobalSettings = { showGlobalSettings = true })
+            else Column(Modifier.fillMaxSize().padding(padding)) {
+                AppBanner(
+                    tab = tab,
+                    night = redLight,
+                    onOpenGlobalSettings = { showGlobalSettings = true },
+                    onOpenDrawer = { settingsDrawerOpen = true }
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 when (tab) {
                     "Atlas" -> {
@@ -435,6 +431,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                     }
                 }
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
+                }
             }
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
@@ -489,42 +486,18 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             modifier = Modifier.fillMaxWidth().height(96.dp)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Settings", style = MaterialTheme.typography.titleLarge)
+                            Text("Settings • $tab", style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.weight(1f))
                             IconButton(onClick = { settingsDrawerOpen = false }) {
                                 Icon(Icons.Default.Close, contentDescription = "Close Settings")
                             }
                         }
-                        if (BuildConfig.IS_PRO_EDITION) {
-                            Text("Pro edition • no billing SDK")
-                        } else {
-                            BillingUpgradeSection(model, mind.billingUi)
-                        }
-                        Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                        Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
+                        Text("Per-screen settings for $tab. Global user settings are under the logo at the top-left of the banner.")
                         HoundMindSoulSettings(model, mind)
-                        Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}")
                         Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.")
                         Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.")
                         telemetry.solunar?.let { solar ->
                             Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
-                        }
-                        Row(
-                            Modifier.toggleable(value = dark, role = Role.Switch) { dark = it }
-                        ) {
-                            Text("Dark theme")
-                            Spacer(Modifier.weight(1f))
-                            Switch(checked = dark, onCheckedChange = null)
-                        }
-                        Row(
-                            Modifier.toggleable(value = redLight, role = Role.Switch) { redLight = it }
-                        ) {
-                            Text("Red-light mode")
-                            Spacer(Modifier.weight(1f))
-                            Switch(checked = redLight, onCheckedChange = null)
-                        }
-                        state.uiPreferencesError?.let { error ->
-                            Text(error, color = MaterialTheme.colorScheme.error)
                         }
                         Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
                         Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.")
@@ -534,12 +507,24 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             }
         }
       }
+      }
     }
 }
 
 @Composable
-private fun BackdropHeader(title: String, drawableRes: Int, night: Boolean) {
-    Box(Modifier.fillMaxWidth().height(108.dp)) {
+internal fun AppBanner(
+    tab: String,
+    night: Boolean,
+    onOpenGlobalSettings: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val drawableRes = when (tab) {
+        "Atlas" -> R.drawable.bg_fishing_bathymetry
+        "Survival" -> R.drawable.bg_survival_journal
+        else -> R.drawable.bg_menu_topo
+    }
+    Box(modifier.fillMaxWidth().height(52.dp)) {
         Image(
             painter = painterResource(drawableRes),
             contentDescription = null,
@@ -547,11 +532,88 @@ private fun BackdropHeader(title: String, drawableRes: Int, night: Boolean) {
             alpha = if (night) 0.55f else 0.32f,
             modifier = Modifier.fillMaxSize()
         )
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)
-        )
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onOpenGlobalSettings) {
+                Image(
+                    painter = painterResource(R.drawable.ic_splash_hound),
+                    contentDescription = "Open global settings",
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "Hunting Dog • $tab",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSettingsScreen(
+    model: FieldViewModel,
+    mind: com.huntingdog.ui.HoundMindState,
+    telemetry: com.huntingdog.core.sensors.FieldTelemetry,
+    dark: Boolean,
+    onDarkChange: (Boolean) -> Unit,
+    redLight: Boolean,
+    onRedLightChange: (Boolean) -> Unit,
+    uiPreferencesError: String?,
+    onBack: () -> Unit
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back to app")
+                }
+                Text("User settings", style = MaterialTheme.typography.titleLarge)
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (BuildConfig.IS_PRO_EDITION) {
+                    Text("Pro edition • no billing SDK")
+                } else {
+                    BillingUpgradeSection(model, mind.billingUi)
+                }
+                Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
+                Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}")
+                Row(
+                    Modifier.toggleable(value = dark, role = Role.Switch) { onDarkChange(it) }
+                ) {
+                    Text("Dark theme")
+                    Spacer(Modifier.weight(1f))
+                    Switch(checked = dark, onCheckedChange = null)
+                }
+                Row(
+                    Modifier.toggleable(value = redLight, role = Role.Switch) { onRedLightChange(it) }
+                ) {
+                    Text("Red-light mode")
+                    Spacer(Modifier.weight(1f))
+                    Switch(checked = redLight, onCheckedChange = null)
+                }
+                uiPreferencesError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+                Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
+                Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
+            }
+        }
     }
 }
 
