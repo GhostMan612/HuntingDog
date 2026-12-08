@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
@@ -655,6 +656,42 @@ class SharedGgufStore(private val context: Context) {
             }
     }
 
+    /**
+     * Stream SHA-256 of one enumerated shared file (Part C: the verifier
+     * re-hashes every file, including index-trusted ones — the scanner's
+     * filename-match path does not). Null when the file cannot be read.
+     */
+    fun hashSharedFile(file: SharedGgufFile): String? = sha256Of(file.uri)
+
+    /**
+     * Copies a verified cache file into the shared folder (Part D, spec
+     * D6 copy-in). The copy happens only after the hash verified, so the
+     * shared folder never receives an unverified file. Returns false when
+     * the folder/grant is missing, the temp file is missing, a file with
+     * that name already exists (the downloader's dedupe/collision
+     * decision must have run first — this is the last guard, never a
+     * silent overwrite), or the copy fails; a failed copy deletes any
+     * partial shared file it created.
+     */
+    fun copyIntoSharedFolder(tempFile: File, filename: String): Boolean {
+        val folder = storeFolder() ?: return false
+        if (!tempFile.isFile) return false
+        if (folder.findFile(filename) != null) return false
+        val created = runCatching {
+            folder.createFile("application/octet-stream", filename)
+        }.getOrNull() ?: return false
+        val copied = runCatching {
+            context.contentResolver.openOutputStream(created.uri, "wt")?.use { out ->
+                tempFile.inputStream().use { it.copyTo(out) }
+            } != null
+        }.getOrDefault(false)
+        if (!copied) {
+            runCatching { created.delete() }
+            return false
+        }
+        return true
+    }
+
     /** The shared folder's `models.json`, or an empty index when absent/unreadable. */
     fun readIndex(): SharedModelsIndex {
         val folder = storeFolder()?.let { DocumentFileNode(it) } ?: return SharedModelsIndex()
@@ -734,6 +771,7 @@ class SharedGgufStore(private val context: Context) {
      * Deletes a shared model file (spec D13): removes the file, its index
      * entry, and its leases (live or stale — the file is gone, so a lease
      * for it is moot and must not haunt a later same-name download).
+     * Also the Part C verifier's [Delete file] action.
      * Callers MUST honour [checkSharedDeletion] first and show the prompt
      * it requires — this deletes unconditionally once called. Returns true
      * when the file itself was deleted. The index write is best effort

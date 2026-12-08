@@ -13,7 +13,9 @@ import com.huntingdog.core.ai.PersonaStack
 import com.huntingdog.core.ai.SharedDeletionPending
 import com.huntingdog.core.ai.SharedMissingModel
 import com.huntingdog.core.ai.SharedModelInfo
+import com.huntingdog.core.ai.SharedDownloadProgress
 import com.huntingdog.core.ai.SharedSuggestion
+import com.huntingdog.core.ai.SharedVerificationResult
 
 data class HoundMindState(
     val access: Boolean = false,
@@ -42,6 +44,22 @@ data class HoundMindState(
     /** Catalog models missing from the shared folder (spec D14): absent, or present with the wrong size/hash — each with fit info and a download button. Empty until the first refresh. */
     val sharedMissingModels: List<SharedMissingModel> = emptyList(),
     val sharedSuggestion: SharedSuggestion? = null,
+    /** Device-profile line for the recommendation card (Part B.2: total RAM,
+     * tier + param cap + context tokens, free /data); null before the first
+     * refresh. Computed by [com.huntingdog.core.ai.SharedModelSuggester]. */
+    val sharedDeviceProfileLine: String? = null,
+    /** Per-file results of "Verify installed models" (Part C), keyed by
+     * filename. Empty until the action runs; a Rescan does not clear it
+     * (the results describe the files on disk, not the scan). */
+    val sharedVerification: Map<String, SharedVerificationResult> = emptyMap(),
+    /** True while "Verify installed models" is running. */
+    val sharedVerifying: Boolean = false,
+    /** Per-file progress text while verifying ("Verifying 2 of 5: …"). */
+    val sharedVerifyProgress: String? = null,
+    /** In-progress shared-folder download (Part D), or null when none is
+     * running. Progress survives the download job's finally — the job
+     * clears it when it ends. */
+    val sharedDownload: SharedDownloadProgress? = null,
     /** Filenames of unverified models unknown to any catalog/index: loading one
      * needs an explicit user confirmation naming the file and its hash (spec §11). */
     val sharedUnconfirmedFiles: Set<String> = emptySet(),
