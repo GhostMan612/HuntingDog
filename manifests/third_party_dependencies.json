@@ -58,6 +58,15 @@
       "version": "1.15.0"
     },
     {
+      "group": "androidx.documentfile",
+      "license": "Apache License 2.0",
+      "name": "documentfile",
+      "notes": "SAF document access for the GGUF model picker (shared GGUF store). Added 8 Dec 2026 (T4-F2): the dependency shipped without a licence record, so tools/generate_sbom.py --check failed.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "1.0.1"
+    },
+    {
       "group": "androidx.activity",
       "license": "Apache License 2.0",
       "name": "activity-compose",
@@ -196,6 +205,15 @@
       "version": "3.5.3"
     },
     {
+      "group": "com.android.billingclient",
+      "license": "Android Software Development Kit License Agreement",
+      "name": "billing-ktx",
+      "notes": "Free flavor only (WO-014, PR #50: 7-day trial + Free-to-Pro upgrade). Per Google's Play Billing Library 4.1 release notes the library is licensed under the Android Software Development Kit License Agreement, not Apache 2.0; there is no SPDX id for that licence, so spdx uses a LicenseRef. Added 8 Dec 2026 (T4-F2 follow-up): the dependency shipped without a licence record, so tools/generate_sbom.py --check failed.",
+      "spdx": "LicenseRef-Android-SDK",
+      "type": "library",
+      "version": "7.1.1"
+    },
+    {
       "group": "junit",
       "license": "Eclipse Public License 1.0",
       "name": "junit",
@@ -241,7 +259,7 @@
       "version": "b8999"
     }
   ],
-  "notes": "Plan E (A-P2-17): the pinned inventory behind THIRD_PARTY_LICENSES.md, NOTICE, and the generated CycloneDX SBOM (tools/generate_sbom.py). Every dependency declared in build.gradle.kts / app/build.gradle.kts (and the llama.cpp tag in app/src/main/cpp/CMakeLists.txt) must appear here with its licence; CI runs tools/generate_sbom.py --check and fails the build otherwise. Versions are pinned exactly \u2014 no dynamic ranges.",
+  "notes": "Plan E (A-P2-17): the pinned inventory behind THIRD_PARTY_LICENSES.md, NOTICE, and the generated CycloneDX SBOM (tools/generate_sbom.py). Every dependency declared in build.gradle.kts / app/build.gradle.kts (and the llama.cpp tag in app/src/main/cpp/CMakeLists.txt) must appear here with its licence; tools/generate_sbom.py --check fails when one does not. NOTE (T4-F2, 8 Dec 2026): the CI step that runs --check is not yet wired into .github/workflows/ci.yml — that wiring is a workflow change, not part of this inventory. Versions are pinned exactly \u2014 no dynamic ranges.",
   "project": "HuntingDog",
   "schema_version": "1.0.0"
 }
