@@ -274,3 +274,15 @@ Fit here — ranked #3 in the Drive masterbook gap audit (6 Dec 2026). SQLCipher
 Source — Google Drive folder "Android Security Hardening Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - Android Security Hardening Complete 10-Pack Masterbook (21 Pages).pdf", 1,598,953 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `4f18ef7b8bc73bc1539d21c2fd3bd6ae8f8ac4d5a580f953162501e462a7350e`).
 
 Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
+
+# Kotlin & Android Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 5 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `kotlin_android_complete_masterbook.pdf` — Kotlin & Android Complete 10-Pack Masterbook, all 10 packs, 25 pp. Packs: 1 Core Kotlin, Null Safety, Coroutines & Flow; 2 Architecture, Room SQLite, Hilt DI & WorkManager; 3 Gradle KTS, Flavors, NDK, 16 KB & ADB QA; 4 Networking, OkHttp, Retrofit & Offline-First Sync; 5 Lifecycle, Process Death, SavedState & Navigation; 6 Foreground Services (API 34-36), Notifications & Doze; 7 Scoped Storage, MediaStore, SAF & DataStore; 8 Performance, Memory, StrictMode & Baseline Profiles; 9 Kotlin Testing, Turbine, Migrations & Compose UI QA; 10 Visual Gallery, 15-Row Decoder, Muse Prompts & 10-Pack Index.
+
+Fit here — ranked #4 in the Drive masterbook gap audit (6 Dec 2026). Base stack for everything: Kotlin 2.x, `kotlinx-coroutines-android:1.10.1`, `kotlinx-serialization-json:1.8.0`, Room 2.7.2, lifecycle/ViewModel, KSP. The 10-pack supersedes the 4-pack; era anchors Kotlin 2.1.0 / Room 2.7.0 / NDK r28+ / API 34–36.
+
+Source — Google Drive folder "Kotlin & Android Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - Kotlin & Android Complete 10-Pack Masterbook (All 10 Packs Combined).pdf", 1,934,456 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `56731780ea22d05fcab8d7a5afff9899ba7ba9d7fb043c088ba4231330b96bea`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
