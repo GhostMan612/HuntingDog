@@ -74,6 +74,7 @@ class ReconVaultDeviceTest {
     }
 
     @Test fun reconSheetReachableAndFreeIsReadOnly() {
+        compose.waitForAppContent()
         compose.onNodeWithText("Map tools").performClick()
         compose.onNodeWithText("Recon mission planner").performClick()
         compose.onNodeWithText("Recon mission planner").assertIsDisplayed()
