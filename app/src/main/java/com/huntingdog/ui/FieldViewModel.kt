@@ -106,6 +106,9 @@ data class FieldState(
     val tracks: List<BreadcrumbTrack> = emptyList(),
     val mapPacks: List<OfflineMapPack> = emptyList(),
     val orphanedMapFiles: List<String> = emptyList(),
+    // J1: corrupt .pack.json registrations, listed in Map Tools alongside the
+    // orphaned data files so they can be removed instead of lingering.
+    val corruptPackFiles: List<String> = emptyList(),
     val mapPacksError: String? = null,
     val selectedMapPackId: String? = null,
     val windText: String = "",
@@ -146,9 +149,15 @@ internal class SerialPacketProcessor(
     fun tryOffer(text: String): Boolean = channel.trySend(text).isSuccess
 
     fun stop() {
+        // A-P3-14: stop() used to close the channel AND cancel the consumer
+        // job, discarding any packets still queued (up to 64) without
+        // processing. Closing a channel does not discard buffered elements —
+        // the consumer loop drains them — so stop() now only closes the
+        // channel and lets the job finish draining. The only caller is
+        // onCleared() (VM teardown), where viewModelScope cancellation bounds
+        // the drain, so packets still queued at teardown may still be lost;
+        // that residual loss is documented here instead of silent.
         channel.close()
-        job?.cancel()
-        job = null
     }
 }
 
@@ -263,7 +272,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 meshIdentity = withContext(Dispatchers.IO) {
-                    AndroidMeshIdentityStore(application).loadOrCreate("Hunting Dog device")
+                    // G4: the mesh display name was hardcoded. It now comes
+                    // from UiPreferences (settings UI); it applies at identity
+                    // creation — an existing identity keeps its stored name
+                    // (loadOrCreate returns the stored identity as-is).
+                    val displayName = UiPreferences.load(application.noBackupFilesDir).meshDisplayName
+                    AndroidMeshIdentityStore(application).loadOrCreate(displayName)
                 }
                 refreshMeshIdentityState()
                 meshMutable.update {
@@ -321,9 +335,13 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val packState = withContext(Dispatchers.IO) {
-                    mapPacks.availablePacks() to mapPacks.orphanedPackFiles().map { it.name }
+                    Triple(
+                        mapPacks.availablePacks(),
+                        mapPacks.orphanedPackFiles().map { it.name },
+                        mapPacks.corruptPackRegistrations().map { it.name }
+                    )
                 }
-                mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second, mapPacksError = null) }
+                mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second, corruptPackFiles = packState.third, mapPacksError = null) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -1662,6 +1680,14 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         require(target.isNotBlank()) { "No recipient is selected for radio sending" }
         meshTransport.sendEncrypted(target, packet).getOrThrow()
         meshMutable.update { it.copy(message = "Packet handed to ${peer.bearer} for ${peer.label}.") }
+        // G5: lastSeenUtc was only updated on receive. A successful send is
+        // contact too — record it best-effort so a failure here cannot rewrite
+        // the success message above.
+        try {
+            vault?.notePeerContact(header.recipientPeerId, System.currentTimeMillis())
+        } catch (_: Exception) {
+            Unit
+        }
     }
 
     private fun meshPeer(peerId: String): PeerTrust {
@@ -1729,7 +1755,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             try {
-                val repository = atlas ?: return@launch
+                // K2: the atlas-null early return was silent — a search with
+                // no loaded atlas looked like zero results. Say so.
+                val repository = atlas ?: run {
+                    mutable.update { it.copy(actionError = "Offline reference is unavailable — the atlas has not loaded. Survival guides were not searched.") }
+                    return@launch
+                }
                 val results = withContext(Dispatchers.IO) { repository.survivalGuides(text) }
                 mutable.update { it.copy(guides = results, actionError = null) }
             } catch (cancelled: CancellationException) {
@@ -1741,7 +1772,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addJournal(title: String, body: String, onSaved: () -> Unit) = operation(onSaved) { repository ->
-        repository.addJournal(JournalEntry(UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis()))
+        // G1: journal telemetry/media columns were never populated — every
+        // entry was created bare. Fill the columns the VM can know: the last
+        // fix (only when fresh — a stale fix would mislabel the entry),
+        // barometer, manual wind direction, and moon phase. Wind speed and
+        // temperature have no source here and stay null; media import is not
+        // implemented (the repository rejects media claims).
+        val current = telemetry.value
+        val freshFix = current.fixAgeMs != null && current.fixAgeMs <= 120_000
+        repository.addJournal(
+            JournalEntry(
+                UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis(),
+                lat = if (freshFix) current.latitude else null,
+                lon = if (freshFix) current.longitude else null,
+                barometerHpa = current.pressureHpa,
+                windDirDeg = mutable.value.windText.toDoubleOrNull(),
+                moonPhase = current.solunar?.moonPhaseName
+            )
+        )
     }
 
     fun addPin(title: String, lat: String, lon: String, secret: Boolean, onSaved: () -> Unit) =
@@ -1809,6 +1857,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 mapPacks = mapPacks.availablePacks(),
                 orphanedMapFiles = mapPacks.orphanedPackFiles().map { file -> file.name },
                 notice = "Orphaned offline pack file removed."
+            )
+        }
+    }
+
+    // J1: remove a corrupt .pack.json registration (listed in Map Tools).
+    fun removeCorruptPackFile(name: String) = fileOperation {
+        check(mapPacks.removeCorruptPackRegistration(name)) { "Corrupt pack registration could not be removed" }
+        mutable.update {
+            it.copy(
+                mapPacks = mapPacks.availablePacks(),
+                corruptPackFiles = mapPacks.corruptPackRegistrations().map { file -> file.name },
+                notice = "Corrupt pack registration removed."
             )
         }
     }

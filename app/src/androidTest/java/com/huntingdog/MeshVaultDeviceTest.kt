@@ -75,7 +75,7 @@ class MeshVaultDeviceTest {
             MantlePacketCodec.encodePinShare(listOf(secretPin.copy(visibility = PinVisibility.TRUSTED_MESH)), sender, recipient.trust)
         }
         val encoded = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
-        val decoded = MantlePacketCodec.decode(encoded, recipient, mapOf(sender.peerId to sender.trust))
+        val decoded = MantlePacketCodec.decode(encoded, recipient, mapOf(sender.peerId to sender.trust)) { false }
         assertEquals(PinSharePayload(listOf(sharedPin)), decoded.payload)
         VaultDatabase.open(context, name).useVault { db ->
             val repository = VaultRepository(db.dao())

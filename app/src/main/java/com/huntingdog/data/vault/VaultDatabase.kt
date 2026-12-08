@@ -337,7 +337,15 @@ class VaultRepository(
     }
     suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         tracks.forEach { SpatialExchangeCodec.validateTrack(it) }
-        dao.importSpatial(pins.map(VaultPolicy::forStorage), tracks, OfflineMapPackManager.pinLimit(entitlement()))
+        // A-P3-4: imports are new private records. The invariant used to live
+        // only at the single production caller (FieldViewModel.importSpatial);
+        // forStorage coerces SECRET_FISHING_SPOT to private but leaves an
+        // imported TRUSTED_MESH/EXPORTABLE visibility intact, so any future
+        // caller bypassed it. Force private here, at the repository.
+        dao.importSpatial(
+            pins.map { VaultPolicy.forStorage(it).copy(visibility = PinVisibility.PRIVATE_VAULT) },
+            tracks, OfflineMapPackManager.pinLimit(entitlement())
+        )
     }
     suspend fun meshExport(): List<VaultPin> = VaultPolicy.meshExport(dao.meshCandidates())
     val meshPeers = dao.observePeers()
@@ -370,6 +378,12 @@ class VaultRepository(
         val recorded = dao.saveReceivedPacket(entry, pins, OfflineMapPackManager.pinLimit(entitlement()))
         if (recorded) dao.updatePeerLastSeen(entry.senderPeerId, entry.receivedAtUtc)
         return recorded
+    }
+    /** G5: record contact with a peer. Receives already update lastSeenUtc in
+     * recordReceivedMeshPacket; sends did not, so a peer that only ever
+     * received from us looked permanently stale. */
+    suspend fun notePeerContact(peerId: String, atUtc: Long) {
+        dao.updatePeerLastSeen(peerId, atUtc)
     }
     suspend fun deletePin(id: String) = dao.deletePin(id)
     suspend fun addJournal(entry: JournalEntry) {

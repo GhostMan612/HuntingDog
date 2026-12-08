@@ -411,7 +411,10 @@ object SpatialExchangeCodec {
             } else when (c) {
                 '"' -> quoted = true
                 '[', '{' -> { depth++; require(depth <= 32) { "Spatial JSON is too deeply nested" } }
-                ']', '}' -> depth--
+                // A-P3-3: floor the depth counter. Excess closing brackets drove
+                // depth negative, after which genuinely deep nesting passed the
+                // cap check before Json.parseToJsonElement ran.
+                ']', '}' -> { depth--; require(depth >= 0) { "Spatial JSON has unbalanced closing brackets" } }
             }
         }
         return Json.parseToJsonElement(text)

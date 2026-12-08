@@ -17,8 +17,15 @@ class UiPreferencesTest {
     @After fun clean() { directory.deleteRecursively() }
 
     @Test fun roundTripPreservesSettings() {
-        val original = UiSettings(darkTheme = false, redLight = true)
+        val original = UiSettings(darkTheme = false, redLight = true, meshDisplayName = "North Stand")
         assertEquals(original, UiPreferences.decode(UiPreferences.encode(original)))
+    }
+
+    @Test fun displayNameFallsBackForBlankOrOverlongValue() {
+        assertEquals(UiPreferences.DEFAULT_MESH_DISPLAY_NAME, UiPreferences.decode("meshDisplayName=\n").meshDisplayName)
+        assertEquals(UiPreferences.DEFAULT_MESH_DISPLAY_NAME, UiPreferences.decode("meshDisplayName=   \n").meshDisplayName)
+        assertEquals("x".repeat(UiPreferences.MAX_DISPLAY_NAME_LENGTH), UiPreferences.decode("meshDisplayName=${"x".repeat(200)}\n").meshDisplayName)
+        assertEquals("North Stand", UiPreferences.decode("meshDisplayName=North Stand\n").meshDisplayName)
     }
 
     @Test fun defaultsApplyForMissingOrMalformedContent() {
