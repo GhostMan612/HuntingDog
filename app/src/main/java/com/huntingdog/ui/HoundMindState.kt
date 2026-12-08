@@ -4,6 +4,7 @@
 package com.huntingdog.ui
 
 import com.huntingdog.core.ai.GgufModelSpec
+import com.huntingdog.core.entitlement.BillingUiSnapshot
 import com.huntingdog.core.ai.HoundResponse
 import com.huntingdog.core.ai.MigrationOutcome
 import com.huntingdog.core.ai.MigrationPlan
@@ -23,6 +24,8 @@ data class HoundMindState(
     val shortened: Boolean = false,
     val prefixTokens: Int = 0,
     val models: List<GgufModelSpec> = emptyList(),
+    val billingUi: BillingUiSnapshot = BillingUiSnapshot.freeDefault(),
+    val transferMessage: String = "",
     val sharedGgufDir: String = "",
     val sharedGgufFiles: List<String> = emptyList(),
     val linkedGgufTree: Boolean = false,

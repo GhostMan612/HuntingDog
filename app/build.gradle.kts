@@ -51,7 +51,7 @@ android {
         create("free") {
             dimension = "edition"
             buildConfigField("boolean", "IS_PRO_EDITION", "false")
-            buildConfigField("int", "PRO_TRIAL_DAYS", "14")
+            buildConfigField("int", "PRO_TRIAL_DAYS", "7")
             resValue("string", "app_name", "Hunting Dog")
         }
         create("pro") {
@@ -128,6 +128,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.zxing:core:3.5.3")
+    add("freeImplementation", "com.android.billingclient:billing-ktx:7.1.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")

@@ -27,6 +27,15 @@ import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.core.vault.TransferJournal
+import com.huntingdog.core.vault.TransferPersona
+import com.huntingdog.core.vault.TransferPin
+import com.huntingdog.core.vault.TransferPoint
+import com.huntingdog.core.vault.TransferTrack
+import com.huntingdog.core.vault.VaultTransferCodec
+import com.huntingdog.core.vault.VaultTransferException
+import com.huntingdog.core.vault.VaultTransferPayload
+import java.io.ByteArrayOutputStream
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 import com.huntingdog.data.vault.PinVisibility
@@ -53,6 +62,7 @@ import com.huntingdog.core.recon.ReconAircraftBridge
 import com.huntingdog.core.recon.ReconComplianceGate
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.entitlement.EditionEntitlementProvider
+import com.huntingdog.core.entitlement.createEntitlementRepository
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
 import com.huntingdog.core.map.GeoCoordinate
@@ -155,7 +165,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var database: VaultDatabase? = null
     private var vault: VaultRepository? = null
     private var searchJob: Job? = null
-    private val entitlement = EditionEntitlementProvider()
+    private val entitlement = createEntitlementRepository(application)
     val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
         { entitlement.snapshot.value }, AndroidMapPackInspector::inspect)
     private val mindMutable = MutableStateFlow(HoundMindState())
@@ -238,6 +248,11 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        viewModelScope.launch {
+            entitlement.billingUi.collect { billing ->
+                mindMutable.update { it.copy(billingUi = billing) }
+            }
+        }
         viewModelScope.launch {
             entitlement.snapshot.collect { snapshot ->
                 val access = snapshot.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)
@@ -604,6 +619,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         return GgufCopyResult(copied, skippedInvalid, skippedExisting, false, null)
     }
 
+    fun startFreeTrial() {
+        entitlement.startTrial()
+    }
+
+    fun purchasePro(host: Any) {
+        entitlement.purchase(host)
+    }
+
+    fun restorePurchases() {
+        entitlement.restorePurchases()
+    }
+
     private fun refreshHoundModels() {
         viewModelScope.launch {
             val status = withContext(Dispatchers.IO) { sharedGgufStatus() }
@@ -612,6 +639,144 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 sharedGgufDir = status.first, sharedGgufFiles = status.second,
                 linkedGgufTree = status.third,
                 message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
+        }
+    }
+
+    fun exportVaultTransfer(passphrase: CharArray, uri: Uri) {
+        if (mindMutable.value.busy) {
+            passphrase.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
+                    val pins = dao.pins()
+                    val tracks = dao.observeTracks().first()
+                    val journal = dao.journal()
+                    val persona = personas.read()
+                    val payload = VaultTransferPayload(
+                        formatVersion = VaultTransferCodec.FORMAT_VERSION,
+                        exportedAtUtc = System.currentTimeMillis(),
+                        sourceEdition = if (BuildConfig.IS_PRO_EDITION) "pro" else "free",
+                        itemCounts = mapOf(
+                            "pins" to pins.size,
+                            "tracks" to tracks.size,
+                            "journal" to journal.size
+                        ),
+                        pins = pins.map { it.toTransferPin() },
+                        tracks = tracks.map { it.toTransferTrack() },
+                        journal = journal.map { it.toTransferJournal() },
+                        persona = TransferPersona(persona.soul, persona.intent, persona.memory)
+                    )
+                    VaultTransferCodec.encrypt(passphrase, VaultTransferCodec.encodePayload(payload))
+                }
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(bytes)
+                    } ?: throw IllegalStateException("Could not open the export destination.")
+                }
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Encrypted vault exported (${bytes.size} bytes). Keep the passphrase safe — it cannot be recovered."
+                    )
+                }
+            } catch (failure: VaultTransferException) {
+                mindMutable.update {
+                    it.copy(busy = false, transferMessage = failure.message ?: "Vault export failed.")
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(busy = false, transferMessage = "Vault export failed. No unencrypted copy was written.")
+                }
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        }
+    }
+
+    fun importVaultTransfer(uri: Uri, passphrase: CharArray) {
+        if (mindMutable.value.busy) {
+            passphrase.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    val bytes = readTransferBytesCapped(uri)
+                    VaultTransferCodec.decrypt(passphrase, bytes).getOrThrow()
+                }
+                val counts = withContext(Dispatchers.IO) {
+                    checkNotNull(vault) { "Encrypted vault is still opening." }
+                        .importVaultTransfer(payload)
+                }
+                var personaNote = "Persona unchanged."
+                val transferPersona = payload.persona
+                if (transferPersona != null) {
+                    try {
+                        val applied = withContext(Dispatchers.IO) {
+                            hound.applyPersona(
+                                PersonaStack(
+                                    transferPersona.soul,
+                                    transferPersona.intent,
+                                    transferPersona.memory
+                                )
+                            )
+                        }
+                        mindMutable.update {
+                            it.copy(persona = applied.stack, shortened = applied.shortened)
+                        }
+                        personaNote = "Persona applied."
+                    } catch (_: Exception) {
+                        personaNote = "Persona not applied (Hound access required)."
+                    }
+                }
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Imported ${counts.pins} pins, ${counts.tracks} tracks, " +
+                            "${counts.journal} journal entries. $personaNote " +
+                            "Skipped ${counts.skippedRetypes} secret-pin reclassification(s)."
+                    )
+                }
+            } catch (failure: VaultTransferException) {
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Import failed: ${failure.message} No vault data was changed."
+                    )
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Import failed: the file could not be verified. No vault data was changed."
+                    )
+                }
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        }
+    }
+
+    private fun readTransferBytesCapped(uri: Uri): ByteArray {
+        val input = getApplication<Application>().contentResolver.openInputStream(uri)
+            ?: throw VaultTransferException.CorruptEnvelope("Transfer file could not be opened.")
+        input.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                if (output.size() > VaultTransferCodec.MAX_ENVELOPE_BYTES) {
+                    throw VaultTransferException.Oversized()
+                }
+            }
+            return output.toByteArray()
         }
     }
 
@@ -1581,3 +1746,46 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         atlas?.close()
     }
 }
+
+private fun VaultPin.toTransferPin(): TransferPin = TransferPin(
+    id = id,
+    type = type.name,
+    title = title,
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    facingBearingDeg = facingBearingDeg,
+    visibility = visibility.name,
+    trapCheckIntervalHours = trapCheckIntervalHours,
+    lastCheckedUtc = lastCheckedUtc,
+    notes = notes,
+    createdAtUtc = createdAtUtc,
+    updatedAtUtc = updatedAtUtc
+)
+
+private fun BreadcrumbTrack.toTransferTrack(): TransferTrack = TransferTrack(
+    id = id,
+    name = name,
+    points = points.map { TransferPoint(it.lat, it.lon, it.altitudeM, it.atUtc) },
+    startedAtUtc = startedAtUtc,
+    endedAtUtc = endedAtUtc,
+    visibility = visibility.name
+)
+
+private fun JournalEntry.toTransferJournal(): TransferJournal = TransferJournal(
+    id = id,
+    title = title,
+    body = body,
+    createdAtUtc = createdAtUtc,
+    pinId = pinId,
+    voiceTranscript = voiceTranscript,
+    lat = lat,
+    lon = lon,
+    barometerHpa = barometerHpa,
+    windDirDeg = windDirDeg,
+    windSpeedMps = windSpeedMps,
+    tempC = tempC,
+    moonPhase = moonPhase,
+    mediaRelPath = mediaRelPath,
+    exifStripped = exifStripped
+)

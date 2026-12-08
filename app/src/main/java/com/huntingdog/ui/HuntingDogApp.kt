@@ -98,6 +98,7 @@ import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
 import com.huntingdog.ui.ai.HoundMindSoulSettings
+import com.huntingdog.ui.billing.BillingUpgradeSection
 import com.huntingdog.ui.mesh.MeshSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -370,6 +371,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                     }
                     "Vault" -> {
                         item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
+                        item { VaultTransferSection(model) }
                         item {
                             Button(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
                         }
@@ -493,7 +495,11 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 Icon(Icons.Default.Close, contentDescription = "Close Settings")
                             }
                         }
-                        Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable")
+                        if (BuildConfig.IS_PRO_EDITION) {
+                            Text("Pro edition • no billing SDK")
+                        } else {
+                            BillingUpgradeSection(model, mind.billingUi)
+                        }
                         Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                         Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
                         HoundMindSoulSettings(model, mind)
@@ -520,7 +526,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                         state.uiPreferencesError?.let { error ->
                             Text(error, color = MaterialTheme.colorScheme.error)
                         }
-                        Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.")
+                        Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
                         Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.")
                         Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
                     }

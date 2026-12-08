@@ -17,6 +17,11 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import com.huntingdog.core.entitlement.EntitlementSnapshot
 import com.huntingdog.core.entitlement.EntitlementTier
+import com.huntingdog.core.vault.TransferJournal
+import com.huntingdog.core.vault.TransferPin
+import com.huntingdog.core.vault.TransferPoint
+import com.huntingdog.core.vault.TransferTrack
+import com.huntingdog.core.vault.VaultTransferPayload
 import com.huntingdog.core.map.OfflineMapPackManager
 import com.huntingdog.data.map.SpatialExchangeCodec
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -144,6 +149,26 @@ interface VaultDao {
 
     @Query("DELETE FROM drone_missions WHERE mission_id = :id")
     suspend fun deleteDroneMission(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPin(pin: VaultPin)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: BreadcrumbTrack)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertJournal(entry: JournalEntry)
+
+    @Transaction
+    suspend fun importVaultTransfer(
+        pins: List<VaultPin>,
+        tracks: List<BreadcrumbTrack>,
+        journal: List<JournalEntry>
+    ) {
+        pins.forEach { upsertPin(VaultPolicy.forStorage(it)) }
+        tracks.forEach { upsertTrack(it) }
+        journal.forEach { upsertJournal(it) }
+    }
 
     @Transaction
     suspend fun saveReceivedPacket(entry: MeshLedgerEntity, pins: List<VaultPin>, limit: Int): Boolean {
@@ -328,4 +353,88 @@ class VaultRepository(
         dao.insertJournal(entry)
     }
     suspend fun deleteJournal(id: String) = dao.deleteJournal(id)
+
+    suspend fun importVaultTransfer(payload: VaultTransferPayload): VaultImportCounts {
+        val existingPins = dao.pins().associateBy { it.id }
+        var skippedRetypes = 0
+        val pins = payload.pins.map { it.toVaultPin() }.filter { pin ->
+            val stored = existingPins[pin.id]
+            val allowed = stored == null ||
+                stored.type != PinType.SECRET_FISHING_SPOT ||
+                pin.type == PinType.SECRET_FISHING_SPOT
+            if (!allowed) skippedRetypes++
+            allowed
+        }
+        val tracks = payload.tracks.map { it.toBreadcrumbTrack() }
+        val journal = payload.journal.map { it.toJournalEntry() }
+        journal.forEach { entry ->
+            require(entry.mediaRelPath == null && !entry.exifStripped) {
+                "Transfer journal entry carries unsupported media references"
+            }
+        }
+        dao.importVaultTransfer(pins, tracks, journal)
+        return VaultImportCounts(
+            pins = pins.size,
+            tracks = tracks.size,
+            journal = journal.size,
+            skippedRetypes = skippedRetypes
+        )
+    }
 }
+
+data class VaultImportCounts(
+    val pins: Int,
+    val tracks: Int,
+    val journal: Int,
+    val skippedRetypes: Int
+)
+
+private fun TransferPin.toVaultPin(): VaultPin = VaultPin(
+    id = id,
+    type = PinType.valueOf(type),
+    title = title,
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    facingBearingDeg = facingBearingDeg,
+    visibility = PinVisibility.valueOf(visibility),
+    trapCheckIntervalHours = trapCheckIntervalHours,
+    lastCheckedUtc = lastCheckedUtc,
+    notes = notes,
+    createdAtUtc = createdAtUtc,
+    updatedAtUtc = updatedAtUtc
+)
+
+private fun TransferTrack.toBreadcrumbTrack(): BreadcrumbTrack = BreadcrumbTrack(
+    id = id,
+    name = name,
+    points = points.map { it.toTrackPoint() },
+    startedAtUtc = startedAtUtc,
+    endedAtUtc = endedAtUtc,
+    visibility = PinVisibility.valueOf(visibility)
+)
+
+private fun TransferPoint.toTrackPoint(): TrackPoint = TrackPoint(
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    atUtc = atUtc
+)
+
+private fun TransferJournal.toJournalEntry(): JournalEntry = JournalEntry(
+    id = id,
+    title = title,
+    body = body,
+    createdAtUtc = createdAtUtc,
+    pinId = pinId,
+    voiceTranscript = voiceTranscript,
+    lat = lat,
+    lon = lon,
+    barometerHpa = barometerHpa,
+    windDirDeg = windDirDeg,
+    windSpeedMps = windSpeedMps,
+    tempC = tempC,
+    moonPhase = moonPhase,
+    mediaRelPath = mediaRelPath,
+    exifStripped = exifStripped
+)
