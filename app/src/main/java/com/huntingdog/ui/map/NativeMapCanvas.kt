@@ -62,6 +62,7 @@ fun NativeMapCanvas(
     userLocation: GeoCoordinate? = null,
     locationAccuracyM: Float? = null,
     headingDeg: Double? = null,
+    guidanceTarget: GeoCoordinate? = null,
     centerSignal: Long = 0L,
     northUpSignal: Long = 0L,
     allowLiveTiles: Boolean = true
@@ -148,6 +149,7 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("recon-path"))
             style.addSource(GeoJsonSource("user-location"))
             style.addSource(GeoJsonSource("user-heading"))
+            style.addSource(GeoJsonSource("bearing-guidance"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
@@ -171,6 +173,8 @@ fun NativeMapCanvas(
             style.addLayer(CircleLayer("location-puck", "user-location").withProperties(
                 circleColor("#1976D2"), circleRadius(9f),
                 circleStrokeColor("#FFFFFF"), circleStrokeWidth(2f)))
+            style.addLayer(LineLayer("bearing-guidance-line", "bearing-guidance").withProperties(
+                lineColor("#FFD54F"), lineWidth(2.5f), lineOpacity(0.85f)))
             loaded = style
             failure = null
         }
@@ -263,6 +267,23 @@ fun NativeMapCanvas(
             emptyList()
         }
         style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(headingFeatures))
+    }
+    // Bearing-guidance line: observer fix -> selected target pin. Drawn only
+    // while a guidance target is active; empty otherwise.
+    LaunchedEffect(loaded, userLocation, guidanceTarget) {
+        val style = loaded ?: return@LaunchedEffect
+        val lineFeatures = if (userLocation != null && guidanceTarget != null) {
+            listOf(feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray {
+                    add(buildJsonArray { add(userLocation.lon); add(userLocation.lat) })
+                    add(buildJsonArray { add(guidanceTarget.lon); add(guidanceTarget.lat) })
+                })
+            }))
+        } else {
+            emptyList()
+        }
+        style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(map, northUpSignal) {
