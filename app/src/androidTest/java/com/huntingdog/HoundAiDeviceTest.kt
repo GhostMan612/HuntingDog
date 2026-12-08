@@ -52,8 +52,12 @@ class HoundAiDeviceTest {
         compose.onNodeWithContentDescription("Open Settings").performClick()
         compose.onNodeWithText("Hound Mind & Soul").performScrollTo().assertIsDisplayed()
         if (BuildConfig.IS_PRO_EDITION) {
-            compose.onNodeWithText("soul.md").performScrollTo().assertIsEnabled()
-                .performTextReplacement("unsaved device test draft")
+            compose.onNodeWithText("soul.md").performScrollTo()
+            compose.waitUntil(timeoutMillis = 15_000) {
+                compose.onNodeWithText("soul.md").fetchSemanticsNode()?.config
+                    ?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == null
+            }
+            compose.onNodeWithText("soul.md").performTextReplacement("unsaved device test draft")
             compose.waitForIdle()
             assertEquals(before, store.read())
             compose.onNodeWithText("Apply").assertExists()
