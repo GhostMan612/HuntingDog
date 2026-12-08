@@ -25,7 +25,7 @@ class NavigationDrawerUiTest {
         compose.onNodeWithContentDescription("Open Settings").performClick()
         compose.onNodeWithText(
             if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK"
-            else "Free edition • trial activation and checkout unavailable"
+            else "Edition & billing"
         ).assertIsDisplayed()
         compose.onNodeWithText("Red-light mode").assertExists()
         compose.onNodeWithContentDescription("Close Settings").performClick()
