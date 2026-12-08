@@ -41,10 +41,12 @@ data class CyberdeckPalette(
     val red: Long
 ) {
     /** True when every channel is fully opaque — no translucent palette color. */
+    // Colors are 32-bit ARGB in a Long, so alpha lives at bits 24-31:
+    // (ushr 56 read bits 56-63, always zero, so this was always false).
     fun allOpaque(): Boolean = listOf(
         brass, brassDeep, brassBright, paper, paperDark, ink,
         gunmetal, gunmetalLight, surface, onSurface, phosphor, red
-    ).all { (it ushr 56).toInt() == 0xFF }
+    ).all { (it and 0xFF000000L) == 0xFF000000L }
 }
 
 object CyberdeckPalettes {
