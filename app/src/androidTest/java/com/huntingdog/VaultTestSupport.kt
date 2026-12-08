@@ -4,7 +4,7 @@
 package com.huntingdog
 
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import com.huntingdog.data.vault.VaultDatabase
 
 /**
@@ -18,7 +18,7 @@ import com.huntingdog.data.vault.VaultDatabase
  */
 internal fun ComposeContentTestRule.waitForAppContent() {
     waitUntil(timeoutMillis = 15_000) {
-        onNodeWithText("Map").fetchSemanticsNodes().isNotEmpty()
+        onAllNodesWithText("Map").fetchSemanticsNodes().isNotEmpty()
     }
 }
 
