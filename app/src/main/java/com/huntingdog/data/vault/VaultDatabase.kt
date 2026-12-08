@@ -17,6 +17,11 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import com.huntingdog.core.entitlement.EntitlementSnapshot
 import com.huntingdog.core.entitlement.EntitlementTier
+import com.huntingdog.core.vault.TransferJournal
+import com.huntingdog.core.vault.TransferPin
+import com.huntingdog.core.vault.TransferPoint
+import com.huntingdog.core.vault.TransferTrack
+import com.huntingdog.core.vault.VaultTransferPayload
 import com.huntingdog.core.map.OfflineMapPackManager
 import com.huntingdog.data.map.SpatialExchangeCodec
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -111,8 +116,17 @@ interface VaultDao {
     @Query("SELECT * FROM breadcrumb_tracks ORDER BY track_id")
     fun observeTracks(): Flow<List<BreadcrumbTrack>>
 
+    @Query("SELECT * FROM breadcrumb_tracks WHERE track_id = :id")
+    suspend fun trackById(id: String): BreadcrumbTrack?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertTrack(track: BreadcrumbTrack)
+
+    @Update
+    suspend fun updateTrack(track: BreadcrumbTrack): Int
+
+    @Query("DELETE FROM breadcrumb_tracks WHERE track_id = :id")
+    suspend fun deleteTrack(id: String)
 
     @Transaction
     suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>, limit: Int) {
@@ -201,6 +215,26 @@ interface VaultDao {
     @Query("DELETE FROM drone_missions WHERE mission_id = :id")
     suspend fun deleteDroneMission(id: String)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPin(pin: VaultPin)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: BreadcrumbTrack)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertJournal(entry: JournalEntry)
+
+    @Transaction
+    suspend fun importVaultTransfer(
+        pins: List<VaultPin>,
+        tracks: List<BreadcrumbTrack>,
+        journal: List<JournalEntry>
+    ) {
+        pins.forEach { upsertPin(VaultPolicy.forStorage(it)) }
+        tracks.forEach { upsertTrack(it) }
+        journal.forEach { upsertJournal(it) }
+    }
+
     @Transaction
     suspend fun saveReceivedPacket(entry: MeshLedgerEntity, pins: List<VaultPin>, limit: Int): Boolean {
         if (ledgerCount(entry.packetId) > 0) return false
@@ -229,13 +263,14 @@ interface VaultDao {
 }
 
 @Database(
-    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class],
-    version = 5,
+    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class],
+    version = 6,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
 abstract class VaultDatabase : RoomDatabase() {
     abstract fun dao(): VaultDao
+    abstract fun deltaJournalDao(): DeltaJournalDao
 
     companion object {
         const val NAME = "field_vault.db"
@@ -280,6 +315,24 @@ abstract class VaultDatabase : RoomDatabase() {
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     }, object : Migration(4, 5) {
+                        // REA auto-copy C9 (QField delta journal, ideas-only): the
+                        // journal lives in the DB as delta_journal rows, one per
+                        // delta, with the full entry JSON as the source of truth.
+                        // The method CHECK mirrors the packet_type CHECK precedent
+                        // in Migration(2, 3): it lives in migration SQL only, not
+                        // in the Room entity or the exported schema JSON.
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS delta_journal (
+                                delta_uuid TEXT NOT NULL PRIMARY KEY, journal_id TEXT NOT NULL,
+                                project_id TEXT NOT NULL, method TEXT NOT NULL CHECK(method IN ('create', 'patch', 'delete')),
+                                local_layer_id TEXT NOT NULL, source_layer_id TEXT NOT NULL,
+                                local_pk TEXT NOT NULL, source_pk TEXT NOT NULL,
+                                delta_json TEXT NOT NULL, sequence INTEGER NOT NULL, created_at_utc INTEGER NOT NULL)""")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence)")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk)")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(5, 6) {
                         // Plan D, A-P2-15: local tombstones. Additive only —
                         // no rows are dropped, existing pins read back with
                         // deleted = 0 / deleted_at_utc = NULL.
@@ -346,10 +399,30 @@ class VaultRepository(
     val journal = dao.observeJournal()
     val tracks = dao.observeTracks()
     suspend fun addPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), false)
-    suspend fun editPin(pin: VaultPin) = dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), true)
+    suspend fun editPin(pin: VaultPin) {
+        // A-P3-17: repository-level reclassification guard. The UI disables the
+        // type chips and the secret_spot_retype_guard trigger aborts the write,
+        // but neither is a named validation error at this layer: load the stored
+        // pin and reject a secret-spot retype here, before the DAO call, so the
+        // caller gets "Secret fishing spots cannot be reclassified" instead of
+        // a raw SQLite trigger abort.
+        val stored = dao.pins().firstOrNull { it.id == pin.id }
+        require(stored == null || stored.type != PinType.SECRET_FISHING_SPOT || stored.type == pin.type) {
+            "Secret fishing spots cannot be reclassified"
+        }
+        dao.savePin(VaultPolicy.forStorage(pin), OfflineMapPackManager.pinLimit(entitlement()), true)
+    }
     suspend fun importSpatial(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         tracks.forEach { SpatialExchangeCodec.validateTrack(it) }
-        dao.importSpatial(pins.map(VaultPolicy::forStorage), tracks, OfflineMapPackManager.pinLimit(entitlement()))
+        // A-P3-4: imports are new private records. The invariant used to live
+        // only at the single production caller (FieldViewModel.importSpatial);
+        // forStorage coerces SECRET_FISHING_SPOT to private but leaves an
+        // imported TRUSTED_MESH/EXPORTABLE visibility intact, so any future
+        // caller bypassed it. Force private here, at the repository.
+        dao.importSpatial(
+            pins.map { VaultPolicy.forStorage(it).copy(visibility = PinVisibility.PRIVATE_VAULT) },
+            tracks, OfflineMapPackManager.pinLimit(entitlement())
+        )
     }
     suspend fun meshExport(): List<VaultPin> = VaultPolicy.meshExport(dao.meshCandidates())
     val meshPeers = dao.observePeers()
@@ -386,6 +459,13 @@ class VaultRepository(
         if (recorded) dao.updatePeerLastSeen(entry.senderPeerId, entry.receivedAtUtc)
         return recorded
     }
+    /** G5: record contact with a peer. Receives already update lastSeenUtc in
+     * recordReceivedMeshPacket; sends did not, so a peer that only ever
+     * received from us looked permanently stale. */
+    suspend fun notePeerContact(peerId: String, atUtc: Long) {
+        dao.updatePeerLastSeen(peerId, atUtc)
+    }
+
     // Plan D, A-P2-15: tombstones the pin instead of hard-deleting it.
     suspend fun deletePin(id: String) = dao.deletePin(id, System.currentTimeMillis())
     suspend fun addJournal(entry: JournalEntry) {
@@ -397,4 +477,88 @@ class VaultRepository(
         dao.insertJournal(entry)
     }
     suspend fun deleteJournal(id: String) = dao.deleteJournal(id)
+
+    suspend fun importVaultTransfer(payload: VaultTransferPayload): VaultImportCounts {
+        val existingPins = dao.pins().associateBy { it.id }
+        var skippedRetypes = 0
+        val pins = payload.pins.map { it.toVaultPin() }.filter { pin ->
+            val stored = existingPins[pin.id]
+            val allowed = stored == null ||
+                stored.type != PinType.SECRET_FISHING_SPOT ||
+                pin.type == PinType.SECRET_FISHING_SPOT
+            if (!allowed) skippedRetypes++
+            allowed
+        }
+        val tracks = payload.tracks.map { it.toBreadcrumbTrack() }
+        val journal = payload.journal.map { it.toJournalEntry() }
+        journal.forEach { entry ->
+            require(entry.mediaRelPath == null && !entry.exifStripped) {
+                "Transfer journal entry carries unsupported media references"
+            }
+        }
+        dao.importVaultTransfer(pins, tracks, journal)
+        return VaultImportCounts(
+            pins = pins.size,
+            tracks = tracks.size,
+            journal = journal.size,
+            skippedRetypes = skippedRetypes
+        )
+    }
 }
+
+data class VaultImportCounts(
+    val pins: Int,
+    val tracks: Int,
+    val journal: Int,
+    val skippedRetypes: Int
+)
+
+private fun TransferPin.toVaultPin(): VaultPin = VaultPin(
+    id = id,
+    type = PinType.valueOf(type),
+    title = title,
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    facingBearingDeg = facingBearingDeg,
+    visibility = PinVisibility.valueOf(visibility),
+    trapCheckIntervalHours = trapCheckIntervalHours,
+    lastCheckedUtc = lastCheckedUtc,
+    notes = notes,
+    createdAtUtc = createdAtUtc,
+    updatedAtUtc = updatedAtUtc
+)
+
+private fun TransferTrack.toBreadcrumbTrack(): BreadcrumbTrack = BreadcrumbTrack(
+    id = id,
+    name = name,
+    points = points.map { it.toTrackPoint() },
+    startedAtUtc = startedAtUtc,
+    endedAtUtc = endedAtUtc,
+    visibility = PinVisibility.valueOf(visibility)
+)
+
+private fun TransferPoint.toTrackPoint(): TrackPoint = TrackPoint(
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    atUtc = atUtc
+)
+
+private fun TransferJournal.toJournalEntry(): JournalEntry = JournalEntry(
+    id = id,
+    title = title,
+    body = body,
+    createdAtUtc = createdAtUtc,
+    pinId = pinId,
+    voiceTranscript = voiceTranscript,
+    lat = lat,
+    lon = lon,
+    barometerHpa = barometerHpa,
+    windDirDeg = windDirDeg,
+    windSpeedMps = windSpeedMps,
+    tempC = tempC,
+    moonPhase = moonPhase,
+    mediaRelPath = mediaRelPath,
+    exifStripped = exifStripped
+)

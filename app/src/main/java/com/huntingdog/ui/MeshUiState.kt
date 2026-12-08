@@ -19,6 +19,12 @@ data class MeshUiState(
     val fingerprint: String = "",
     val localTrustCard: String = "",
     val peers: List<MeshPeerEntity> = emptyList(),
+    // Plan A (A-P2-13): peer selection lives in the VM, not in a
+    // remember(state.peers) in the sheet, so a peers-list refresh can no longer
+    // silently re-address the next pack to the first paired peer. It is
+    // initialised once (first peer) and falls back to the first peer only when
+    // the selected id disappears from the list.
+    val selectedPeerId: String = "",
     /** Current ledger page only (newest first) — never the whole table (Plan D, A-P2-1/A-P2-9). */
     val ledger: List<MeshLedgerEntity> = emptyList(),
     /** Total stored ledger entries across all pages. */

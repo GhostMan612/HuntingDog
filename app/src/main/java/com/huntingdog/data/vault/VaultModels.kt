@@ -6,6 +6,7 @@ package com.huntingdog.data.vault
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
@@ -50,7 +51,89 @@ data class VaultPin(
      */
     @ColumnInfo(name = "deleted") val deleted: Boolean = false,
     @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null
+) {
+    // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
+    // @Ignore, declared in the class body (NOT the constructor): Room's
+    // KSP processor rejects @Ignore constructor parameters ("param ...
+    // unmatched" + "Cannot find setter") because no column backs them.
+    // Carried in memory and in exchange formats (KML folders, GeoJSON/GPX
+    // embedded JSON), NOT a Room column yet — persisting it needs a
+    // Migration(6, 7) plus a regenerated app/schemas/.../7.json (v5 is the
+    // delta journal, v6 the Plan D tombstones); that is the follow-up.
+    // Do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field — every copy() of
+    // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
+    // SpatialExchangeCodec below do).
+    @Ignore var groupId: String? = null
+}
+
+// Attribution: the pin-group model below (and the KML interchange in
+// SpatialExchangeCodec) adapts the design of Organic Maps' BookmarkManager
+// (libs/map/bookmark_manager.hpp, head 389c466, Apache License 2.0):
+// groups/categories with name, description, tags, access rules and custom
+// properties; bookmarks live in groups with stable ids and move/attach/
+// detach between groups. This is new Kotlin code written for HuntingDog,
+// not a copy of the C++ source. The Apache-2.0 notice is recorded in
+// THIRD_PARTY_LICENSES.md by a follow-up consolidation PR.
+//
+// A group is a named set of pins — per-stand, per-season, per-party —
+// with its own visibility rule. A pin's effective visibility is the more
+// restrictive of its own visibility and its group's (see
+// PinGroupPolicy.effectiveVisibility), so a pin in a private group never
+// leaves the vault even if the pin itself is marked exportable.
+@Serializable
+data class PinGroup(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val tags: List<String> = emptyList(),
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT,
+    val isVisible: Boolean = true,
+    val colorArgb: Int? = null,
+    val createdAtUtc: Long,
+    val updatedAtUtc: Long
 )
+
+object PinGroupPolicy {
+    const val MAX_NAME_CHARS = 256
+    const val MAX_DESCRIPTION_CHARS = 4096
+    const val MAX_TAGS = 32
+    const val MAX_TAG_CHARS = 64
+
+    fun forStorage(group: PinGroup): PinGroup {
+        require(group.id.isNotBlank() && group.name.isNotBlank()) { "Pin group ID and name are required" }
+        require(group.name.length <= MAX_NAME_CHARS) { "Pin group name exceeds $MAX_NAME_CHARS characters" }
+        require(group.description.length <= MAX_DESCRIPTION_CHARS) { "Pin group description exceeds $MAX_DESCRIPTION_CHARS characters" }
+        require(group.tags.size <= MAX_TAGS) { "Pin group exceeds $MAX_TAGS tags" }
+        require(group.tags.all { it.isNotBlank() && it.length <= MAX_TAG_CHARS }) {
+            "Pin group tags must be non-blank and at most $MAX_TAG_CHARS characters"
+        }
+        require(group.createdAtUtc >= 0 && group.updatedAtUtc >= group.createdAtUtc)
+        return group.copy(tags = group.tags.map { it.trim() }.distinct().sorted())
+    }
+
+    // The group's rule caps the pin: the more restrictive visibility wins.
+    // A dangling groupId (no such group) leaves the pin's own visibility.
+    fun effectiveVisibility(pin: VaultPin, group: PinGroup?): PinVisibility {
+        if (group == null || pin.groupId != group.id) return pin.visibility
+        return if (pin.visibility.ordinal <= group.visibility.ordinal) pin.visibility else group.visibility
+    }
+
+    fun attach(pin: VaultPin, group: PinGroup): VaultPin {
+        require(group.id.isNotBlank()) { "Pin group ID is required" }
+        require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
+            "Secret fishing spots may only join private groups"
+        }
+        return pin.copy().also { it.groupId = group.id }
+    }
+
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
+
+    fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
+        require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
+        return attach(pin, newGroup)
+    }
+}
 
 @Entity(
     tableName = "field_journal_entries",
@@ -145,8 +228,18 @@ class VaultConverters {
 }
 
 object VaultPolicy {
+    // M6: title/notes length caps, sized under the 64 KiB mesh packet cap
+    // (CanonicalCbor.MAX_PACKET_BYTES = 65,536) with headroom. Worst case a
+    // char is 4 bytes in UTF-8, so a maxed-out pin carries at most ~1 KiB of
+    // title and ~16 KiB of notes, leaving room for the remaining pin fields
+    // and CBOR framing instead of storing fine and failing at send time.
+    const val MAX_TITLE_CHARS = 256
+    const val MAX_NOTES_CHARS = 4096
+
     fun forStorage(pin: VaultPin): VaultPin {
         require(pin.id.isNotBlank() && pin.title.isNotBlank()) { "Pin ID and title are required" }
+        require(pin.title.length <= MAX_TITLE_CHARS) { "Pin title exceeds $MAX_TITLE_CHARS characters" }
+        require(pin.notes.length <= MAX_NOTES_CHARS) { "Pin notes exceed $MAX_NOTES_CHARS characters" }
         require(pin.lat.isFinite() && pin.lat in -90.0..90.0) { "Invalid latitude" }
         require(pin.lon.isFinite() && pin.lon in -180.0..180.0) { "Invalid longitude" }
         require(pin.altitudeM == null || pin.altitudeM.isFinite())
@@ -155,7 +248,7 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT)
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
         } else pin
     }
 

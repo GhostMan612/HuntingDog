@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="track_recording">Track recording</string>
+    <string name="track_recording_stop_and_save">Stop and save</string>
+    <string name="track_recording_nothing_to_save">Nothing to save yet</string>
+    <string name="track_recording_location_unknown_title">Current location unknown</string>
+    <string name="track_recording_location_unknown_text">Turn on GPS to keep recording your track</string>
+    <string name="track_recording_try_again">Try again</string>
+</resources>

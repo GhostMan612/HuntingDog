@@ -94,30 +94,14 @@ class SpatialVaultTest {
         }
     }
 
-    @Test fun versionOneMigrationRetainsPinsJournalAndSecretGuards() = runBlocking {
-        val name = "migration_${UUID.randomUUID()}.db"
-        VaultDatabase.open(context, name).useVault { db ->
-            db.dao().insertPin(pin("retained").copy(type = PinType.SECRET_FISHING_SPOT))
-            db.dao().insertJournal(JournalEntry("entry", "Retained", "Private content", 1))
-            db.openHelper.writableDatabase.execSQL("DROP TABLE breadcrumb_tracks")
-            // v1 had no tombstone columns (Plan D, vault v5); a genuine v1
-            // forge drops them so Migration(4,5) can add them back.
-            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
-            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
-            db.openHelper.writableDatabase.execSQL("PRAGMA user_version=1")
-            db.openHelper.writableDatabase.execSQL("UPDATE room_master_table SET identity_hash='df168f7f1061db8ca7a872767377fd2e' WHERE id=42")
-        }
-        VaultDatabase.open(context, name).useVault { db ->
-            assertEquals("retained", db.dao().pins().single().id)
-            assertEquals("Private content", db.dao().journal().single().body)
-            assertTrue(db.dao().observeTracks().first().isEmpty())
-            try {
-                db.openHelper.writableDatabase.execSQL("UPDATE tactical_pins SET visibility='EXPORTABLE'")
-                fail("Migration removed secret visibility guard")
-            } catch (_: Exception) { }
-            assertEquals(PinVisibility.PRIVATE_VAULT, db.dao().pins().single().visibility)
-        }
-    }
+    // NOTE (Plan B, P3-c): the old versionOneMigrationRetainsPinsJournalAndSecretGuards
+    // test was deleted, not moved. It forged "v1" by opening a current-version DB,
+    // dropping breadcrumb_tracks and setting PRAGMA user_version=1, so the triggers
+    // were already present before the "migration" ran and the test could never prove
+    // Migration(1, 2) installs them. The genuine replacement is
+    // VaultMigrationDeviceTest.genuineVersionOneMigrationRetainsPinsJournalAndInstallsSecretGuards,
+    // which builds a real v1 database from the checked-in 1.json schema and opens
+    // it through VaultDatabase.open().
 
     // Plan D, A-P2-15: delete tombstones the row instead of hard-deleting it.
     // The row is retained in the table, but the UI flow, mesh export and
@@ -147,9 +131,10 @@ class SpatialVaultTest {
         }
     }
 
-    // Plan D, A-P2-15: Migration(4,5) adds the tombstone columns; existing
+    // Plan D, A-P2-15 (now Migration(5,6) after main's v5 delta journal):
+    // the chain adds the tombstone columns; existing
     // pins read back live (deleted = 0) and the tombstone works afterwards.
-    @Test fun versionFourMigrationToFiveAddsTombstoneColumns() = runBlocking {
+    @Test fun versionFourMigrationToSixAddsTombstoneColumns() = runBlocking {
         val name = "migration45_${UUID.randomUUID()}.db"
         VaultDatabase.open(context, name).useVault { db ->
             db.dao().insertPin(pin("retained"))

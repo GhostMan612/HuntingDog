@@ -93,4 +93,22 @@ object QrPinPackCodec {
 
     fun decodePacket(text: String, bearer: MeshBearer = MeshBearer.QR_OFFLINE): SignedMeshPacket =
         encode(decodeText(text), bearer)
+
+    /**
+     * QR invite support (REA auto-copy C5): a QR carries a fragment-secret
+     * invite link ([MeshInvite]) instead of a raw blob. The invite design
+     * is ported from @comapeo/core (MIT); see [MeshInvite] for attribution.
+     * The secret parameters live after the `#`, so they are never sent to
+     * any server when the link is opened.
+     */
+    fun encodeInviteText(invite: MeshInvitePayload, baseUrl: String = MeshInvite.DEFAULT_INVITE_PAGE): String =
+        MeshInvite.buildInviteUrl(invite, baseUrl)
+
+    fun decodeInviteText(text: String, nowMillis: Long = System.currentTimeMillis()): MeshInvitePayload =
+        MeshInvite.parseInviteUrl(text, nowMillis)
+
+    /** True when [text] parses as an invite link (fragment-secret URL),
+     * regardless of expiry — expiry is checked by [decodeInviteText]. */
+    fun isInviteText(text: String): Boolean =
+        runCatching { MeshInvite.parseInviteUrl(text.trim(), enforceExpiry = false) }.isSuccess
 }

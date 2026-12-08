@@ -92,11 +92,15 @@ internal data class MantleEnvelope(
 
 data class DecodedMantlePacket(val header: MantleEnvelopeHeader, val payload: MantlePayload)
 
+// Plan E (A-P3-15): `MantleAccessPolicy.canReceive()` was deleted here. It
+// always returned true, had zero callers, and §9 of
+// docs/RELEASE_AUDIT_v0_1_0.md falsely claimed WO-009 had deleted it. Receiving
+// is ungated by design (Free can receive and verify packets); only sending
+// requires the Pro feature. See the §9 Plan E correction note in that doc for
+// the zero-ref grep table re-run at 3602a6e.
 object MantleAccessPolicy {
     fun canSend(snapshot: EntitlementSnapshot): Boolean =
         snapshot.hasAccess(ProFeature.SOVEREIGN_MANTLE_MESH_SYNC)
-
-    fun canReceive(): Boolean = true
 }
 
 object MantlePacketCodec {
@@ -139,18 +143,29 @@ object MantlePacketCodec {
         )
         val plaintext = encodePayload(payload)
         val key = deriveKey(sender.agree(recipient.x25519PublicKey), header)
-        val ciphertext = aesEncrypt(key, nonce, aad(header), plaintext)
-        key.fill(0)
+        // P3-d: the derived key is zeroed in finally, mirroring decode().
+        // Previously fill(0) ran only on the success path, so a cipher
+        // failure inside aesEncrypt left the key in memory.
+        val ciphertext = try {
+            aesEncrypt(key, nonce, aad(header), plaintext)
+        } finally {
+            key.fill(0)
+        }
         val signature = sender.sign(signingInput(header, nonce, ciphertext))
         val envelope = MantleEnvelope(header, nonce.copyOf(), ciphertext, signature)
         return encodeEnvelope(envelope).also { require(it.size <= MAX_PACKET_BYTES) { "Mesh packet exceeds 64 KiB" } }
     }
 
+    // A-P3-29: the replay guard defaults ON (fail-closed). The old default
+    // `{ false }` silently accepted replays for any caller that forgot the
+    // check; the production receive path (MeshPacketGateway.receive) and the
+    // ledger read-back both already pass an explicit check, so only a caller
+    // with genuinely no ledger to consult may pass `{ false }`.
     fun decode(
         bytes: ByteArray,
         recipient: MeshIdentity,
         trustedPeers: Map<String, PeerTrust>,
-        isReplay: (String) -> Boolean = { false }
+        isReplay: (String) -> Boolean = { true }
     ): DecodedMantlePacket {
         val envelope = decodeEnvelope(bytes)
         val header = envelope.header
@@ -394,19 +409,27 @@ object MantlePacketCodec {
         )))
 
     private fun deriveKey(sharedSecret: ByteArray, header: MantleEnvelopeHeader): ByteArray {
-        val packetId = MeshKeyMaterial.unhex(header.packetId.replace("-", ""))
-        val saltDigest = MessageDigest.getInstance("SHA-256").apply {
-            update("huntingdog.mantle.v1".toByteArray(Charsets.UTF_8))
-            update(packetId)
-            update(MeshKeyMaterial.unhex(header.senderPeerId))
-            update(MeshKeyMaterial.unhex(header.recipientPeerId))
-            update(header.packetType.ordinal.toByte())
-        }.digest()
-        val prk = hmacSha256(saltDigest, sharedSecret)
-        val info = "HuntingDog Mantle AES-256-GCM v1".toByteArray(Charsets.UTF_8)
-        val okm = hmacSha256(prk, info + 1.toByte())
-        prk.fill(0)
-        return okm
+        // P3-d: the X25519 shared secret is zeroed in finally, on the success
+        // path and on every failure path (e.g. a malformed header). This
+        // covers both call sites (encode and decode) at once; the secret
+        // originates in MeshKeyMaterial.agree() and is retained nowhere else.
+        try {
+            val packetId = MeshKeyMaterial.unhex(header.packetId.replace("-", ""))
+            val saltDigest = MessageDigest.getInstance("SHA-256").apply {
+                update("huntingdog.mantle.v1".toByteArray(Charsets.UTF_8))
+                update(packetId)
+                update(MeshKeyMaterial.unhex(header.senderPeerId))
+                update(MeshKeyMaterial.unhex(header.recipientPeerId))
+                update(header.packetType.ordinal.toByte())
+            }.digest()
+            val prk = hmacSha256(saltDigest, sharedSecret)
+            val info = "HuntingDog Mantle AES-256-GCM v1".toByteArray(Charsets.UTF_8)
+            val okm = hmacSha256(prk, info + 1.toByte())
+            prk.fill(0)
+            return okm
+        } finally {
+            sharedSecret.fill(0)
+        }
     }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =

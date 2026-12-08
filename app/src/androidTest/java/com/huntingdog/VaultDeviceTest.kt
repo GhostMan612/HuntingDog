@@ -100,10 +100,11 @@ class VaultDeviceTest {
         AndroidAtlas.open(context).use {
             assertEquals(7, it.regulations().size)
             assertEquals(2, it.publicLands().size)
-            assertEquals(4, it.survivalGuides().size)
-            for (term in listOf("tourniquet", "hypothermia", "purification")) {
+            assertEquals(14, it.survivalGuides().size)
+            for (term in listOf("tourniquet", "purification")) {
                 assertEquals(1, it.survivalGuides(term).size)
             }
+            assertTrue(it.survivalGuides("hypothermia").map { guide -> guide.id }.contains("surv-hypothermia"))
             assertTrue(it.regulations().all { rule -> rule.statusLabel == "Verify with MN DNR" })
         }
     }

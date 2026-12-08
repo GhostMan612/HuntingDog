@@ -12,6 +12,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.huntingdog.BuildConfig
 import com.huntingdog.data.atlas.AndroidAtlas
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.PublicLand
@@ -23,9 +24,19 @@ import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.core.vault.TransferJournal
+import com.huntingdog.core.vault.TransferPersona
+import com.huntingdog.core.vault.TransferPin
+import com.huntingdog.core.vault.TransferPoint
+import com.huntingdog.core.vault.TransferTrack
+import com.huntingdog.core.vault.VaultTransferCodec
+import com.huntingdog.core.vault.VaultTransferException
+import com.huntingdog.core.vault.VaultTransferPayload
+import java.io.ByteArrayOutputStream
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.core.HeavyTransferGuard
 import com.huntingdog.core.mesh.AndroidMeshIdentityStore
 import com.huntingdog.core.mesh.AndroidMeshTransport
 import com.huntingdog.core.mesh.DiscoveredMeshPeer
@@ -51,6 +62,7 @@ import com.huntingdog.core.recon.ReconAircraftBridge
 import com.huntingdog.core.recon.ReconComplianceGate
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.entitlement.EditionEntitlementProvider
+import com.huntingdog.core.entitlement.createEntitlementRepository
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
 import com.huntingdog.core.map.GeoCoordinate
@@ -61,12 +73,16 @@ import com.huntingdog.core.map.readBytesBounded
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.core.sensors.FieldSensorRepository
 import java.io.File
+import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +108,13 @@ data class FieldState(
     val tracks: List<BreadcrumbTrack> = emptyList(),
     val mapPacks: List<OfflineMapPack> = emptyList(),
     val orphanedMapFiles: List<String> = emptyList(),
+    // J1: corrupt .pack.json registrations, listed in Map Tools alongside the
+    // orphaned data files so they can be removed instead of lingering.
+    val corruptPackFiles: List<String> = emptyList(),
+    val mapPacksError: String? = null,
+    val selectedMapPackId: String? = null,
+    val windText: String = "",
+    val uiPreferencesError: String? = null,
     val droneMissions: List<ReconMissionPlan> = emptyList(),
     val activeReconMissionId: String? = null,
     val reconAccess: Boolean = false,
@@ -128,9 +151,15 @@ internal class SerialPacketProcessor(
     fun tryOffer(text: String): Boolean = channel.trySend(text).isSuccess
 
     fun stop() {
+        // A-P3-14: stop() used to close the channel AND cancel the consumer
+        // job, discarding any packets still queued (up to 64) without
+        // processing. Closing a channel does not discard buffered elements —
+        // the consumer loop drains them — so stop() now only closes the
+        // channel and lets the job finish draining. The only caller is
+        // onCleared() (VM teardown), where viewModelScope cancellation bounds
+        // the drain, so packets still queued at teardown may still be lost;
+        // that residual loss is documented here instead of silent.
         channel.close()
-        job?.cancel()
-        job = null
     }
 }
 
@@ -143,25 +172,45 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var database: VaultDatabase? = null
     private var vault: VaultRepository? = null
     private var searchJob: Job? = null
-    private val entitlement = EditionEntitlementProvider()
+    private val entitlement = createEntitlementRepository(application)
     val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
         { entitlement.snapshot.value }, AndroidMapPackInspector::inspect)
     private val mindMutable = MutableStateFlow(HoundMindState())
     val mind = mindMutable.asStateFlow()
     private val personas = PersonaStore(File(application.noBackupFilesDir, "persona"))
-    private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess)
+    // Plan E (A-P2-18): the model store knows the edition so the Pro flavour
+    // can refuse non-commercial weight licences at download time.
+    private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess,
+        isProEdition = { BuildConfig.IS_PRO_EDITION })
+    // Shared GGUF store (spec §2 D1–D3, §10): one SAF folder `.Sovereign_GGUFs`
+    // inside a user-picked parent, shared with the other Sovereign apps. The
+    // loader is wired into the engine with the SAME runtime instance the
+    // legacy path uses, so switching between a private-dir model and a shared
+    // model never loads two runtimes and never leaks an fd. No app-private
+    // download path exists anywhere in this module (spec §10).
+    private val llamaRuntime = NativeLlamaRuntime()
+    private val sharedStore = SharedGgufStore(application)
+    private val sharedLoader = SharedGgufLoader.create(application, sharedStore, llamaRuntime)
+    private val sharedMigration = SharedGgufMigration.create(application, sharedStore)
+    /** Running "Verify installed models" job (Part C): cancellable; a
+     * cancelled run leaves prior per-file results untouched. */
+    private var verifyJob: Job? = null
+    /** Running shared-folder download job (Part D): cancellable; a
+     * cancelled download leaves no partial file in the shared folder. */
+    private var sharedDownloadJob: Job? = null
+    private val sharedDownloader = SharedGgufDownloader.create(application, sharedStore)
     private var manualWind: Double? = null
     private val tools = HoundToolRouter(
         { checkNotNull(atlas) { "Reference pack unavailable. Verify with MN DNR." } },
         { checkNotNull(vault) { "Encrypted vault unavailable" } },
         { entitlement.snapshot.value }, ::houndToolContext, ::rememberHoundPreference
     )
-    private val hound = LocalHoundAiEngine(NativeLlamaRuntime(), tools, personas, { path ->
+    private val hound = LocalHoundAiEngine(llamaRuntime, tools, personas, { path ->
         val spec = modelStore.installed().single { File(path).name == it.filename }
         require(modelStore.verifiedFile(spec).canonicalPath == File(path).canonicalPath)
         require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
         spec
-    })
+    }, sharedLoader = sharedLoader)
     val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
     private val meshMutable = MutableStateFlow(MeshUiState())
     val mesh = meshMutable.asStateFlow()
@@ -208,6 +257,11 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            entitlement.billingUi.collect { billing ->
+                mindMutable.update { it.copy(billingUi = billing) }
+            }
+        }
+        viewModelScope.launch {
             entitlement.snapshot.collect { snapshot ->
                 val access = snapshot.hasAccess(ProFeature.HOUND_AI_AND_VOICE_ORB)
                 if (!access) voice.stop()
@@ -223,7 +277,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 meshIdentity = withContext(Dispatchers.IO) {
-                    AndroidMeshIdentityStore(application).loadOrCreate("Hunting Dog device")
+                    // G4: the mesh display name was hardcoded. It now comes
+                    // from UiPreferences (settings UI); it applies at identity
+                    // creation — an existing identity keeps its stored name
+                    // (loadOrCreate returns the stored identity as-is).
+                    val displayName = UiPreferences.load(application.noBackupFilesDir).meshDisplayName
+                    AndroidMeshIdentityStore(application).loadOrCreate(displayName)
                 }
                 refreshMeshIdentityState()
                 meshMutable.update {
@@ -270,17 +329,31 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val saved = withContext(Dispatchers.IO) { personas.read() }
                 val models = withContext(Dispatchers.IO) { modelStore.installed() }
+                val sharedStatus = withContext(Dispatchers.IO) { sharedGgufStatus() }
                 mindMutable.update { it.copy(ready = true, persona = saved, models = models,
+                    sharedGgufDir = sharedStatus.first, sharedGgufFiles = sharedStatus.second,
                     advice = HardwareTierAdvisor.advise(houndHardware()).reason) }
             } catch (_: Exception) {
                 mindMutable.update { it.copy(message = "Persona storage unavailable; no files were reset.") }
             }
         }
         viewModelScope.launch {
-            val packState = withContext(Dispatchers.IO) {
-                mapPacks.availablePacks() to mapPacks.orphanedPackFiles().map { it.name }
+            try {
+                val packState = withContext(Dispatchers.IO) {
+                    Triple(
+                        mapPacks.availablePacks(),
+                        mapPacks.orphanedPackFiles().map { it.name },
+                        mapPacks.corruptPackRegistrations().map { it.name }
+                    )
+                }
+                mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second, corruptPackFiles = packState.third, mapPacksError = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                mutable.update {
+                    it.copy(mapPacksError = "Offline pack list unavailable: ${failure.message?.take(160) ?: "unknown error"}. Vault pins were not changed.")
+                }
             }
-            mutable.update { it.copy(mapPacks = packState.first, orphanedMapFiles = packState.second) }
         }
         viewModelScope.launch {
             try {
@@ -316,7 +389,23 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 launch { repository.pins.collect { pins -> mutable.update { it.copy(pins = pins) } } }
                 launch { repository.journal.collect { journal -> mutable.update { it.copy(journal = journal) } } }
                 launch { repository.tracks.collect { tracks -> mutable.update { it.copy(tracks = tracks) } } }
-                launch { repository.meshPeers.collect { peers -> meshMutable.update { it.copy(peers = peers) } } }
+                launch {
+                    repository.meshPeers.collect { peers ->
+                        meshMutable.update { state ->
+                            // Plan A (A-P2-13): peer selection lives here, not in a
+                            // remember(state.peers) in the sheet. Initialise once to
+                            // the first peer; fall back to the first peer only when
+                            // the selected id disappears from the list.
+                            val selected = when {
+                                peers.isEmpty() -> ""
+                                state.selectedPeerId.isBlank() -> peers.first().peerId
+                                peers.none { it.peerId == state.selectedPeerId } -> peers.first().peerId
+                                else -> state.selectedPeerId
+                            }
+                            state.copy(peers = peers, selectedPeerId = selected)
+                        }
+                    }
+                }
                 launch {
                     repository.droneMissions.collect { missions ->
                         mutable.update { current ->
@@ -353,7 +442,22 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         return HoundToolContext(position, manualWind)
     }
 
-    fun setHoundWind(value: String) { manualWind = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..<360.0 } }
+    fun setHoundWind(value: String) {
+        manualWind = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..<360.0 }
+        mutable.update { it.copy(windText = value) }
+    }
+
+    fun selectMapPack(id: String?) {
+        mutable.update { it.copy(selectedMapPackId = id) }
+    }
+
+    fun reportVaultNotReady() {
+        mutable.update { it.copy(actionError = VAULT_OPENING_MESSAGE) }
+    }
+
+    fun reportUiPreferencesSaveFailure(message: String) {
+        mutable.update { it.copy(uiPreferencesError = "Interface preferences could not be saved: $message. Theme choices apply until the app restarts.") }
+    }
 
     fun setHoundForeground(active: Boolean) {
         voice.setForeground(active)
@@ -388,23 +492,203 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         refreshHoundModels()
     }
 
-    fun downloadHoundModel(address: String, sha256: String, expectedSize: String) = houndAction {
-        val spec = houndModelSpec(sha256, expectedSize)
+    // Plan E (A-P2-18): downloads carry the publisher's weight licence. The
+    // UI requires a named licence; the store refuses a non-commercial licence
+    // in the Pro flavour before any connection is opened. Local import keeps
+    // the UNKNOWN default: it is a user-supplied file, not a download, and
+    // carries no licence claim.
+    fun downloadHoundModel(address: String, sha256: String, expectedSize: String, weightLicense: String, commercialOk: Boolean) = houndAction {
+        val spec = houndModelSpec(sha256, expectedSize, weightLicense, commercialOk)
         runInterruptible {
             modelStore.download(spec, address) { progress -> mindMutable.update { it.copy(transfer = progress) } }
         }
         refreshHoundModels()
     }
 
-    private fun houndModelSpec(sha256: String, size: String): GgufModelSpec {
+    private fun houndModelSpec(sha256: String, size: String, weightLicense: String = "UNKNOWN", commercialOk: Boolean = false): GgufModelSpec {
         val bytes = size.toLong()
         val advice = HardwareTierAdvisor.advise(houndHardware(), bytes)
-        return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim())
+        return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim(), weightLicense.trim(), commercialOk)
+    }
+
+    // DRIFT-1 fix: the shared-folder display comes from the shared store's
+    // SAF scan, never from a java.io.File path. The old root-path folder
+    // reference is gone: the folder is resolved by document ID (spec D10) and the file list is the SAF enumeration
+    // (names + sizes, no hashing at launch — the hashing scan stays behind
+    // refreshSharedStore on the Model screen). The display name is
+    // "<parent>/.Sovereign_GGUFs" (e.g. "Documents/.Sovereign_GGUFs").
+    private fun sharedGgufStatus(): Pair<String, List<String>> {
+        val folder = runCatching { sharedStore.storeFolder() }.getOrNull()
+        val parentName = runCatching { sharedStore.parentFolder()?.name }.getOrNull()
+        val dir = when {
+            folder == null -> ""
+            parentName.isNullOrBlank() -> folder.name ?: ""
+            else -> "$parentName/${folder.name ?: SHARED_GGUF_FOLDER_NAME}"
+        }
+        val files = runCatching { sharedStore.enumerate() }.getOrDefault(emptyList())
+            .sortedBy { it.name.lowercase() }
+            .map { "${it.name} (${it.sizeBytes} bytes)" }
+        return dir to files
+    }
+
+    fun startFreeTrial() {
+        entitlement.startTrial()
+    }
+
+    fun purchasePro(host: Any) {
+        entitlement.purchase(host)
+    }
+
+    fun restorePurchases() {
+        entitlement.restorePurchases()
     }
 
     private fun refreshHoundModels() {
-        mindMutable.update { it.copy(models = modelStore.installed(), transfer = null,
-            message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) { sharedGgufStatus() }
+            val models = withContext(Dispatchers.IO) { modelStore.installed() }
+            mindMutable.update { it.copy(models = models, transfer = null,
+                sharedGgufDir = status.first, sharedGgufFiles = status.second,
+                message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
+        }
+    }
+
+    fun exportVaultTransfer(passphrase: CharArray, uri: Uri) {
+        if (mindMutable.value.busy) {
+            passphrase.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
+                    val pins = dao.pins()
+                    val tracks = dao.observeTracks().first()
+                    val journal = dao.journal()
+                    val persona = personas.read()
+                    val payload = VaultTransferPayload(
+                        formatVersion = VaultTransferCodec.FORMAT_VERSION,
+                        exportedAtUtc = System.currentTimeMillis(),
+                        sourceEdition = if (BuildConfig.IS_PRO_EDITION) "pro" else "free",
+                        itemCounts = mapOf(
+                            "pins" to pins.size,
+                            "tracks" to tracks.size,
+                            "journal" to journal.size
+                        ),
+                        pins = pins.map { it.toTransferPin() },
+                        tracks = tracks.map { it.toTransferTrack() },
+                        journal = journal.map { it.toTransferJournal() },
+                        persona = TransferPersona(persona.soul, persona.intent, persona.memory)
+                    )
+                    VaultTransferCodec.encrypt(passphrase, VaultTransferCodec.encodePayload(payload))
+                }
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(bytes)
+                    } ?: throw IllegalStateException("Could not open the export destination.")
+                }
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Encrypted vault exported (${bytes.size} bytes). Keep the passphrase safe — it cannot be recovered."
+                    )
+                }
+            } catch (failure: VaultTransferException) {
+                mindMutable.update {
+                    it.copy(busy = false, transferMessage = failure.message ?: "Vault export failed.")
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(busy = false, transferMessage = "Vault export failed. No unencrypted copy was written.")
+                }
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        }
+    }
+
+    fun importVaultTransfer(uri: Uri, passphrase: CharArray) {
+        if (mindMutable.value.busy) {
+            passphrase.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    val bytes = readTransferBytesCapped(uri)
+                    VaultTransferCodec.decrypt(passphrase, bytes).getOrThrow()
+                }
+                val counts = withContext(Dispatchers.IO) {
+                    checkNotNull(vault) { "Encrypted vault is still opening." }
+                        .importVaultTransfer(payload)
+                }
+                var personaNote = "Persona unchanged."
+                val transferPersona = payload.persona
+                if (transferPersona != null) {
+                    try {
+                        val applied = withContext(Dispatchers.IO) {
+                            hound.applyPersona(
+                                PersonaStack(
+                                    transferPersona.soul,
+                                    transferPersona.intent,
+                                    transferPersona.memory
+                                )
+                            )
+                        }
+                        mindMutable.update {
+                            it.copy(persona = applied.stack, shortened = applied.shortened)
+                        }
+                        personaNote = "Persona applied."
+                    } catch (_: Exception) {
+                        personaNote = "Persona not applied (Hound access required)."
+                    }
+                }
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Imported ${counts.pins} pins, ${counts.tracks} tracks, " +
+                            "${counts.journal} journal entries. $personaNote " +
+                            "Skipped ${counts.skippedRetypes} secret-pin reclassification(s)."
+                    )
+                }
+            } catch (failure: VaultTransferException) {
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Import failed: ${failure.message} No vault data was changed."
+                    )
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(
+                        busy = false,
+                        transferMessage = "Import failed: the file could not be verified. No vault data was changed."
+                    )
+                }
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        }
+    }
+
+    private fun readTransferBytesCapped(uri: Uri): ByteArray {
+        val input = getApplication<Application>().contentResolver.openInputStream(uri)
+            ?: throw VaultTransferException.CorruptEnvelope("Transfer file could not be opened.")
+        input.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                if (output.size() > VaultTransferCodec.MAX_ENVELOPE_BYTES) {
+                    throw VaultTransferException.Oversized()
+                }
+            }
+            return output.toByteArray()
+        }
     }
 
     fun loadHoundModel(spec: GgufModelSpec) = houndAction {
@@ -413,6 +697,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update {
             it.copy(
                 loadedModel = spec.filename,
+                sharedLoadedModel = null,
                 nativeTokenizer = true,
                 message = "Native model loaded with context ${spec.tier.contextTokens}."
             )
@@ -424,6 +709,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update {
             it.copy(
                 loadedModel = null,
+                sharedLoadedModel = null,
                 nativeTokenizer = false,
                 message = "Native model unloaded. Persona and encrypted vault were retained."
             )
@@ -444,6 +730,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         models = models,
                         loadedModel = null,
+                        sharedLoadedModel = null,
                         nativeTokenizer = false,
                         message = "Model removed. Persona and encrypted vault were retained."
                     )
@@ -459,6 +746,749 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // ---- Shared GGUF store (spec §10/§11, finish step) ----
+
+    /**
+     * Refreshes the shared-store section: grant state, parent display name,
+     * scan, suggestion, and the one-time migration prompt. Called on first
+     * Model screen visit, on Rescan, and after adopting a folder. The scan
+     * stream-hashes unindexed files (spec §5), so it runs on IO and is never
+     * run at app launch — only when the Model screen is actually visited.
+     * The migration prompt is surfaced only while a grant is held: without
+     * a shared folder there is nowhere to move a legacy model to, and
+     * [SharedGgufMigration.execute] would fail every move with the original
+     * kept. Only the shared fields are replaced, so a message set by another
+     * action is never clobbered by a late scan.
+     *
+     * Grant-recovery (spec D11) runs first: when app data was cleared but
+     * the OS still holds the persisted grant, it is recovered silently here
+     * instead of re-prompting. The rescan-rebuild (spec D12) runs when the
+     * scan found files the index has no entry for, or entries for files no
+     * longer on disk: the index is rebuilt from disk truth so a lost entry
+     * stays metadata, never a lost model.
+     */
+    fun refreshSharedStore() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                runCatching { sharedStore.recoverGrant() }
+                val hasGrant = sharedStore.hasGrant()
+                val grantLost = sharedStore.grantLost()
+                val folderName = if (hasGrant) {
+                    runCatching { sharedStore.parentFolder()?.name }.getOrNull()
+                } else {
+                    null
+                }
+                val models = if (hasGrant) {
+                    runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val hardware = houndHardware()
+                // Device-profile line for the recommendation card (Part B.2):
+                // the measured facts the suggestion rests on.
+                val profileLine = runCatching { SharedModelSuggester.deviceProfileLine(hardware) }.getOrNull()
+                val suggestion = if (hasGrant) {
+                    runCatching { SharedModelSuggester.suggest(hardware, models) }.getOrNull()
+                } else {
+                    null
+                }
+                // Missing-model scan (spec D14): the catalog diffed against
+                // the scan, with fit info per model from the suggester.
+                val missing = if (hasGrant) {
+                    SharedGgufStoreLogic.missingModels(SharedModelCatalog.entries, models) { entry ->
+                        SharedMissingFit(
+                            expectedRamBytes = SharedModelSuggester.estimatedRamBytes(entry.paramsB),
+                            fits = SharedModelSuggester.fitsDevice(hardware, entry.paramsB)
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                // Unverified models unknown to any catalog/index: loading one
+                // needs an explicit user confirmation naming the file and its
+                // hash (spec §11). Computed here so the UI never has to guess
+                // whether the loader will ask — it shows the dialog exactly
+                // for these files, and loads the rest directly.
+                val storedIndex = if (hasGrant) {
+                    runCatching { sharedStore.readIndex() }.getOrDefault(SharedModelsIndex())
+                } else {
+                    SharedModelsIndex()
+                }
+                val index = if (hasGrant && models.isNotEmpty()) {
+                    val indexMissesDisk = models.any { info ->
+                        SharedGgufIndex.isValidSha256(info.sha256) &&
+                            storedIndex.models.none { it.sha256.equals(info.sha256, ignoreCase = true) }
+                    } || storedIndex.models.any { entry ->
+                        models.none { it.file.equals(entry.file, ignoreCase = true) }
+                    }
+                    if (indexMissesDisk) {
+                        runCatching { sharedStore.rebuildIndex(models) }.getOrNull() ?: storedIndex
+                    } else {
+                        storedIndex
+                    }
+                } else {
+                    storedIndex
+                }
+                val unconfirmed = models
+                    .filter { info ->
+                        !info.verified &&
+                            SharedGgufLoaderLogic.expectedSha256(info, index, SharedModelCatalog.entries) == null &&
+                            SharedGgufIndex.isValidSha256(info.sha256)
+                    }
+                    .map { it.file }
+                    .toSet()
+                val plan = if (hasGrant) {
+                    runCatching { sharedMigration.pendingPlan() }.getOrNull()
+                        ?.takeIf { it.candidates.isNotEmpty() }
+                } else {
+                    null
+                }
+                SharedStoreSnapshot(grantLost, folderName, models, suggestion, missing, unconfirmed, plan, profileLine)
+            }
+            mindMutable.update {
+                it.copy(
+                    sharedFolderName = snapshot.folderName,
+                    sharedGrantLost = snapshot.grantLost,
+                    sharedModels = snapshot.models,
+                    sharedSuggestion = snapshot.suggestion,
+                    sharedMissingModels = snapshot.missingModels,
+                    sharedDeviceProfileLine = snapshot.profileLine,
+                    sharedUnconfirmedFiles = snapshot.unconfirmedFiles,
+                    sharedMigrationPlan = snapshot.plan
+                )
+            }
+        }
+    }
+
+    /**
+     * Adopts (or creates) `.Sovereign_GGUFs` under the picked parent tree
+     * (spec D2/§10): persists the grant and stores the tree URI. A null
+     * result means a same-named file blocks the folder or creation failed —
+     * surfaced as a message, never guessed around. The previous grant is
+     * left held: the stored URI is overwritten, and releasing the old
+     * permission could surprise a user who switches back.
+     */
+    fun adoptSharedStore(treeUri: Uri) = houndAction {
+        val adopted = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.adoptOrCreateStore(treeUri) }.getOrNull()
+        }
+        if (adopted == null) {
+            mindMutable.update {
+                it.copy(message = "Could not create $SHARED_GGUF_FOLDER_NAME under the picked folder — a file with that name may already exist there. Pick a different parent.")
+            }
+            return@houndAction
+        }
+        refreshSharedStore()
+        mindMutable.update {
+            it.copy(message = "Shared model folder ready. Models in it are shared with your other Sovereign apps.")
+        }
+    }
+
+    /**
+     * Loads a shared model via the fd path (spec §8/D5). [confirmedSha256]
+     * is the hash the user already confirmed in the unknown-hash dialog, or
+     * null when no confirmation was needed (verified or catalog-known file):
+     * the confirmation lambda answers true only for that exact hash, so a
+     * file that changed between the scan and the load is never confirmed by
+     * accident. The dialog itself lives in the UI and is resolved BEFORE
+     * this call — never mid-call (Piece 2 KDoc). Context tokens come from
+     * the tier advised for this device and this file size, mirroring the
+     * legacy [houndModelSpec] path; a null tier refuses with its reason.
+     * After a successful load the scan is refreshed so the index write-back
+     * (verified_at) shows up as a verified model.
+     */
+    fun loadSharedModel(info: SharedModelInfo, confirmedSha256: String? = null) = houndAction {
+        val advice = HardwareTierAdvisor.advise(houndHardware(), info.bytes)
+        val tokens = requireNotNull(advice.tier) { advice.reason }.contextTokens
+        hound.loadSharedModel(info, tokens) { _, hash ->
+            confirmedSha256 != null && hash.equals(confirmedSha256, ignoreCase = true)
+        }.getOrThrow()
+        mindMutable.update {
+            it.copy(
+                loadedModel = null,
+                sharedLoadedModel = info.file,
+                nativeTokenizer = true,
+                message = "Shared model ${info.name} loaded from the shared folder (fd path, no private copy). Context $tokens tokens."
+            )
+        }
+        refreshSharedStore()
+    }
+
+    // ---- "Verify installed models" (Part C) ----
+
+    /**
+     * Verifies every installed model on demand (Part C.3): stream-hashes
+     * each `.gguf` once and compares file vs index, file vs catalog, and
+     * index vs catalog. Runs on IO, only from this action — never at app
+     * launch, mirroring [refreshSharedStore]'s constraint — with per-file
+     * progress and cancellation: cancelling leaves prior results untouched
+     * and no partial state behind. A lost grant stops the run cleanly and
+     * re-prompts (never silently skips files and reports success).
+     * Verified results write `verified_at` = now into the index (one
+     * atomic write at the end); unknown-hash results record the hash with
+     * a blank `verified_at`, so the next scan shows it without claiming
+     * the file is verified.
+     */
+    fun verifySharedModels() {
+        if (mindMutable.value.sharedVerifying) return
+        verifyJob = viewModelScope.launch {
+            mindMutable.update { it.copy(sharedVerifying = true, sharedVerifyProgress = "Verifying installed models…") }
+            try {
+                withContext(Dispatchers.IO) { runSharedVerification() }
+            } catch (cancelled: CancellationException) {
+                mindMutable.update {
+                    it.copy(message = "Verification cancelled — results so far are kept. Run \"Verify installed models\" again to finish.")
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                mindMutable.update {
+                    it.copy(message = "Verification failed: ${failure.message?.take(300) ?: "unavailable"}. Results so far are kept.")
+                }
+            } finally {
+                mindMutable.update { it.copy(sharedVerifying = false, sharedVerifyProgress = null) }
+            }
+        }
+    }
+
+    /** Cancels a running verification; prior per-file results are kept. */
+    fun cancelSharedVerification() {
+        verifyJob?.cancel()
+    }
+
+    private fun publishVerification(results: List<SharedVerificationResult>) {
+        mindMutable.update {
+            it.copy(sharedVerification = results.associateBy { result -> result.file })
+        }
+    }
+
+    private suspend fun runSharedVerification() {
+        // Called on Dispatchers.IO from verifySharedModels. StateFlow
+        // updates are thread-safe, so progress is published from here.
+        if (!sharedStore.hasGrant() || sharedStore.grantLost()) {
+            refreshSharedStore()
+            mindMutable.update {
+                it.copy(message = "Verification stopped: access to the shared model folder was lost. Pick the folder again to restore it.")
+            }
+            return
+        }
+        val models = runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+        val index = runCatching { sharedStore.readIndex() }.getOrDefault(SharedModelsIndex())
+        val filesByName = runCatching { sharedStore.enumerate() }.getOrDefault(emptyList())
+            .associateBy { it.name }
+        val results = mutableListOf<SharedVerificationResult>()
+        for ((position, info) in models.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (sharedStore.grantLost()) {
+                refreshSharedStore()
+                mindMutable.update {
+                    it.copy(message = "Verification stopped: access to the shared model folder was lost part-way through. Results so far are kept; pick the folder again to restore it.")
+                }
+                publishVerification(results)
+                return
+            }
+            mindMutable.update {
+                it.copy(sharedVerifyProgress = "Verifying ${position + 1} of ${models.size}: ${info.file}")
+            }
+            val hash = try {
+                filesByName[info.file]?.let { sharedStore.hashSharedFile(it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            results += SharedGgufVerifierLogic.verifyOne(info, hash, index, SharedModelCatalog.entries)
+            publishVerification(results)
+        }
+        val now = Instant.now().toString()
+        var updatedIndex = index
+        for (result in results) {
+            val info = models.firstOrNull { it.file == result.file } ?: continue
+            when (result.state) {
+                SharedVerificationState.VERIFIED -> {
+                    val sha = result.fileSha256 ?: continue
+                    updatedIndex = SharedGgufLoaderLogic.withVerifiedEntry(
+                        updatedIndex, info, sha, now, getApplication<Application>().packageName
+                    )
+                }
+                SharedVerificationState.UNVERIFIED -> {
+                    val sha = result.fileSha256 ?: continue
+                    updatedIndex = SharedGgufVerifierLogic.withRecordedHash(
+                        updatedIndex, info, sha, now, getApplication<Application>().packageName
+                    )
+                }
+                else -> Unit
+            }
+        }
+        runCatching { sharedStore.writeIndex(updatedIndex) }
+        val verified = results.count { it.state == SharedVerificationState.VERIFIED }
+        val failed = results.count { it.state == SharedVerificationState.FAILED }
+        val mismatched = results.count { it.state == SharedVerificationState.INDEX_CATALOG_MISMATCH }
+        mindMutable.update {
+            it.copy(
+                message = "Verification complete: $verified verified" +
+                    (if (failed > 0) ", $failed failed verification" else "") +
+                    (if (mismatched > 0) ", $mismatched index/catalog disagreement${if (mismatched > 1) "s" else ""}" else "") +
+                    " of ${results.size} model${if (results.size == 1) "" else "s"}."
+            )
+        }
+    }
+
+    /**
+     * Re-verifies one index/catalog disagreement against the catalog hash
+     * (Part C.3.2): hashes the file once more; on a match the index entry
+     * is updated to the catalog hash with `verified_at` = now, on a
+     * non-match the file is bad and falls through to the file-differs
+     * state. Never auto-resolves the disagreement silently.
+     */
+    fun reverifySharedModelAgainstCatalog(file: String) = houndAction {
+        val info = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.scan() }.getOrNull()?.firstOrNull { it.file == file }
+        } ?: return@houndAction
+        val index = withContext(Dispatchers.IO) { sharedStore.readIndex() }
+        val current = SharedGgufVerifierLogic.verifyOne(
+            info,
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    sharedStore.enumerate().firstOrNull { it.name == file }
+                        ?.let { sharedStore.hashSharedFile(it) }
+                }.getOrNull()
+            },
+            index,
+            SharedModelCatalog.entries
+        )
+        val catalogSha = current.catalogSha256
+        if (current.state != SharedVerificationState.INDEX_CATALOG_MISMATCH || catalogSha == null) {
+            mindMutable.update {
+                it.copy(message = "$file has no index/catalog disagreement to re-verify.")
+            }
+            return@houndAction
+        }
+        // Hash once more against the catalog hash, as the action promises.
+        val freshHash = withContext(Dispatchers.IO) {
+            runCatching {
+                sharedStore.enumerate().firstOrNull { it.name == file }
+                    ?.let { sharedStore.hashSharedFile(it) }
+            }.getOrNull()
+        }
+        val resolved = SharedGgufVerifierLogic.reverifyAgainstCatalog(current, freshHash)
+        if (resolved.state == SharedVerificationState.VERIFIED) {
+            withContext(Dispatchers.IO) {
+                val updated = SharedGgufLoaderLogic.withVerifiedEntry(
+                    sharedStore.readIndex(), info, catalogSha,
+                    Instant.now().toString(), getApplication<Application>().packageName
+                )
+                runCatching { sharedStore.writeIndex(updated) }
+            }
+        }
+        mindMutable.update {
+            it.copy(
+                sharedVerification = it.sharedVerification + (file to resolved),
+                message = when (resolved.state) {
+                    SharedVerificationState.VERIFIED ->
+                        "$file matches the catalog hash — the index entry was updated to it and verified."
+                    SharedVerificationState.FAILED ->
+                        "$file does not match the catalog hash — the file is bad and will not load. Delete it or re-download it."
+                    else ->
+                        "$file could not be hashed again — try Rescan, then re-verify."
+                }
+            )
+        }
+        refreshSharedStore()
+    }
+
+    /**
+     * Deletes one shared model file (Part C.3.2), with its index entry.
+     * Routes through the D13 lease guard like every other deletion: a
+     * live lease blocks with the leasing app named. The Part C dialog
+     * already asked once, so a non-blocked delete proceeds directly
+     * instead of raising the guard dialog a second time.
+     */
+    fun deleteSharedModel(file: String) = houndAction {
+        val scanned = mindMutable.value.sharedModels
+        val info = scanned.firstOrNull { it.file.equals(file, ignoreCase = true) }
+        if (info != null) {
+            when (val check = sharedStore.checkSharedDeletion(info, scanned)) {
+                is SharedDeletionCheck.BlockedByLease -> {
+                    mindMutable.update {
+                        it.copy(message = "$file was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. Delete is blocked until the lease goes stale (30 days without an open).")
+                    }
+                    return@houndAction
+                }
+                else -> Unit
+            }
+        }
+        val deleted = withContext(Dispatchers.IO) { sharedStore.deleteSharedFile(file) }
+        mindMutable.update {
+            it.copy(
+                sharedVerification = it.sharedVerification - file,
+                message = if (deleted) "Deleted $file from the shared folder."
+                else "Could not delete $file — it may already be gone."
+            )
+        }
+        refreshSharedStore()
+    }
+
+    // ---- Shared-folder download (Part D, spec §7) ----
+
+    /**
+     * Downloads a catalog model into the shared folder — the Part D §7
+     * transport behind the spec D14/D6 guards. Order: licence gate
+     * ([commercialOk] from the dialog; the Pro edition refuses without
+     * it, and a confirmed answer needs a recorded weight licence),
+     * tier/headroom check, D6 free-space gate (2× — the block message
+     * names the space needed and the space available), then the
+     * dedupe/collision decision (SHA-256: already present → adopt, no
+     * download; same-name different hash → surfaced, never silently
+     * overwritten), then the Part D downloader (Range resume onto a
+     * cache `.partial`, SHA-256 + GGUF magic verify, SAF copy-in, index
+     * upsert with `added_by`/`verified_at`). [replaceExisting] is the
+     * missing-model / re-download path, where the user already confirmed
+     * replacing the wrong file: the D13 lease check decides first, and
+     * a live lease still blocks the download. The [HeavyTransferGuard]
+     * single-flight applies; cancel leaves no partial file in the
+     * shared folder. Never auto-downloads: only the Model screen calls
+     * this, after the user's tap (and the licence dialog).
+     */
+    // B-minimum (DRIFT-2 / spec D-2): a user-supplied publisher URL +
+    // expected SHA-256 (+ size + licence) for an unpinned catalog entry
+    // (today: Qwen3.5-0.8B). The supplied values build the effective entry
+    // the licence gates, the tier/headroom + 2x free-space gates, the dedupe
+    // decision, and the downloader all run against — the hash is verified
+    // before copy-in (spec §7/D4) and a mismatch deletes the temp with no
+    // file landing in the folder. Nothing is ever invented: with no supplied
+    // values an unpinned entry still refuses (SharedDownloadDecision.Unpinned).
+    fun downloadSharedModel(
+        entry: SharedCatalogEntry,
+        commercialOk: Boolean = false,
+        replaceExisting: Boolean = false,
+        sourceUrl: String? = null,
+        expectedSha256: String? = null,
+        expectedBytes: Long? = null,
+        weightLicense: String? = null
+    ) {
+        if (mindMutable.value.sharedDownload != null) return
+        // User-supplied values (B-minimum): validate before any gate or
+        // network — a bad hash or non-HTTPS URL refuses here, never after
+        // bytes have moved. A blank supplied value falls back to the
+        // catalog entry, so the pinned path is unchanged.
+        val suppliedSha = expectedSha256?.trim()?.lowercase().orEmpty()
+        val suppliedUrl = sourceUrl?.trim().orEmpty()
+        val suppliedLicence = weightLicense?.trim().orEmpty()
+        if (expectedSha256 != null && !SharedGgufIndex.isValidSha256(suppliedSha)) {
+            mindMutable.update {
+                it.copy(message = "The expected SHA-256 for ${entry.name} must be 64 lowercase hex digits — the download was not started.")
+            }
+            return
+        }
+        if (sourceUrl != null && runCatching { GgufModelStore.requireHttps(suppliedUrl) }.isFailure) {
+            mindMutable.update {
+                it.copy(message = "The publisher URL for ${entry.name} must be a credential-free HTTPS URL — the download was not started.")
+            }
+            return
+        }
+        if (expectedBytes != null && expectedBytes < 8) {
+            mindMutable.update {
+                it.copy(message = "The expected size for ${entry.name} must be at least 8 bytes — the download was not started.")
+            }
+            return
+        }
+        val effectiveEntry = entry.copy(
+            sourceUrl = suppliedUrl.ifBlank { entry.sourceUrl },
+            expectedSha256 = suppliedSha.ifBlank { entry.expectedSha256 },
+            approxBytes = expectedBytes ?: entry.approxBytes,
+            weightLicense = suppliedLicence.ifBlank { entry.weightLicense }
+        )
+        // Licence gate (spec D14 — was the legacy core's require): the Pro
+        // edition refuses a download without the dialog's confirmation,
+        // and a confirmed answer needs a recorded weight licence.
+        if (BuildConfig.IS_PRO_EDITION && !commercialOk) {
+            mindMutable.update {
+                it.copy(message = "The Pro edition requires confirming the licence permits commercial use before downloading ${effectiveEntry.name}.")
+            }
+            return
+        }
+        if (commercialOk && (effectiveEntry.weightLicense.isBlank() || effectiveEntry.weightLicense == "UNKNOWN")) {
+            mindMutable.update {
+                it.copy(message = "Cannot confirm commercial use for ${effectiveEntry.name}: no weight licence is recorded for this model.")
+            }
+            return
+        }
+        try {
+            requireHoundAccess()
+        } catch (failure: Exception) {
+            mindMutable.update {
+                it.copy(message = "Hound operation rejected: ${failure.message?.take(300) ?: "unavailable"}. No vault reset.")
+            }
+            return
+        }
+        if (!HeavyTransferGuard.semaphore.tryAcquire()) {
+            mindMutable.update {
+                it.copy(message = "Another large transfer is already running; the shared download was rejected. Finish or cancel it first.")
+            }
+            return
+        }
+        sharedDownloadJob = viewModelScope.launch {
+            mindMutable.update {
+                it.copy(sharedDownload = SharedDownloadProgress(effectiveEntry.file, 0, effectiveEntry.approxBytes, "Queued"))
+            }
+            try {
+                val decision = withContext(Dispatchers.IO) {
+                    val hardware = houndHardware()
+                    // Tier/headroom check (Part D, mirroring loadSharedModel):
+                    // a model that cannot run on this device is refused
+                    // before any network opens.
+                    val advice = HardwareTierAdvisor.advise(hardware, effectiveEntry.approxBytes)
+                    if (advice.tier == null) {
+                        mindMutable.update { it.copy(message = "Download refused: ${advice.reason}") }
+                        return@withContext null
+                    }
+                    // Free-space gate (spec D6, 2×): temp + copy-in need
+                    // twice the model size free; the block names the numbers.
+                    when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, effectiveEntry.approxBytes)) {
+                        is SharedGgufStoreLogic.SharedDownloadSpaceCheck.Blocked -> {
+                            mindMutable.update {
+                                it.copy(message = "Not enough free space to download ${effectiveEntry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(effectiveEntry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
+                            }
+                            return@withContext null
+                        }
+                        SharedGgufStoreLogic.SharedDownloadSpaceCheck.Allowed -> Unit
+                    }
+                    val present = runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                    var decided = SharedGgufDownloaderLogic.decide(effectiveEntry, present)
+                    if (decided is SharedDownloadDecision.FilenameCollision && replaceExisting) {
+                        // Replace path (missing-model / re-download): the
+                        // user confirmed replacing the wrong file. The D13
+                        // lease check still decides — a live lease blocks.
+                        val existing = present.firstOrNull { it.file.equals(entry.file, ignoreCase = true) }
+                        if (existing != null) {
+                            when (val check = sharedStore.checkSharedDeletion(existing, present)) {
+                                is SharedDeletionCheck.BlockedByLease -> {
+                                    mindMutable.update {
+                                        it.copy(message = "${existing.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. The download is blocked until the lease goes stale (30 days without an open).")
+                                    }
+                                    return@withContext null
+                                }
+                                else -> Unit
+                            }
+                            // Clear the wrong file first: the copy-in
+                            // refuses when a same-name file exists.
+                            sharedStore.deleteSharedFile(existing.file)
+                        }
+                        decided = SharedDownloadDecision.NeedsDownload(effectiveEntry)
+                    }
+                    decided
+                } ?: return@launch
+                when (decision) {
+                    is SharedDownloadDecision.AlreadyPresent -> {
+                        mindMutable.update {
+                            it.copy(message = "${entry.name} is already in the shared folder (${decision.file}) — no download needed.")
+                        }
+                        refreshSharedStore()
+                    }
+                    is SharedDownloadDecision.FilenameCollision -> {
+                        mindMutable.update {
+                            it.copy(
+                                message = "A different file named ${decision.file} is already in the shared folder " +
+                                    "(SHA-256 ${decision.existingSha256.take(12)}…, expected ${decision.expectedSha256.take(12)}…). " +
+                                    "It was not overwritten — delete it first, then download again."
+                            )
+                        }
+                    }
+                    is SharedDownloadDecision.Unpinned -> {
+                        mindMutable.update {
+                            it.copy(message = "${effectiveEntry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Download it into the shared folder from the missing-models list with a URL and SHA-256 you verified.")
+                        }
+                    }
+                    is SharedDownloadDecision.NeedsDownload -> {
+                        downloadVerified(effectiveEntry)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                mindMutable.update {
+                    it.copy(message = "Download of ${effectiveEntry.name} cancelled — no partial file was left in the shared folder.")
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                mindMutable.update {
+                    it.copy(message = "Download of ${effectiveEntry.name} failed: ${failure.message?.take(300) ?: "unavailable"}")
+                }
+            } finally {
+                HeavyTransferGuard.semaphore.release()
+                mindMutable.update { it.copy(sharedDownload = null) }
+            }
+        }
+    }
+
+    /** Runs the Part D transport for a decided download, then refreshes. */
+    private suspend fun downloadVerified(entry: SharedCatalogEntry) {
+        withContext(Dispatchers.IO) {
+            sharedDownloader.download(
+                entry,
+                progress = { progress ->
+                    mindMutable.update {
+                        it.copy(
+                            sharedDownload = SharedDownloadProgress(
+                                entry.file, progress.receivedBytes, progress.contentLength, "Downloading"
+                            )
+                        )
+                    }
+                },
+                onPhase = { phase ->
+                    mindMutable.update {
+                        it.copy(
+                            sharedDownload = it.sharedDownload?.copy(phase = phase)
+                                ?: SharedDownloadProgress(entry.file, 0, entry.approxBytes, phase)
+                        )
+                    }
+                }
+            )
+        }
+        mindMutable.update {
+            it.copy(message = "Downloaded ${entry.name} into the shared folder and verified its SHA-256.")
+        }
+        refreshSharedStore()
+    }
+
+    private fun formatSharedDownloadBytes(bytes: Long): String = when {
+        bytes < 0 -> "unknown size"
+        bytes < 1024L * 1024 -> "$bytes bytes"
+        bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    /** Cancels a running shared-folder download; no partial file is left behind. */
+    fun cancelSharedDownload() {
+        sharedDownloadJob?.cancel()
+    }
+
+    /**
+     * Runs a decided migration plan (spec §9): [SharedGgufMigration.decide]
+     * then [execute]. A declined model is left alone and re-prompts only
+     * after an app update; a dismissed prompt records nothing and re-prompts
+     * on the next visit. Only the scan is refreshed afterwards — not the
+     * plan — so models left undecided do not pop the prompt back up
+     * immediately after Apply; they reappear on the next visit or Rescan.
+     */
+    fun runSharedMigration(plan: MigrationPlan, choices: Map<String, MigrationChoice>, moveAll: Boolean) = houndAction {
+        val decisions = sharedMigration.decide(plan, choices, moveAll)
+        val outcomes = sharedMigration.execute(plan, decisions)
+        mindMutable.update { it.copy(sharedMigrationResults = outcomes, sharedMigrationPlan = null) }
+        refreshSharedScanOnly()
+    }
+
+    /** Dismisses the migration prompt without recording any choice. */
+    fun dismissSharedMigration() {
+        mindMutable.update { it.copy(sharedMigrationPlan = null) }
+    }
+
+    /** Dismisses the migration results list. */
+    fun dismissSharedMigrationResults() {
+        mindMutable.update { it.copy(sharedMigrationResults = emptyList()) }
+    }
+
+    /**
+     * Starts the guarded shared-model delete (spec D13): runs the guard
+     * check against the current scan and raises the prompt it requires —
+     * a live lease names the leasing app, a sole copy names the file.
+     * Nothing is deleted here; the dialog's confirm calls [deleteSharedModel].
+     */
+    fun requestSharedDeletion(info: SharedModelInfo) = houndAction {
+        val scanned = mind.value.sharedModels
+        val check = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.checkSharedDeletion(info, scanned) }.getOrNull()
+        } ?: return@houndAction
+        mindMutable.update { it.copy(sharedDeletionPending = SharedDeletionPending(info, check)) }
+    }
+
+    /**
+     * Deletes the shared model after the user confirmed the D13 prompt.
+     * The file, its index entry, and its leases are removed; the scan is
+     * refreshed afterwards so the deletion shows up immediately.
+     */
+    fun deleteSharedModel(info: SharedModelInfo) = houndAction {
+        val deleted = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.deleteSharedFile(info.file) }.getOrDefault(false)
+        }
+        mindMutable.update {
+            it.copy(
+                sharedDeletionPending = null,
+                message = if (deleted) {
+                    "Deleted ${info.file} from the shared folder."
+                } else {
+                    "Could not delete ${info.file} — it may already be gone."
+                }
+            )
+        }
+        refreshSharedStore()
+    }
+
+    /** Dismisses the shared-model deletion prompt without deleting. */
+    fun dismissSharedDeletion() {
+        mindMutable.update { it.copy(sharedDeletionPending = null) }
+    }
+
+    /** Scan + suggestion + missing list + device-profile line only, without touching the migration prompt. */
+    private fun refreshSharedScanOnly() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val hasGrant = sharedStore.hasGrant()
+                val models = if (hasGrant) {
+                    runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val hardware = houndHardware()
+                val suggestion = if (hasGrant) {
+                    runCatching { SharedModelSuggester.suggest(hardware, models) }.getOrNull()
+                } else {
+                    null
+                }
+                // Missing-model scan (spec D14): kept in step with the scan
+                // here too, so a migrated model stops showing as missing.
+                val missing = if (hasGrant) {
+                    SharedGgufStoreLogic.missingModels(SharedModelCatalog.entries, models) { entry ->
+                        SharedMissingFit(
+                            expectedRamBytes = SharedModelSuggester.estimatedRamBytes(entry.paramsB),
+                            fits = SharedModelSuggester.fitsDevice(hardware, entry.paramsB)
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                // Device-profile line (Part B.2), same facts as the
+                // recommendation card in refreshSharedStore.
+                val profileLine = runCatching { SharedModelSuggester.deviceProfileLine(hardware) }.getOrNull()
+                ScanOnlySnapshot(models, suggestion, missing, profileLine)
+            }
+            mindMutable.update {
+                it.copy(
+                    sharedModels = snapshot.models,
+                    sharedSuggestion = snapshot.suggestion,
+                    sharedMissingModels = snapshot.missingModels,
+                    sharedDeviceProfileLine = snapshot.profileLine
+                )
+            }
+        }
+    }
+
+    private data class SharedStoreSnapshot(
+        val grantLost: Boolean,
+        val folderName: String?,
+        val models: List<SharedModelInfo>,
+        val suggestion: SharedSuggestion?,
+        val missingModels: List<SharedMissingModel>,
+        val unconfirmedFiles: Set<String>,
+        val plan: MigrationPlan?,
+        val profileLine: String? = null
+    )
+
+    private data class ScanOnlySnapshot(
+        val models: List<SharedModelInfo>,
+        val suggestion: SharedSuggestion?,
+        val missingModels: List<SharedMissingModel>,
+        val profileLine: String?
+    )
 
     fun setMeshForeground(active: Boolean) {
         meshTransport.setForeground(active)
@@ -571,6 +1601,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshMutable.update { it.copy(message = "Paired ${peer.displayName}. Fingerprint ${peer.fingerprint}.") }
     }
 
+    // Plan A (A-P2-13): the sheet calls this instead of keeping its own selection.
+    fun selectMeshPeer(peerId: String) {
+        if (meshMutable.value.peers.none { it.peerId == peerId }) return
+        meshMutable.update { it.copy(selectedPeerId = peerId) }
+    }
+
     fun createMeshText(peerId: String, text: String) = meshAction {
         val peer = meshPeer(peerId)
         createMeshBytes(meshService.create(TextMessagePayload(text.trim()), peer), peerId)
@@ -600,7 +1636,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 peer
             ),
-            peerId
+            peerId,
+            // Plan A (P1#1): the operation itself must say so when the SOS carries
+            // no coordinates — the adjacent sheet label alone was not enough.
+            note = if (hasFix) null else "This SOS pack carries no GPS coordinates — no fresh fix was available when it was created."
         )
     }
 
@@ -617,19 +1656,32 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun createMeshBytes(bytes: ByteArray, peerId: String) {
+    private fun createMeshBytes(bytes: ByteArray, peerId: String, note: String? = null) {
         pendingPack.create(bytes, peerId)
         meshMutable.update {
             it.copy(
                 generatedPack = QrPinPackCodec.encodeText(bytes),
                 generatedForPeerId = peerId,
-                message = "Encrypted signed packet created. Show/copy the QR pack text or send it by a discovered radio."
+                message = "Encrypted signed packet created. Show/copy the QR pack text or send it by a discovered radio." +
+                    (note?.let { " $it" } ?: "")
             )
         }
     }
 
-    fun receiveMeshPacket(text: String) = meshAction {
-        processIncomingPacket(text)
+    // Plan A (A-P1-2): manual/QR receive goes through the same serial
+    // incomingQueue as the radio path, instead of the meshAction busy-drop that
+    // silently discarded a pack scanned while any mesh operation was in flight.
+    // A full queue (64 deep) is the only drop left, and it says so.
+    fun receiveMeshPacket(text: String) {
+        if (!incomingQueue.tryOffer(text)) {
+            meshMutable.update {
+                it.copy(message = "Mesh receive is busy — try again. The packet was not recorded; nothing was reset.")
+            }
+            return
+        }
+        meshMutable.update {
+            it.copy(message = "Packet queued for verification. It will be recorded in the encrypted mesh ledger once verified.")
+        }
     }
 
     fun startMeshDiscovery(bearers: Set<MeshBearer>) {
@@ -677,6 +1729,14 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 generatedForPeerId = "",
                 message = "Packet handed to ${peer.bearer} for ${peer.label}."
             )
+        }
+        // G5: lastSeenUtc was only updated on receive. A successful send is
+        // contact too — record it best-effort so a failure here cannot rewrite
+        // the success message above.
+        try {
+            vault?.notePeerContact(header.recipientPeerId, System.currentTimeMillis())
+        } catch (_: Exception) {
+            Unit
         }
     }
 
@@ -746,7 +1806,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             try {
-                val repository = atlas ?: return@launch
+                // K2: the atlas-null early return was silent — a search with
+                // no loaded atlas looked like zero results. Say so.
+                val repository = atlas ?: run {
+                    mutable.update { it.copy(actionError = "Offline reference is unavailable — the atlas has not loaded. Survival guides were not searched.") }
+                    return@launch
+                }
                 val results = withContext(Dispatchers.IO) { repository.survivalGuides(text) }
                 mutable.update { it.copy(guides = results, actionError = null) }
             } catch (cancelled: CancellationException) {
@@ -758,7 +1823,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addJournal(title: String, body: String, onSaved: () -> Unit) = operation(onSaved) { repository ->
-        repository.addJournal(JournalEntry(UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis()))
+        // G1: journal telemetry/media columns were never populated — every
+        // entry was created bare. Fill the columns the VM can know: the last
+        // fix (only when fresh — a stale fix would mislabel the entry),
+        // barometer, manual wind direction, and moon phase. Wind speed and
+        // temperature have no source here and stay null; media import is not
+        // implemented (the repository rejects media claims).
+        val current = telemetry.value
+        val freshFix = current.fixAgeMs != null && current.fixAgeMs <= 120_000
+        repository.addJournal(
+            JournalEntry(
+                UUID.randomUUID().toString(), title.trim(), body.trim(), System.currentTimeMillis(),
+                lat = if (freshFix) current.latitude else null,
+                lon = if (freshFix) current.longitude else null,
+                barometerHpa = current.pressureHpa,
+                windDirDeg = mutable.value.windText.toDoubleOrNull(),
+                moonPhase = current.solunar?.moonPhaseName
+            )
+        )
     }
 
     fun addPin(title: String, lat: String, lon: String, secret: Boolean, onSaved: () -> Unit) =
@@ -826,6 +1908,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 mapPacks = mapPacks.availablePacks(),
                 orphanedMapFiles = mapPacks.orphanedPackFiles().map { file -> file.name },
                 notice = "Orphaned offline pack file removed."
+            )
+        }
+    }
+
+    // J1: remove a corrupt .pack.json registration (listed in Map Tools).
+    fun removeCorruptPackFile(name: String) = fileOperation {
+        check(mapPacks.removeCorruptPackRegistration(name)) { "Corrupt pack registration could not be removed" }
+        mutable.update {
+            it.copy(
+                mapPacks = mapPacks.availablePacks(),
+                corruptPackFiles = mapPacks.corruptPackRegistrations().map { file -> file.name },
+                notice = "Corrupt pack registration removed."
             )
         }
     }
@@ -928,7 +2022,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun operation(onSaved: () -> Unit = {}, action: suspend (VaultRepository) -> Unit) {
-        val repository = vault ?: return
+        val repository = vault ?: run {
+            mutable.update { it.copy(actionError = VAULT_OPENING_MESSAGE) }
+            return
+        }
         viewModelScope.launch {
             mutable.update { it.copy(busy = true) }
             try {
@@ -945,12 +2042,63 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    companion object {
+        const val VAULT_OPENING_MESSAGE = "Encrypted vault is still opening; try again in a moment"
+    }
+
     override fun onCleared() {
         voice.setForeground(false)
         meshTransport.setForeground(false)
+        // Plan C (A-P3-6): cancel the transport coroutine scope so no transport
+        // work outlives the ViewModel. close() also runs the synchronous radio
+        // teardown (the suspending stopDiscovery() cannot be awaited here).
+        meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
         database?.close()
         atlas?.close()
     }
 }
+
+private fun VaultPin.toTransferPin(): TransferPin = TransferPin(
+    id = id,
+    type = type.name,
+    title = title,
+    lat = lat,
+    lon = lon,
+    altitudeM = altitudeM,
+    facingBearingDeg = facingBearingDeg,
+    visibility = visibility.name,
+    trapCheckIntervalHours = trapCheckIntervalHours,
+    lastCheckedUtc = lastCheckedUtc,
+    notes = notes,
+    createdAtUtc = createdAtUtc,
+    updatedAtUtc = updatedAtUtc
+)
+
+private fun BreadcrumbTrack.toTransferTrack(): TransferTrack = TransferTrack(
+    id = id,
+    name = name,
+    points = points.map { TransferPoint(it.lat, it.lon, it.altitudeM, it.atUtc) },
+    startedAtUtc = startedAtUtc,
+    endedAtUtc = endedAtUtc,
+    visibility = visibility.name
+)
+
+private fun JournalEntry.toTransferJournal(): TransferJournal = TransferJournal(
+    id = id,
+    title = title,
+    body = body,
+    createdAtUtc = createdAtUtc,
+    pinId = pinId,
+    voiceTranscript = voiceTranscript,
+    lat = lat,
+    lon = lon,
+    barometerHpa = barometerHpa,
+    windDirDeg = windDirDeg,
+    windSpeedMps = windSpeedMps,
+    tempC = tempC,
+    moonPhase = moonPhase,
+    mediaRelPath = mediaRelPath,
+    exifStripped = exifStripped
+)

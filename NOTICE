@@ -1,0 +1,83 @@
+HuntingDog — Third-Party Notices
+
+This file lists the third-party software HuntingDog is built with and ships.
+The full inventory, with pinned versions, is THIRD_PARTY_LICENSES.md; the
+machine-readable record is manifests/third_party_dependencies.json, from
+which tools/generate_sbom.py can produce a CycloneDX SBOM. NOTE (T4-F2,
+8 Dec 2026): no SBOM is produced or checked in CI yet — the CI step that
+runs tools/generate_sbom.py is not wired into .github/workflows/ci.yml
+(a workflow change, not part of this inventory).
+
+This NOTICE is generated from that inventory (Plan E, A-P2-17). It is the
+equivalent of an AboutLibraries-generated NOTICE; no AboutLibraries
+integration was added.
+
+Apache License 2.0
+  Copyright the respective authors. Licensed under the Apache License,
+  Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+  Applies to: Android Gradle Plugin 9.1.1; Kotlin Gradle plugins 2.2.10;
+  Kotlin Symbol Processing 2.3.9; Compose BOM 2026.11.01 and the Compose
+  libraries it pins (ui, material3, material-icons-core, ui-tooling,
+  ui-test-junit4, ui-test-manifest); androidx.core:core-ktx 1.15.0;
+  androidx.activity:activity-compose 1.10.1;
+  androidx.lifecycle:lifecycle-runtime-compose 2.9.0;
+  androidx.lifecycle:lifecycle-viewmodel-compose 2.9.0;
+  org.jetbrains.kotlinx:kotlinx-serialization-json 1.8.0;
+  org.jetbrains.kotlinx:kotlinx-coroutines-android 1.10.1;
+  org.jetbrains.kotlinx:kotlinx-coroutines-test 1.10.1;
+  androidx.room:room-runtime 2.7.2; androidx.room:room-ktx 2.7.2;
+  androidx.room:room-compiler 2.7.2; androidx.documentfile:documentfile 1.0.1;
+  androidx.camera:camera-core 1.3.4;
+  androidx.camera:camera-camera2 1.3.4; androidx.camera:camera-lifecycle
+  1.3.4; androidx.camera:camera-view 1.3.4; com.google.zxing:core 3.5.3;
+  org.xerial:sqlite-jdbc 3.46.1.0; androidx.test:runner 1.6.2;
+  androidx.test.ext:junit 1.2.1.
+
+BSD 2-Clause License
+  Copyright (c) the MapLibre contributors. All rights reserved.
+  Applies to: org.maplibre.gl:android-sdk 11.8.0.
+
+BSD-style (SQLCipher Community Edition licence)
+  Copyright (c) Zetetic LLC. All rights reserved.
+  Applies to: net.zetetic:sqlcipher-android 4.21.0.
+
+Bouncy Castle licence (MIT-style)
+  Copyright (c) 2000-2025 The Legion of the Bouncy Castle Inc.
+  Applies to: org.bouncycastle:bcprov-jdk18on 1.81.
+
+MIT License
+  Copyright (c) the llama.cpp contributors. Permission is hereby granted,
+  free of charge, to any person obtaining a copy of this software and
+  associated documentation files (the "Software"), to deal in the Software
+  without restriction, including without limitation the rights to use, copy,
+  modify, merge, publish, distribute, sublicense, and/or sell copies of the
+  Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions: The above copyright notice and
+  this permission notice shall be included in all copies or substantial
+  portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT
+  WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+  THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+  LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+  OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+  WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  Applies to: llama.cpp, tag b8999 (native, fetched at build time).
+  Applies to: app/src/main/java/com/huntingdog/core/track/GpxLogger.kt
+  (vendored source from mikhail-angelov/2maps-and, master 9359cd2;
+  Copyright (c) 2025-2026 Mikhail Angelov).
+
+Eclipse Public License 1.0
+  Copyright the JUnit contributors. Licensed under the Eclipse Public
+  License 1.0 (https://www.eclipse.org/legal/epl-v10.html).
+  Applies to: junit:junit 4.13.2 (test only).
+
+Android Software Development Kit License Agreement
+  Copyright Google LLC. Licensed under the Android Software Development
+  Kit License Agreement (https://developer.android.com/studio/terms).
+  Applies to: com.android.billingclient:billing-ktx 7.1.1
+  (Free flavor only — WO-014 trial + Free-to-Pro upgrade).
+
+Bundled image assets and Minnesota DNR seed data are NOT covered by the
+licences above. Image provenance is unrecorded (docs/ASSETS_LICENSES.md);
+seed data is under the MNDNR General Geographic Data License Agreement
+(manifests/mn_dnr_seed_manifest.json).

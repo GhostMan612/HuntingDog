@@ -37,6 +37,27 @@ class VaultPolicyTest(private val type: PinType, private val visibility: PinVisi
         assertTrue(VaultPolicy.meshExport(listOf(deleted)).isEmpty())
     }
 
+    @Test fun titleLongerThanCapIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            VaultPolicy.forStorage(pin().copy(title = "x".repeat(VaultPolicy.MAX_TITLE_CHARS + 1)))
+        }
+    }
+
+    @Test fun notesLongerThanCapAreRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            VaultPolicy.forStorage(pin().copy(notes = "x".repeat(VaultPolicy.MAX_NOTES_CHARS + 1)))
+        }
+    }
+
+    @Test fun titleAndNotesAtCapAreAccepted() {
+        val stored = VaultPolicy.forStorage(pin().copy(
+            title = "x".repeat(VaultPolicy.MAX_TITLE_CHARS),
+            notes = "x".repeat(VaultPolicy.MAX_NOTES_CHARS)
+        ))
+        assertEquals(VaultPolicy.MAX_TITLE_CHARS, stored.title.length)
+        assertEquals(VaultPolicy.MAX_NOTES_CHARS, stored.notes.length)
+    }
+
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "{0}/{1}")
         fun combinations(): List<Array<Any>> = PinType.entries.flatMap { type ->

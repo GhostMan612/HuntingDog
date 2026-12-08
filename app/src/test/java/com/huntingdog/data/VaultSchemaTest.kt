@@ -15,6 +15,15 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 
+/**
+ * REFERENCE-SQL suite (Plan B, P3-c): every test here builds its database
+ * from schemas/field_vault.sql via JdbcReferenceQuery.vault(). That reference
+ * SQL contains CHECKs and triggers that the production Room schema does NOT
+ * contain (see ProductionVaultSchemaTest) — so these tests prove the
+ * reference SQL's invariants, not the shipped schema's. Do not read them as
+ * covering production. The production schema's actual sqlite_master SQL is
+ * asserted in ProductionVaultSchemaTest.
+ */
 class VaultSchemaTest {
     private lateinit var query: JdbcReferenceQuery
     @Before fun open() { query = JdbcReferenceQuery.vault() }

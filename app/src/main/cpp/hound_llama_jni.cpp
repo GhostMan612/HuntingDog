@@ -20,6 +20,12 @@ struct HoundHandle {
     llama_context * ctx = nullptr;
     int32_t prefix_len = 0;
     int32_t n_ctx = 0;
+    // NEW-C-P2-1: atomic abort flag, checked on every generation step and in
+    // every decode chunk. Set from Kotlin (NativeLlamaRuntime.requestAbort /
+    // unload) without taking the runtime lock, so an in-flight generation
+    // stops promptly instead of blocking unload/persona-apply for up to 256
+    // tokens. Cleared at the start of each nativeComplete.
+    std::atomic<bool> abort_requested{false};
 };
 
 int64_t now_us() {
@@ -119,6 +125,7 @@ bool decode_tokens(HoundHandle * handle, const std::vector<llama_token> & tokens
     constexpr int32_t kBatch = 512;
     size_t offset = 0;
     while (offset < tokens.size()) {
+        if (handle->abort_requested.load()) return false;
         const int32_t chunk = static_cast<int32_t>(std::min<size_t>(kBatch, tokens.size() - offset));
         llama_batch batch = llama_batch_init(chunk, 0, 1);
         batch.n_tokens = chunk;
@@ -225,12 +232,18 @@ Java_com_huntingdog_core_ai_NativeLlamaJni_nativeTokenize(JNIEnv * env, jclass c
     (void) clazz;
     HoundHandle * handle = as_handle(handle_value);
     if (handle == nullptr || handle->ctx == nullptr) {
-        return env->NewIntArray(0);
+        return nullptr;
     }
     std::string utf8;
-    if (!get_utf8(env, text, utf8)) return env->NewIntArray(0);
+    if (!get_utf8(env, text, utf8)) return nullptr;
     const llama_vocab * vocab = llama_model_get_vocab(handle->model);
     std::vector<llama_token> tokens = tokenize(vocab, utf8, false);
+    // NEW-C-P3-2: a failed tokenisation used to return an empty array, which
+    // the Kotlin side could not distinguish from a genuinely empty token
+    // stream — the failure then surfaced as an empty model reply. Return
+    // null instead so the caller throws "model could not process this
+    // prompt".
+    if (tokens.empty() && !utf8.empty()) return nullptr;
     jintArray result = env->NewIntArray(static_cast<jsize>(tokens.size()));
     if (result != nullptr && !tokens.empty()) {
         env->SetIntArrayRegion(result, 0, static_cast<jsize>(tokens.size()), tokens.data());
@@ -274,33 +287,43 @@ Java_com_huntingdog_core_ai_NativeLlamaJni_nativeComplete(JNIEnv * env, jclass c
                                                           jstring prompt, jint max_output_tokens) {
     (void) clazz;
     HoundHandle * handle = as_handle(handle_value);
+    // NEW-C-P3-2: every failure below used to return an empty reply, which
+    // ask() presented as a normal (blank) model response. Return null
+    // instead; the Kotlin side throws "model could not process this prompt".
+    // A genuinely empty generation (immediate EOG) still returns a reply
+    // object with empty text.
     if (handle == nullptr || handle->ctx == nullptr) {
-        return make_reply(env, "", 0, false);
+        return nullptr;
     }
+    handle->abort_requested.store(false);
     const bool prefix_reused = handle->prefix_len > 0;
     std::string prompt_text;
     if (!get_utf8(env, prompt, prompt_text)) {
-        return make_reply(env, "", 0, prefix_reused);
+        return nullptr;
     }
     const llama_vocab * vocab = llama_model_get_vocab(handle->model);
     std::vector<llama_token> prompt_tokens = tokenize(vocab, prompt_text, handle->prefix_len == 0);
     const int32_t needed = handle->prefix_len + static_cast<int32_t>(prompt_tokens.size()) + max_output_tokens;
     if (prompt_tokens.empty() || needed > handle->n_ctx) {
-        return make_reply(env, "", 0, prefix_reused);
+        return nullptr;
     }
     llama_memory_seq_rm(llama_get_memory(handle->ctx), 0, handle->prefix_len, -1);
     const int64_t start = now_us();
     if (!decode_tokens(handle, prompt_tokens, handle->prefix_len, true)) {
-        return make_reply(env, "", (now_us() - start) / 1000, prefix_reused);
+        return nullptr;
     }
     const int64_t prefill_ms = (now_us() - start) / 1000;
     llama_sampler * sampler = llama_sampler_init_greedy();
-    if (sampler == nullptr) return make_reply(env, "", prefill_ms, prefix_reused);
+    if (sampler == nullptr) return nullptr;
     std::string output;
     llama_sampler_accept(sampler, prompt_tokens.back());
     llama_token current = llama_sampler_sample(sampler, handle->ctx, -1);
     int32_t position = handle->prefix_len + static_cast<int32_t>(prompt_tokens.size());
     for (int32_t generated = 0; generated < max_output_tokens; ++generated) {
+        if (handle->abort_requested.load()) {
+            llama_sampler_free(sampler);
+            return nullptr;
+        }
         if (llama_vocab_is_eog(vocab, current)) break;
         output += token_piece(vocab, current);
         if (generated + 1 >= max_output_tokens) break;
@@ -312,6 +335,15 @@ Java_com_huntingdog_core_ai_NativeLlamaJni_nativeComplete(JNIEnv * env, jclass c
     }
     llama_sampler_free(sampler);
     return make_reply(env, output, prefill_ms, prefix_reused);
+}
+
+JNIEXPORT void JNICALL
+Java_com_huntingdog_core_ai_NativeLlamaJni_nativeAbort(JNIEnv * env, jclass clazz, jlong handle_value) {
+    (void) env;
+    (void) clazz;
+    HoundHandle * handle = as_handle(handle_value);
+    if (handle == nullptr) return;
+    handle->abort_requested.store(true);
 }
 
 JNIEXPORT void JNICALL

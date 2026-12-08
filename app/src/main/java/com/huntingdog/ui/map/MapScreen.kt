@@ -3,10 +3,23 @@
 
 package com.huntingdog.ui.map
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,46 +29,142 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.huntingdog.core.map.BearingGuidance
+import com.huntingdog.core.map.BearingGuidanceCalculator
+import com.huntingdog.core.map.CompassTapeMath
+import com.huntingdog.core.map.DistanceUnit
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
+import com.huntingdog.core.map.RemoteMarker
+import com.huntingdog.core.map.RemoteMarkerOrigin
 import com.huntingdog.core.map.TrapCheckStatus
+import com.huntingdog.core.map.computeRemoteMarker
 import com.huntingdog.core.sensors.FieldTelemetry
 import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Tune
+import com.huntingdog.ui.ai.AnimatedHoundOrb
+import com.huntingdog.ui.ai.HoundOrbMode
 import com.huntingdog.ui.ai.HoundOrbSheet
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.DialTape
 import com.huntingdog.ui.recon.ReconMissionSheet
 import com.huntingdog.R
-import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit, onOpenGlobalSettings: () -> Unit = {}) {
     val context = LocalContext.current
-    var packId by remember { mutableStateOf<String?>(null) }
+    val vaultReady = !state.vaultLoading && state.vaultError == null
+    val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    val style = remember(pack, nightVisionMode) {
-        runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
-            .getOrElse { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }
+    var layerMode by remember { mutableStateOf(MapLayerMode.STREET) }
+    val (style, styleError) = remember(layerMode, pack, nightVisionMode) {
+        if (layerMode == MapLayerMode.OFFLINE) {
+            runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
+                .fold(
+                    onSuccess = { it to null },
+                    onFailure = { failure ->
+                        val fallback = runCatching { LocalMapStyle.json(context, nightVisionMode, null, model.mapPacks) }.getOrNull() ?: "{}"
+                        fallback to "Tile pack style failed to load: ${failure.message?.take(160) ?: "unknown error"}. Showing local markers only."
+                    }
+                )
+        } else {
+            LiveMapStyle.json(layerMode, nightVisionMode) to null
+        }
+    }
+    var centerSignal by remember { mutableLongStateOf(0L) }
+    var northUpSignal by remember { mutableLongStateOf(0L) }
+    var compassMessage by remember { mutableStateOf<String?>(null) }
+    var layerMenuOpen by remember { mutableStateOf(false) }
+    var showTileInfo by remember { mutableStateOf(false) }
+    var lastKnownLoc by remember { mutableStateOf<GeoCoordinate?>(null) }
+    var lastKnownAccuracy by remember { mutableStateOf<Float?>(null) }
+    fun queryLastKnown() {
+        runCatching {
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val loc = manager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            if (loc != null) {
+                lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
+                lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
+            }
+        }
+    }
+    val locationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            queryLastKnown()
+            model.sensors.refreshPermissions()
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(
+                context, Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        ) queryLastKnown()
+    }
+    val telemetryLocation = if (telemetry.latitude != null && telemetry.longitude != null) {
+        GeoCoordinate(telemetry.latitude, telemetry.longitude)
+    } else {
+        lastKnownLoc
+    }
+    var smoothedHeading by remember { mutableStateOf(0.0) }
+    val rawHeading = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg
+    LaunchedEffect(rawHeading) {
+        if (rawHeading != null && rawHeading.isFinite()) {
+            smoothedHeading = CompassTapeMath.smoothHeadingDegrees(smoothedHeading, rawHeading, 0.25)
+        }
     }
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
+    var remoteMarkerSheet by remember { mutableStateOf(false) }
+    var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
-    var wind by remember { mutableStateOf("") }
+    val wind = state.windText
     var activeStandId by remember { mutableStateOf<String?>(null) }
+    var guidanceDismissedFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeStandId) { guidanceDismissedFor = null }
+    // Bearing-only guidance (no router exists): a selected pin is guided by
+    // bearing + distance from the current fix. Additive — no navigation
+    // behavior changes; dismissing only hides the card for this pin.
+    val guidanceTargetPin = state.pins.firstOrNull { it.id == activeStandId }
+    val guidance = remember(telemetryLocation, rawHeading, guidanceTargetPin) {
+        val from = telemetryLocation
+        val target = guidanceTargetPin
+        if (from == null || target == null) null else runCatching {
+            BearingGuidanceCalculator.compute(
+                from, rawHeading, GeoCoordinate(target.lat, target.lon), target.title
+            )
+        }.getOrNull()
+    }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
     var includePrivate by remember { mutableStateOf(false) }
@@ -74,52 +183,219 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         if (exportGpx == true) gpx.launch("huntingdog.gpx") else geoJson.launch("huntingdog.geojson")
         exportGpx = null
     }
-    Column(modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Hunting Dog • Map", style = MaterialTheme.typography.headlineSmall)
-        FieldStatusStrip(telemetry) { model.sensors.refreshPermissions() }
+    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        com.huntingdog.ui.AppBanner(
+            tab = "Map",
+            night = nightVisionMode,
+            onOpenGlobalSettings = onOpenGlobalSettings,
+            onOpenDrawer = onOpenSettings
+        )
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
+        styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
         val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
-            wind.toDoubleOrNull(), activeStandId, now, pack,
-            onDrop = { lat, lon -> editing = null; dropLat = lat; dropLon = lon; sheet = true },
+            wind.toDoubleOrNull(), activeStandId, now, if (layerMode == MapLayerMode.OFFLINE) pack else null,
+            onDrop = { lat, lon ->
+                if (!vaultReady) model.reportVaultNotReady()
+                else { editing = null; dropLat = lat; dropLon = lon; sheet = true }
+            },
             onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
             modifier = Modifier.fillMaxSize(),
             reconWaypoints = activeRecon?.waypoints ?: emptyList(),
-            reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) })
-        FloatingActionButton(onClick = { houndSheet = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
-            Image(painterResource(if (nightVisionMode) R.drawable.ic_hound_voice_orb_night else R.drawable.ic_hound_voice_orb),
-                contentDescription = "Open Hound Voice Orb", modifier = Modifier.size(56.dp))
+            reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) },
+            userLocation = telemetryLocation,
+            locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
+            headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
+            guidanceTarget = guidanceTargetPin?.let { GeoCoordinate(it.lat, it.lon) },
+            centerSignal = centerSignal,
+            northUpSignal = northUpSignal,
+            allowLiveTiles = layerMode != MapLayerMode.OFFLINE,
+            // A-P3-22: any open bottom sheet pushes the camera focal point up.
+            sheetOpen = sheet || toolsSheet || legendsSheet || houndSheet || reconSheet || remoteMarkerSheet || editing != null)
+        Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
+            DialTape(
+                headingDeg = smoothedHeading,
+                userLocation = telemetryLocation,
+                pins = state.pins,
+                reconWaypoints = activeRecon?.waypoints ?: emptyList(),
+                focusedPinId = activeStandId,
+                nightVisionMode = nightVisionMode,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FieldStatusStrip(telemetry, shadowed = true) { model.sensors.refreshPermissions() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                CompassRoseButton(
+                    onNorthUp = { northUpSignal++ },
+                    onCenter = {
+                        if (ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            if (telemetryLocation == null) queryLastKnown()
+                            model.sensors.refreshPermissions()
+                            if (telemetryLocation == null && lastKnownLoc == null) {
+                                compassMessage = "No GPS fix yet — showing last position when available."
+                            } else {
+                                compassMessage = null
+                            }
+                            centerSignal++
+                        } else {
+                            locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        }
+                    }
+                )
+                Spacer(Modifier.weight(1f))
+                Box {
+                    Surface(
+                        onClick = { layerMenuOpen = true },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(layerMode.label)
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = layerMenuOpen,
+                        onDismissRequest = { layerMenuOpen = false }
+                    ) {
+                        MapLayerMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode.label) },
+                                onClick = {
+                                    layerMode = mode
+                                    layerMenuOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = { legendsSheet = true }) { Text("Legends") }
+            }
+            if (guidance != null && guidanceDismissedFor != activeStandId) {
+                BearingGuidanceCard(
+                    guidance = guidance,
+                    onDismiss = { guidanceDismissedFor = activeStandId },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            compassMessage?.let { message ->
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall.merge(
+                        TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
+                    ),
+                    modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+                )
+            }
         }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.pins.isEmpty()) {
+                Text(
+                    "Long-press the map or use Drop pin. New pins are private.",
+                    style = MaterialTheme.typography.bodySmall.merge(
+                        TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), blurRadius = 4f))
+                    ),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.Center),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CyberdeckButton(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
+                    CyberdeckButton(onClick = { toolsSheet = true }) { Text("Map tools") }
+                }
+                Box(
+                    Modifier.align(Alignment.Center)
+                        .semantics { contentDescription = "Open Hound Voice Orb" }
+                        .clickable { houndSheet = true }
+                ) {
+                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp, animated = false)
+                }
+            }
         }
-        Text(if (pack == null) "No tile pack installed. Local markers only."
-            else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !state.vaultLoading && state.vaultError == null, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
-            TextButton(onClick = { toolsSheet = true }) { Text("Map tools") }
+        Box(
+            Modifier.align(Alignment.BottomEnd)
+        ) {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (showTileInfo) {
+                        Text(
+                            if (layerMode == MapLayerMode.OFFLINE) {
+                                if (pack == null) "Offline layers: no tile pack installed. Local markers only."
+                                // A-P3-26: the pack's own attribution string now appears
+                                // on the canvas (behind the tile-info 'i' button), not
+                                // only in the Map Tools sheet. The 'i'-button shape is
+                                // per Glenn's 7 Dec map-tab call, not an always-visible
+                                // overlay.
+                                else "Offline: ${pack.name}" + pack.details.attribution.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                            } else {
+                                "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
+                            ),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(220.dp).padding(bottom = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        modifier = Modifier.size(36.dp)
+                            .clickable { showTileInfo = !showTileInfo }
+                            .semantics { contentDescription = "Tile information" }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Info,
+                            contentDescription = null,
+                            modifier = Modifier.padding(7.dp)
+                        )
+                    }
+                }
+            }
         }
         state.vaultError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (state.pins.isEmpty()) Text("Long-press the map or use Drop pin. New pins are private.", style = MaterialTheme.typography.bodySmall)
     }
     if (houndSheet) HoundOrbSheet(model) { houndSheet = false }
     if (toolsSheet) ModalBottomSheet(onDismissRequest = { toolsSheet = false }) {
         MapToolsSheet(
             pack = pack,
             packs = state.mapPacks,
+            mapPacksError = state.mapPacksError,
             nightVisionMode = nightVisionMode,
             wind = wind,
-            onWindChange = { wind = it; model.setHoundWind(it) },
+            onWindChange = { model.setHoundWind(it) },
             pins = state.pins,
             now = now,
-            vaultReady = !state.vaultLoading && state.vaultError == null,
+            vaultReady = vaultReady,
             onImportPack = { importPack.launch(arrayOf("*/*")) },
             onRemovePack = { toolsSheet = false; removePack = true },
             orphanedFiles = state.orphanedMapFiles,
             onRemoveOrphanedFile = model::removeOrphanedMapFile,
-            onSelectPack = { packId = it },
+            corruptPackFiles = state.corruptPackFiles,
+            onRemoveCorruptPackFile = model::removeCorruptPackFile,
+            onSelectPack = { model.selectMapPack(it) },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
+            onOpenRemoteMarker = { toolsSheet = false; remoteMarkerSheet = true },
             onOpenRecon = { toolsSheet = false; reconSheet = true },
             onSelectPin = { id ->
                 toolsSheet = false
@@ -129,7 +405,32 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         )
     }
+    if (legendsSheet) ModalBottomSheet(onDismissRequest = { legendsSheet = false }) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Layer legends", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Basemap: ${layerMode.label}. Symbols match what the map draws${if (nightVisionMode) " (night palette)" else ""}.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            MapLayerLegendList(MapLayerLegends.legendsFor(nightVisionMode))
+            Spacer(Modifier.height(24.dp))
+        }
+    }
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
+    if (remoteMarkerSheet) ModalBottomSheet(onDismissRequest = { remoteMarkerSheet = false }) {
+        RemoteMarkerSheet(
+            observer = telemetryLocation,
+            magneticHeadingDeg = telemetry.magneticHeadingDeg,
+            trueHeadingDeg = telemetry.trueHeadingDeg,
+            declinationDeg = telemetry.declinationDeg,
+            vaultReady = vaultReady,
+            onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
+            error = state.actionError
+        )
+    }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
@@ -149,9 +450,114 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 }
 
 @Composable
+private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Compass-style indicator: needle points along the relative
+            // bearing when a heading is known, else the absolute bearing
+            // (north-up assumption).
+            Canvas(Modifier.size(56.dp)) {
+                val centerX = size.width / 2f
+                val centerY = size.height / 2f
+                val radius = size.minDimension / 2f - 2.dp.toPx()
+                drawCircle(color = onSurface.copy(alpha = 0.35f), radius = radius, style = Stroke(1.dp.toPx()))
+                listOf(0f, 90f, 180f, 270f).forEach { angle ->
+                    val rad = Math.toRadians(angle.toDouble())
+                    val inner = radius - 4.dp.toPx()
+                    drawLine(
+                        color = onSurface.copy(alpha = 0.6f),
+                        start = Offset(centerX + (inner * kotlin.math.sin(rad)).toFloat(), centerY - (inner * kotlin.math.cos(rad)).toFloat()),
+                        end = Offset(centerX + (radius * kotlin.math.sin(rad)).toFloat(), centerY - (radius * kotlin.math.cos(rad)).toFloat()),
+                        strokeWidth = 1.5.dp.toPx()
+                    )
+                }
+                val needleAngle = (guidance.relativeBearingDeg ?: guidance.targetBearingDeg).toFloat()
+                rotate(needleAngle) {
+                    val needle = Path().apply {
+                        moveTo(centerX, centerY - radius + 2.dp.toPx())
+                        lineTo(centerX - 5.dp.toPx(), centerY)
+                        lineTo(centerX + 5.dp.toPx(), centerY)
+                        close()
+                    }
+                    drawPath(needle, color = primary)
+                    val tail = Path().apply {
+                        moveTo(centerX, centerY + radius - 4.dp.toPx())
+                        lineTo(centerX - 5.dp.toPx(), centerY)
+                        lineTo(centerX + 5.dp.toPx(), centerY)
+                        close()
+                    }
+                    drawPath(tail, color = onSurface.copy(alpha = 0.55f))
+                }
+                drawCircle(color = onSurface, radius = 2.5.dp.toPx(), center = Offset(centerX, centerY))
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(BearingGuidanceCalculator.FALLBACK_MESSAGE, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "${guidance.targetName} • ${guidance.bearingBadge} • ${guidance.distanceText}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    guidance.turnHint ?: "No heading yet — bearing is from true north",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
+    }
+}
+
+@Composable
+private fun CompassRoseButton(onNorthUp: () -> Unit, onCenter: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val surface = MaterialTheme.colorScheme.surface
+    Box(
+        Modifier.size(48.dp)
+            .background(surface.copy(alpha = 0.55f), CircleShape)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { onCenter() },
+                    onTap = { onNorthUp() }
+                )
+            }
+            .semantics { contentDescription = "North-up. Double-tap to center on me" }
+    ) {
+        Canvas(Modifier.fillMaxSize().padding(9.dp)) {
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+            val north = Path().apply {
+                moveTo(centerX, 0f)
+                lineTo(centerX - 7.dp.toPx(), centerY)
+                lineTo(centerX + 7.dp.toPx(), centerY)
+                close()
+            }
+            drawPath(north, color = primary)
+            val south = Path().apply {
+                moveTo(centerX, size.height)
+                lineTo(centerX - 7.dp.toPx(), centerY)
+                lineTo(centerX + 7.dp.toPx(), centerY)
+                close()
+            }
+            drawPath(south, color = onSurface.copy(alpha = 0.55f))
+            drawCircle(color = onSurface, radius = 2.5.dp.toPx(), center = Offset(centerX, centerY))
+        }
+    }
+}
+
+@Composable
 private fun MapToolsSheet(
     pack: OfflineMapPack?,
     packs: List<OfflineMapPack>,
+    mapPacksError: String?,
     nightVisionMode: Boolean,
     wind: String,
     onWindChange: (String) -> Unit,
@@ -162,9 +568,12 @@ private fun MapToolsSheet(
     onRemovePack: () -> Unit,
     orphanedFiles: List<String>,
     onRemoveOrphanedFile: (String) -> Unit,
+    corruptPackFiles: List<String>,
+    onRemoveCorruptPackFile: (String) -> Unit,
     onSelectPack: (String) -> Unit,
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
+    onOpenRemoteMarker: () -> Unit,
     onOpenRecon: () -> Unit,
     onSelectPin: (String) -> Unit
 ) {
@@ -180,8 +589,9 @@ private fun MapToolsSheet(
             modifier = Modifier.fillMaxWidth().height(96.dp)
         )
         Text("Map tools", style = MaterialTheme.typography.titleLarge)
-        Text(if (pack == null) "No tile pack installed. Local markers only — import a pack for terrain."
-            else "Offline: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        Text(if (pack == null) "Live tiles load over HTTPS on the map. Import an offline pack for zero-network terrain."
+            else "Offline pack available: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        mapPacksError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
         pack?.details?.attribution?.takeIf { it.isNotBlank() }
             ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -198,6 +608,7 @@ private fun MapToolsSheet(
             TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onOpenRemoteMarker) { Text("Remote marker") }
             TextButton(onClick = onOpenRecon) { Text("Recon mission planner") }
         }
         if (orphanedFiles.isNotEmpty()) {
@@ -206,6 +617,16 @@ private fun MapToolsSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { onRemoveOrphanedFile(name) }) { Text("Remove") }
+                }
+            }
+        }
+        // J1: corrupt .pack.json registrations were invisible and unremovable.
+        if (corruptPackFiles.isNotEmpty()) {
+            Text("Corrupt pack registrations (unreadable)", style = MaterialTheme.typography.titleMedium)
+            corruptPackFiles.forEach { name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { onRemoveCorruptPackFile(name) }) { Text("Remove") }
                 }
             }
         }
@@ -234,8 +655,7 @@ private fun MapToolsSheet(
                             Text("${pin.type} • ${pin.title}")
                         }
                         if (pin.type == PinType.TRAP) {
-                            val status = TrapCheckStatus.evaluate(pin, now)
-                            Text("${status.state} • ${String.format(Locale.ROOT, "%.1f", status.remainingHours)}h")
+                            Text(TrapCheckStatus.evaluate(pin, now).displayLabel())
                         }
                     }
                 }
@@ -268,7 +688,7 @@ private fun PinDropSheet(
             contentDescription = type.name,
             modifier = Modifier.size(44.dp)
         )
-        OutlinedTextField(title, { title = it }, label = { Text("Pin title") })
+        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             PinType.entries.forEach { candidate ->
                 FilterChip(selected = type == candidate, enabled = existing?.type != PinType.SECRET_FISHING_SPOT || candidate == type,
@@ -288,7 +708,7 @@ private fun PinDropSheet(
                 FilterChip(selected = visibility == candidate, onClick = { visibility = candidate }, label = { Text(candidate.name) })
             }
         }
-        OutlinedTextField(notes, { notes = it }, label = { Text("Pin notes") })
+        OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -303,9 +723,127 @@ private fun PinDropSheet(
                     createdAtUtc = existing?.createdAtUtc ?: now, updatedAtUtc = now))
                 localError = null
                 onSave(pin)
-            } catch (_: IllegalArgumentException) { localError = "Check title, coordinates, bearing (0–359.99), and interval (1–720h)." }
+            } catch (_: IllegalArgumentException) { localError = "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)." }
         }) { Text("Save tactical pin") }
         onDelete?.let { TextButton(onClick = it) { Text("Delete pin") } }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Remote Marker — manual fallback (REA pass 2, pattern 11A). Type the distance
+ * in yards/meters and the azimuth (magnetic, corrected by the local
+ * declination, or true); the target pin is computed by spherical offset from
+ * the phone's current fix. Works with zero hardware: no rangefinder, no BLE.
+ * Camera-crosshair azimuth capture and BLE rangefinder pairing are NOT in
+ * scope for this PR (see the PR body).
+ */
+@Composable
+private fun RemoteMarkerSheet(
+    observer: GeoCoordinate?,
+    magneticHeadingDeg: Double?,
+    trueHeadingDeg: Double?,
+    declinationDeg: Double?,
+    vaultReady: Boolean,
+    onSave: (VaultPin) -> Unit,
+    error: String?
+) {
+    var title by remember { mutableStateOf("Remote marker") }
+    var distance by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf(DistanceUnit.YARDS) }
+    var azimuth by remember { mutableStateOf("") }
+    var azimuthIsMagnetic by remember { mutableStateOf(true) }
+    var reading by remember { mutableStateOf<com.huntingdog.core.map.RemoteMarkerReading?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Remote marker", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Drop a pin at a distant observed target from your current fix: bearing + range, " +
+                "no need to walk to it. Magnetic azimuths are corrected by the local declination.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (observer == null) {
+            Text("No GPS fix yet — remote marker needs your current position.", color = MaterialTheme.colorScheme.error)
+        } else {
+            Text("Observer fix: %.6f, %.6f".format(observer.lat, observer.lon), style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
+        OutlinedTextField(distance, { distance = it }, label = { Text("Distance (${unit.label})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DistanceUnit.entries.forEach { candidate ->
+                FilterChip(selected = unit == candidate, onClick = { unit = candidate }, label = { Text(candidate.label) })
+            }
+        }
+        OutlinedTextField(azimuth, { azimuth = it }, label = { Text("Azimuth ° (${if (azimuthIsMagnetic) "magnetic" else "true"})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = azimuthIsMagnetic, onClick = { azimuthIsMagnetic = true }, label = { Text("Magnetic") })
+            FilterChip(selected = !azimuthIsMagnetic, onClick = { azimuthIsMagnetic = false }, label = { Text("True") })
+            TextButton(
+                enabled = magneticHeadingDeg != null || trueHeadingDeg != null,
+                onClick = {
+                    if (magneticHeadingDeg != null) {
+                        azimuth = "%.1f".format(magneticHeadingDeg)
+                        azimuthIsMagnetic = true
+                    } else if (trueHeadingDeg != null) {
+                        azimuth = "%.1f".format(trueHeadingDeg)
+                        azimuthIsMagnetic = false
+                    }
+                }
+            ) { Text("Use compass heading") }
+        }
+        declinationDeg?.let {
+            Text("Local declination: %+.1f°".format(it), style = MaterialTheme.typography.bodySmall)
+        }
+        (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Button(
+            enabled = observer != null && vaultReady,
+            onClick = {
+                try {
+                    val rangeMeters = RemoteMarker.toMeters(distance.toDouble(), unit)
+                    val azimuthDeg = azimuth.toDouble()
+                    reading = if (azimuthIsMagnetic) {
+                        computeRemoteMarker(
+                            observer = observer!!, magneticAzimuthDeg = azimuthDeg,
+                            declinationDeg = declinationDeg, rangeMeters = rangeMeters,
+                            origin = RemoteMarkerOrigin.MANUAL
+                        )
+                    } else {
+                        computeRemoteMarker(
+                            observer = observer!!, trueAzimuthDeg = azimuthDeg,
+                            rangeMeters = rangeMeters, origin = RemoteMarkerOrigin.MANUAL
+                        )
+                    }
+                    localError = null
+                } catch (_: NumberFormatException) {
+                    localError = "Enter a distance and an azimuth as numbers."
+                } catch (_: IllegalArgumentException) {
+                    localError = "Check the distance (> 0, max ${RemoteMarker.MAX_RANGE_METERS.toInt()} m) and azimuth (0–359.99)."
+                }
+            }
+        ) { Text("Compute target") }
+        reading?.let { computed ->
+            Text("Target: %.6f, %.6f".format(computed.target.lat, computed.target.lon), style = MaterialTheme.typography.bodySmall)
+            Text(
+                "True bearing %.1f° • range %.0f m (%.0f ${unit.label})".format(
+                    computed.trueBearingDeg, computed.rangeMeters,
+                    RemoteMarker.fromMeters(computed.rangeMeters, unit)
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "Observer → target line: %.6f, %.6f → %.6f, %.6f".format(
+                    computed.observer.lat, computed.observer.lon, computed.target.lat, computed.target.lon
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(
+                enabled = vaultReady,
+                onClick = { onSave(computed.toVaultPin(title, nowUtc = System.currentTimeMillis())) }
+            ) { Text("Mark target pin") }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

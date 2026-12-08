@@ -35,7 +35,9 @@ class HardwareSensorDeviceTest {
         VaultDatabase.open(context).useVault { it.openHelper.writableDatabase }
         val info = VaultKeyStore(context, VaultDatabase.NAME).securityInfo()
         assertNotEquals("UNAVAILABLE", info.level)
-        assertTrue(BuildConfig.SOURCE_COMMIT.matches(Regex("[a-f0-9]{40}")))
+        // T4-F9 (#69): SOURCE_COMMIT carries a "-dirty" suffix on uncommitted
+        // trees, so the bare-SHA assertion no longer holds by design.
+        assertTrue(BuildConfig.SOURCE_COMMIT.matches(Regex("[a-f0-9]{40}(-dirty)?")))
         val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val locations = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         instrumentation.sendStatus(0, Bundle().apply {

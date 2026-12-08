@@ -17,12 +17,13 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
-data class SpatialImport(val pins: List<VaultPin>, val tracks: List<BreadcrumbTrack>)
+data class SpatialImport(val pins: List<VaultPin>, val tracks: List<BreadcrumbTrack>, val groups: List<PinGroup> = emptyList())
 
 object SpatialExchangeCodec {
     const val MAX_BYTES = 2 * 1024 * 1024
     const val MAX_ITEMS = 10_000
     private const val GPX_NS = "http://www.topografix.com/GPX/1/1"
+    private const val KML_NS = "http://www.opengis.net/kml/2.2"
     private const val HD_NS = "urn:huntingdog:spatial:1"
 
     fun exportGeoJson(pins: List<VaultPin>, includePrivateVault: Boolean = false, tracks: List<BreadcrumbTrack> = emptyList()): String {
@@ -176,6 +177,145 @@ object SpatialExchangeCodec {
         return SpatialImport(pins, tracks)
     }
 
+    // KML interchange + pin groups: design adapted from Organic Maps'
+    // BookmarkManager (libs/map/bookmark_manager.hpp, head 389c466,
+    // Apache License 2.0) — groups as KML Folders with name, description,
+    // tags and access rules; bookmarks as Placemarks inside them; stable
+    // ids throughout. New Kotlin code written for HuntingDog, not a copy
+    // of the C++ source. The Apache-2.0 notice is recorded in
+    // THIRD_PARTY_LICENSES.md by a follow-up consolidation PR.
+    //
+    // KML is the de-facto pin interchange Organic Maps and OsmAnd both
+    // speak, so it is the group-aware format: GeoJSON/GPX carry a pin's
+    // groupId in their embedded JSON but do not resolve group visibility.
+    // Here a pin in a private group never exports while locked, whatever
+    // its own visibility says (PinGroupPolicy.effectiveVisibility).
+    fun exportKml(
+        pins: List<VaultPin>,
+        includePrivateVault: Boolean = false,
+        tracks: List<BreadcrumbTrack> = emptyList(),
+        groups: List<PinGroup> = emptyList()
+    ): String {
+        require(pins.size + tracks.size + groups.size <= MAX_ITEMS)
+        validateIds(pins, tracks)
+        val storedGroups = groups.map(PinGroupPolicy::forStorage)
+        require(storedGroups.map { it.id }.distinct().size == storedGroups.size) { "Duplicate pin group IDs" }
+        val groupsById = storedGroups.associateBy { it.id }
+        val exportedGroups = storedGroups.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }
+        val exportedPins = permittedInGroups(pins, includePrivateVault, groupsById)
+        val result = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?><kml xmlns="$KML_NS" xmlns:hd="$HD_NS"><Document><name>HuntingDog</name>""")
+            exportedGroups.sortedBy { it.id }.forEach { group ->
+                append("<Folder><name>${xml(group.name)}</name>")
+                if (group.description.isNotEmpty()) append("<description>${xml(group.description)}</description>")
+                append("<visibility>${if (group.isVisible) 1 else 0}</visibility>")
+                append("<ExtendedData>")
+                if (group.tags.isNotEmpty()) append("""<Data name="tags"><value>${xml(group.tags.joinToString(","))}</value></Data>""")
+                append("""<Data name="huntingdog"><value>${xml(Json.encodeToString(group))}</value></Data>""")
+                append("</ExtendedData>")
+                exportedPins.filter { it.groupId == group.id }.sortedBy { it.id }.forEach { pin -> append(kmlPlacemark(pin)) }
+                append("</Folder>")
+            }
+            exportedPins.filter { it.groupId == null || it.groupId !in groupsById }.sortedBy { it.id }.forEach { pin ->
+                append(kmlPlacemark(pin))
+            }
+            tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+                validateTrack(track)
+                append("<Placemark><name>${xml(track.name)}</name>")
+                append("""<ExtendedData><Data name="huntingdog"><value>${xml(Json.encodeToString(track))}</value></Data></ExtendedData>""")
+                append("<LineString><coordinates>")
+                track.points.forEach { append("${it.lon},${it.lat}${it.altitudeM?.let { altitude -> ",$altitude" } ?: ""} ") }
+                append("</coordinates></LineString></Placemark>")
+            }
+            append("</Document></kml>")
+        }
+        checkSize(result)
+        return result
+    }
+
+    fun importKml(text: String): SpatialImport {
+        checkSize(text)
+        require(!Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "XML declarations are not allowed" }
+        val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
+        reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
+        reader.contentHandler = object : DefaultHandler() {
+            private var depth = 0
+            private var nodes = 0
+            override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
+                depth++; nodes++
+                require(depth <= 32 && nodes <= MAX_ITEMS * 10) { "Spatial XML exceeds nesting or element limits" }
+            }
+            override fun endElement(uri: String?, localName: String?, qName: String?) { depth-- }
+        }
+        reader.parse(InputSource(StringReader(text)))
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            isExpandEntityReferences = false
+        }
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
+        val root = builder.parse(InputSource(StringReader(text))).documentElement
+        require(root.localName == "kml" && root.namespaceURI == KML_NS)
+        val document = root.kmlChildren("Document").singleOrNull() ?: root
+        val documentId = stableId(text)
+        val groups = mutableListOf<PinGroup>()
+        val pins = mutableListOf<VaultPin>()
+        val tracks = mutableListOf<BreadcrumbTrack>()
+        var folderCounter = 0
+        fun parsePlacemark(element: Element, groupId: String?, index: Int) {
+            val encoded = element.kmlData("huntingdog")
+            val pointEl = element.kmlChildren("Point").singleOrNull()
+            val lineEl = element.kmlChildren("LineString").singleOrNull()
+            when {
+                pointEl != null -> {
+                    val p = kmlPoint(requireNotNull(pointEl.kmlChildText("coordinates")) { "KML Point without coordinates" })
+                    val pin = if (encoded != null) Json.decodeFromJsonElement<VaultPin>(parseJson(encoded)) else
+                        VaultPin(stableId("placemark:$groupId:$index:$documentId"), PinType.TRAIL_MARKER,
+                            element.kmlChildText("name") ?: "Imported waypoint", p.lat, p.lon, createdAtUtc = 0, updatedAtUtc = 0)
+                    pins += VaultPolicy.forStorage(pin.copy(lat = p.lat, lon = p.lon, altitudeM = p.altitudeM,
+                        title = element.kmlChildText("name") ?: pin.title,
+                        notes = element.kmlChildText("description") ?: pin.notes)
+                        .also { it.groupId = groupId ?: pin.groupId })
+                }
+                lineEl != null -> {
+                    val coords = requireNotNull(lineEl.kmlChildText("coordinates")) { "KML LineString without coordinates" }
+                        .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.map(::kmlPoint)
+                    val track = if (encoded != null) Json.decodeFromJsonElement<BreadcrumbTrack>(parseJson(encoded)) else
+                        BreadcrumbTrack(stableId("track:$groupId:$index:$documentId"),
+                            element.kmlChildText("name") ?: "Imported track", coords, coords.firstOrNull()?.atUtc ?: 0)
+                    require(track.points.size == coords.size) { "KML track point count mismatch" }
+                    val merged = track.copy(
+                        name = element.kmlChildText("name") ?: track.name,
+                        points = coords.mapIndexed { i, point -> point.copy(atUtc = track.points[i].atUtc) }
+                    )
+                    tracks += merged.also(::validateTrack)
+                }
+                else -> throw IllegalArgumentException("Only Point and LineString Placemarks are supported")
+            }
+        }
+        fun parseFolder(folder: Element) {
+            val encoded = folder.kmlData("huntingdog")
+            val group = if (encoded != null) Json.decodeFromJsonElement<PinGroup>(parseJson(encoded)) else
+                PinGroup(stableId("folder:${folderCounter++}:$documentId"),
+                    folder.kmlChildText("name") ?: "Imported group",
+                    folder.kmlChildText("description") ?: "",
+                    folder.kmlData("tags")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+                    PinVisibility.PRIVATE_VAULT,
+                    isVisible = folder.kmlChildText("visibility")?.trim() != "0",
+                    createdAtUtc = 0, updatedAtUtc = 0)
+            val stored = PinGroupPolicy.forStorage(group)
+            groups += stored
+            folder.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, stored.id, index) }
+            folder.kmlChildren("Folder").forEach { sub -> parseFolder(sub) }
+        }
+        document.kmlChildren("Folder").forEach { folder -> parseFolder(folder) }
+        document.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, null, index) }
+        require(groups.size + pins.size + tracks.size <= MAX_ITEMS)
+        require(groups.map { it.id }.distinct().size == groups.size) { "Duplicate pin group IDs" }
+        validateIds(pins, tracks)
+        return SpatialImport(pins, tracks, groups)
+    }
+
     fun validateTrack(track: BreadcrumbTrack) {
         require(track.id.isNotBlank() && track.name.isNotBlank())
         require(track.points.size in 2..MAX_ITEMS)
@@ -225,6 +365,35 @@ object SpatialExchangeCodec {
         require(value.all { it == '\t' || it == '\n' || it == '\r' || it >= ' ' && it != '\uFFFE' && it != '\uFFFF' })
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
     }
+    private fun permittedInGroups(pins: List<VaultPin>, unlocked: Boolean, groupsById: Map<String, PinGroup>): List<VaultPin> =
+        permitted(pins, unlocked).filter { pin ->
+            unlocked || PinGroupPolicy.effectiveVisibility(pin, pin.groupId?.let(groupsById::get)) != PinVisibility.PRIVATE_VAULT
+        }
+    private fun kmlPlacemark(pin: VaultPin): String = buildString {
+        append("<Placemark><name>${xml(pin.title)}</name>")
+        if (pin.notes.isNotEmpty()) append("<description>${xml(pin.notes)}</description>")
+        append("""<ExtendedData><Data name="huntingdog"><value>${xml(Json.encodeToString(pin))}</value></Data></ExtendedData>""")
+        append("<Point><coordinates>${pin.lon},${pin.lat}${pin.altitudeM?.let { ",$it" } ?: ""}</coordinates></Point></Placemark>")
+    }
+    private fun kmlPoint(coordinates: String): TrackPoint {
+        val parts = coordinates.trim().split(",")
+        require(parts.size in 2..3) { "KML coordinates must be lon,lat[,alt]" }
+        val lon = parts[0].trim().toDouble()
+        val lat = parts[1].trim().toDouble()
+        GeoCoordinate(lat, lon)
+        val altitude = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }?.toDouble()
+        require(altitude == null || altitude.isFinite())
+        return TrackPoint(lat, lon, altitude)
+    }
+    private fun Element.kmlChildren(name: String): List<Element> = (0 until childNodes.length).mapNotNull { index ->
+        (childNodes.item(index) as? Element)?.takeIf { it.localName == name && it.namespaceURI == KML_NS }
+    }
+    private fun Element.kmlChildText(name: String): String? = kmlChildren(name).singleOrNull()?.textContent
+    private fun Element.kmlData(name: String): String? {
+        val data = kmlChildren("ExtendedData").singleOrNull()?.kmlChildren("Data")
+            ?.singleOrNull { it.getAttribute("name") == name } ?: return null
+        return data.kmlChildText("value")
+    }
     private fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
     private fun validateIds(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         require(pins.map { it.id }.distinct().size == pins.size && tracks.map { it.id }.distinct().size == tracks.size)
@@ -242,7 +411,10 @@ object SpatialExchangeCodec {
             } else when (c) {
                 '"' -> quoted = true
                 '[', '{' -> { depth++; require(depth <= 32) { "Spatial JSON is too deeply nested" } }
-                ']', '}' -> depth--
+                // A-P3-3: floor the depth counter. Excess closing brackets drove
+                // depth negative, after which genuinely deep nesting passed the
+                // cap check before Json.parseToJsonElement ran.
+                ']', '}' -> { depth--; require(depth >= 0) { "Spatial JSON has unbalanced closing brackets" } }
             }
         }
         return Json.parseToJsonElement(text)

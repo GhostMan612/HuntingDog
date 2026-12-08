@@ -1,0 +1,355 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+//
+// Track recording as a foreground service the UI observes, never assumes.
+//
+// Adapted from Organic Maps' TrackRecordingService
+// (android/app/src/main/java/app/organicmaps/location/TrackRecordingService.java,
+// head 389c466, Apache License 2.0, Copyright Organic Maps contributors).
+// SPDX-License-Identifier: Apache-2.0
+// (http://www.apache.org/licenses/LICENSE-2.0)
+//
+// What was adapted: the service shape — a foreground service on a
+// low-importance notification channel, a stop action in the notification,
+// startable while the activity is backgrounded, owning the single location
+// listener and exposing isRecording + statistics streams the UI observes
+// instead of assuming its state (recording can start from a widget and stop
+// from the notification while the activity is covered). The notification
+// builder, the permission-revoked bail-out in onStartCommand, the
+// stop-action path, the location-warning notification, and the commented-out
+// onTaskRemoved (see organicmaps/organicmaps#11840) all follow the original.
+//
+// What was reimplemented, not copied: the recorder itself. Organic Maps
+// records through C++ (sdk/location/TrackRecorder native* calls); HuntingDog
+// has no such core, so the recorder is TrackRecordingStateMachine — pure
+// Kotlin over HuntingDog's own location pipeline (the FieldSensorRepository
+// acceptFix gate, BreadcrumbTrack as the finished-track model). LiveData
+// becomes StateFlow (the app's existing idiom; no LiveData dependency).
+// The "core is not initialized" guard has no HuntingDog counterpart and is
+// omitted; the "recorder off in settings" guard is omitted too — starting
+// this service IS the toggle. On destroy, a partial track is surfaced on
+// lastCompletedTrack instead of discarded, so the UI can offer to keep it.
+
+package com.huntingdog.core.sensors
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.widget.Toast
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.huntingdog.MainActivity
+import com.huntingdog.R
+import com.huntingdog.data.vault.BreadcrumbTrack
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class TrackRecordingService : Service(), LocationListener {
+    private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
+    private val recorder = TrackRecordingStateMachine()
+    private val sessionStartedNanos = SystemClock.elapsedRealtimeNanos()
+    private var cachedNotificationBuilder: NotificationCompat.Builder? = null
+    private var contentPendingIntent: PendingIntent? = null
+    private var exitPendingIntent: PendingIntent? = null
+    private var warningNotification = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel(this)
+    }
+
+    override fun onDestroy() {
+        cachedNotificationBuilder = null
+        runCatching { locations.removeUpdates(this) }
+        // onStartCommand() bails out with stopSelf() when the location
+        // permission is gone: Android re-delivers a start command that was in
+        // flight when the process crashed, even for START_NOT_STICKY.
+        // Surface a partial track instead of dropping it, so the UI can offer
+        // to keep it; a stop-action save already consumed the session, so a
+        // second stop() here returns null and publishes nothing twice.
+        lastCompletedTrackMutable.value = recorder.stop(System.currentTimeMillis()) ?: lastCompletedTrackMutable.value
+        statisticsMutable.value = null
+        // Publish only here: after this point the recording is off, so false
+        // always means the service state.
+        isRecordingMutable.value = false
+    }
+
+    // Uncommenting this code leads to stopping track recording after closing
+    // the app, and more importantly, not resuming it when the app is reopened.
+    // See https://github.com/organicmaps/organicmaps/issues/11840
+    // override fun onTaskRemoved(rootIntent: Intent?) {
+    //     stopSelf()
+    //     super.onTaskRemoved(rootIntent)
+    // }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            // The user could have revoked the location permission while the
+            // process was dead, before Android re-delivered the start command
+            // that was in flight when it crashed.
+            stopSelf()
+            return START_NOT_STICKY // The service will be stopped by stopSelf().
+        }
+
+        if (intent?.action == STOP_TRACK_RECORDING) {
+            if (saveAndStop() == null) {
+                Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this, TRACK_REC_NOTIFICATION_ID, notificationBuilder(this).build(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                )
+            } else {
+                ServiceCompat.startForeground(this, TRACK_REC_NOTIFICATION_ID, notificationBuilder(this).build(), 0)
+            }
+        } catch (_: IllegalStateException) {
+            // Android 14+ checks location access here.
+            stopSelf() // onDestroy() stops the recording.
+            return START_NOT_STICKY
+        } catch (_: SecurityException) {
+            stopSelf() // onDestroy() stops the recording.
+            return START_NOT_STICKY
+        }
+
+        // Subscribe to location updates. This call is idempotent, and the
+        // service — not the activity — owns the listener, so the recording
+        // survives the activity being backgrounded.
+        recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
+        isRecordingMutable.value = true
+        try {
+            locations.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
+            )
+        } catch (_: SecurityException) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
+    }
+
+    /** Finishes the session and publishes the track, or null when nothing was recorded. */
+    private fun saveAndStop(): BreadcrumbTrack? {
+        val track = recorder.stop(System.currentTimeMillis())
+        if (track != null) lastCompletedTrackMutable.value = track
+        statisticsMutable.value = null
+        return track
+    }
+
+    override fun onLocationChanged(location: Location) {
+        @Suppress("DEPRECATION")
+        val mock = if (Build.VERSION.SDK_INT >= 31) location.isMock else location.isFromMockProvider
+        if (!mock && location.elapsedRealtimeNanos >= sessionStartedNanos &&
+            location.provider == LocationManager.GPS_PROVIDER && location.latitude.isFinite() &&
+            location.latitude in -90.0..90.0 && location.longitude.isFinite() &&
+            location.longitude in -180.0..180.0
+        ) {
+            val accepted = recorder.onFix(
+                FixSample(
+                    location.latitude, location.longitude,
+                    location.takeIf { it.hasAccuracy() }?.accuracy,
+                    location.elapsedRealtimeNanos
+                ),
+                location.takeIf { it.hasAltitude() }?.altitude,
+                System.currentTimeMillis()
+            )
+            if (accepted) {
+                statisticsMutable.value = recorder.statistics
+                if (warningNotification) {
+                    warningNotification = false
+                    if (canPostNotifications()) {
+                        NotificationManagerCompat.from(this)
+                            .notify(TRACK_REC_NOTIFICATION_ID, notificationBuilder(this).build())
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onProviderEnabled(provider: String) {
+        if (provider == LocationManager.GPS_PROVIDER && warningNotification) {
+            warningNotification = false
+            if (canPostNotifications()) {
+                NotificationManagerCompat.from(this)
+                    .notify(TRACK_REC_NOTIFICATION_ID, notificationBuilder(this).build())
+            }
+        }
+    }
+
+    override fun onProviderDisabled(provider: String) {
+        if (provider == LocationManager.GPS_PROVIDER) showLocationWarning(unavailable = true)
+    }
+
+    @Deprecated("Legacy location callback")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+
+    private fun showLocationWarning(unavailable: Boolean) {
+        warningNotification = true
+        // Post-notification permission may be absent, but the warning flag
+        // stays set: if the permission is granted mid-recording the warning
+        // still clears on the next fix instead of going stale.
+        if (!canPostNotifications()) return
+        NotificationManagerCompat.from(this)
+            .notify(TRACK_REC_NOTIFICATION_ID, warningNotification(unavailable))
+    }
+
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun notificationBuilder(context: Context): NotificationCompat.Builder {
+        cachedNotificationBuilder?.let { return it }
+        val builder = NotificationCompat.Builder(context, TRACK_REC_CHANNEL_ID)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationManager.IMPORTANCE_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setOngoing(true)
+            .setShowWhen(true)
+            .setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_splash_hound)
+            .setContentTitle(context.getString(R.string.track_recording))
+            .addAction(0, context.getString(R.string.track_recording_stop_and_save), exitPendingIntent(context))
+            .setContentIntent(contentPendingIntent(context))
+            .setColor(ContextCompat.getColor(context, R.color.notification))
+        cachedNotificationBuilder = builder
+        return builder
+    }
+
+    private fun warningNotification(unavailable: Boolean): Notification {
+        val builder = NotificationCompat.Builder(this, TRACK_REC_CHANNEL_ID)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationManager.IMPORTANCE_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setShowWhen(true)
+            .setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_splash_hound)
+            .setContentTitle(getString(R.string.track_recording_location_unknown_title))
+            .setContentText(getString(R.string.track_recording_location_unknown_text))
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(getString(R.string.track_recording_location_unknown_text))
+            )
+            .addAction(0, getString(R.string.track_recording_stop_and_save), exitPendingIntent(this))
+            .setContentIntent(contentPendingIntent(this))
+            .setColor(ContextCompat.getColor(this, R.color.notification_warning))
+        if (unavailable) {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag()
+            val retry = PendingIntent.getService(
+                this, 2, Intent(this, TrackRecordingService::class.java), flags
+            )
+            builder.addAction(0, getString(R.string.track_recording_try_again), retry)
+        }
+        return builder.build()
+    }
+
+    private fun contentPendingIntent(context: Context): PendingIntent {
+        contentPendingIntent?.let { return it }
+        val intent = Intent(context, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag()
+        )
+        contentPendingIntent = pending
+        return pending
+    }
+
+    private fun exitPendingIntent(context: Context): PendingIntent {
+        exitPendingIntent?.let { return it }
+        val exitIntent = Intent(context, TrackRecordingService::class.java)
+        exitIntent.action = STOP_TRACK_RECORDING
+        val pending = PendingIntent.getService(
+            context, 1, exitIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag()
+        )
+        exitPendingIntent = pending
+        return pending
+    }
+
+    private fun immutableFlag(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+
+    companion object {
+        const val TRACK_REC_CHANNEL_ID = "TRACK_RECORDING"
+        const val STOP_TRACK_RECORDING = "STOP_TRACK_RECORDING"
+        const val TRACK_REC_NOTIFICATION_ID = 54321
+
+        // Recording can be started from a widget and stopped from the
+        // notification while the activity is in the background or covered by
+        // the notification shade, so the UI observes the service instead of
+        // assuming its state.
+        private val isRecordingMutable = MutableStateFlow(false)
+        val isRecording: StateFlow<Boolean> = isRecordingMutable.asStateFlow()
+
+        /** Null when not recording or before the first accepted fix. */
+        private val statisticsMutable = MutableStateFlow<TrackRecordingStatistics?>(null)
+        val statistics: StateFlow<TrackRecordingStatistics?> = statisticsMutable.asStateFlow()
+
+        /**
+         * The most recently finished track, for the UI to persist (vault) or
+         * export (SpatialExchangeCodec). Null until a track is saved. The UI
+         * observes this instead of assuming a stop saved anything.
+         */
+        private val lastCompletedTrackMutable = MutableStateFlow<BreadcrumbTrack?>(null)
+        val lastCompletedTrack: StateFlow<BreadcrumbTrack?> = lastCompletedTrackMutable.asStateFlow()
+
+        /**
+         * Starts recording. Returns false when fine location is not granted.
+         * The service re-checks the permission in onStartCommand (it can be
+         * revoked while the process is dead) and stops itself there.
+         */
+        fun startRecording(context: Context): Boolean {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            isRecordingMutable.value = true
+            ContextCompat.startForegroundService(context, Intent(context, TrackRecordingService::class.java))
+            return true
+        }
+
+        fun stopService(context: Context) {
+            context.stopService(Intent(context, TrackRecordingService::class.java))
+        }
+
+        fun createNotificationChannel(context: Context) {
+            val notificationManager = NotificationManagerCompat.from(context)
+            val channel = NotificationChannelCompat.Builder(
+                TRACK_REC_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW
+            )
+                .setName(context.getString(R.string.track_recording))
+                .setLightsEnabled(false)
+                .setVibrationEnabled(false)
+                .build()
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+}

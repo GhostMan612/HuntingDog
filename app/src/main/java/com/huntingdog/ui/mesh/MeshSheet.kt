@@ -4,8 +4,13 @@
 package com.huntingdog.ui.mesh
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.huntingdog.core.mesh.MeshBearer
+import com.huntingdog.core.mesh.MeshPermissionPolicy
+import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.MESH_LEDGER_PAGE_SIZE
 
@@ -33,7 +40,10 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var peerCard by remember { mutableStateOf("") }
-    var selectedPeerId by remember(state.peers) { mutableStateOf(state.peers.firstOrNull()?.peerId.orEmpty()) }
+    // Plan A (A-P2-13): selection lives in the VM (MeshUiState.selectedPeerId),
+    // initialised once and falling back to the first peer only when the selected
+    // id disappears — a peers-list refresh no longer re-addresses packs.
+    val selectedPeerId = state.selectedPeerId
     var message by remember { mutableStateOf("") }
     var incoming by remember { mutableStateOf("") }
     var standStatus by remember { mutableStateOf("OCCUPIED") }
@@ -41,23 +51,40 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     var selectedRadioKey by remember { mutableStateOf("") }
     var confirmWifiRecipient by remember { mutableStateOf(false) }
     var permissionTick by remember { mutableIntStateOf(0) }
-    val radioPermissions = remember {
-        buildList {
-            if (Build.VERSION.SDK_INT >= 31) {
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-                add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            }
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
-            if (Build.VERSION.SDK_INT < 33) add(Manifest.permission.ACCESS_FINE_LOCATION)
+    val grantedRadioPermissions = MeshPermissionPolicy.allRuntimePermissions.filter {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }.toSet()
+    val missingPermissions = MeshPermissionPolicy.missingPermissions(
+        Build.VERSION.SDK_INT,
+        setOf(MeshRadioKind.BLE, MeshRadioKind.WIFI_DIRECT),
+        grantedRadioPermissions
+    )
+    val locationManager =
+        context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    val systemLocationEnabled = runCatching {
+        if (Build.VERSION.SDK_INT >= 28) {
+            locationManager?.isLocationEnabled == true
+        } else {
+            @Suppress("DEPRECATION")
+            locationManager?.let {
+                it.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    it.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            } == true
         }
-    }
-    val missingPermissions = radioPermissions.filter {
-        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-    }
+    }.getOrDefault(false)
+    val locationToggleBlocked =
+        (MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.BLE) ||
+            MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.WIFI_DIRECT)) &&
+            !systemLocationEnabled
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissionTick++ }
+    ) {
+        permissionTick++
+        // Plan A (A-P2-6): a grant while the sheet is open must take effect now,
+        // not after a sheet/tab cycle. refreshPermissions() restarts sensor
+        // collection, which re-captures fine/coarse permission state.
+        model.sensors.refreshPermissions()
+    }
     var scanMode by remember { mutableStateOf<String?>(null) }
     var pendingScanMode by remember { mutableStateOf<String?>(null) }
     var scanStatus by remember { mutableStateOf("") }
@@ -84,7 +111,16 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
         }
     }
     val selectedRadio = state.discoveredPeers.firstOrNull { it.key == selectedRadioKey }
-    DisposableEffect(model) { onDispose { model.stopMeshDiscovery() } }
+    // A-P3-11: stopping discovery on every composition disposal killed it on
+    // rotation (a configuration change), forcing a manual restart. Stop only
+    // on a genuine dismissal — during a configuration change the Activity is
+    // being recreated, not torn down. The sheet's own dismiss path
+    // (onDismissRequest / close button) still reaches this onDispose with
+    // isChangingConfigurations false, so dismissal still stops discovery.
+    val activity = context as? Activity
+    DisposableEffect(model) {
+        onDispose { if (activity?.isChangingConfigurations != true) model.stopMeshDiscovery() }
+    }
     val activeScanMode = scanMode
     if (activeScanMode != null) {
         QrScannerScreen(
@@ -145,7 +181,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         state.peers.forEach { peer ->
                             FilterChip(
                                 selected = selectedPeerId == peer.peerId,
-                                onClick = { selectedPeerId = peer.peerId },
+                                onClick = { model.selectMeshPeer(peer.peerId) },
                                 label = { Text(peer.displayName) }
                             )
                         }
@@ -157,6 +193,20 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         Text("Enable nearby radio permissions (${missingPermissions.size})")
                     }
                     Text("Permission state ${permissionTick + 1}.")
+                }
+                if (locationToggleBlocked) {
+                    Text("Android Location is off. Bluetooth and Wi-Fi Direct partner discovery need Location turned on. QR packs work without it.")
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Open Location settings")
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
@@ -193,8 +243,12 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 )
                 if (telemetry.gnssState == "FIX" && telemetry.latitude != null && telemetry.longitude != null) {
                     Text("GNSS fix ${telemetry.latitude}, ${telemetry.longitude} (age ${telemetry.fixAgeMs ?: 0} ms) — SOS will include coordinates.")
+                } else if (telemetry.latitude != null && telemetry.longitude != null) {
+                    // Plan A (P1#1): a last-known fix is shown labelled stale — it is
+                    // never sent. The SOS result message says the same thing.
+                    Text("Waiting for a fresh fix — last known fix ${telemetry.latitude}, ${telemetry.longitude} is stale (age ${telemetry.fixAgeMs ?: 0} ms) and will NOT be sent. An SOS created now would have no coordinates.")
                 } else {
-                    Text("NO GNSS FIX (${telemetry.gnssState.lowercase()}) — an SOS created now would have no coordinates.")
+                    Text("NO GNSS FIX (${telemetry.gnssState.lowercase()}) — waiting for a fix. An SOS created now would have no coordinates.")
                 }
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),

@@ -1,0 +1,16 @@
+{
+  "entry_schema": {
+    "commercial_ok": "true only when that licence permits commercial use",
+    "model_id": "Short stable id, e.g. qwen2.5-0.5b-instruct-q4_k_m",
+    "notes": "Anything else the reviewer needs (quantisation, context, known limits)",
+    "sha256": "Expected SHA-256, 64 lowercase hex digits",
+    "size_bytes": "Expected exact byte count (integer)",
+    "source_url": "Publisher page for the weights (model card or download page), not a bare file host",
+    "tier": "HoundModelTier name, e.g. LITE_1B_Q4",
+    "weight_license": "Licence the publisher distributes the weights under, e.g. Apache-2.0"
+  },
+  "models": [],
+  "notes": "Plan E (A-P2-18): committed GGUF model manifest. No model URL is shipped or suggested in-app, and no weights are bundled \u2014 the models list is intentionally empty. Before any model URL is ever shipped or suggested in-app, add one entry per model with its publisher source, expected size, SHA-256, and weight licence; the Pro flavour refuses entries whose licence does not permit commercial use (GgufModelStore.download enforces commercialOk in Pro before any connection is opened). The download UI requires the same fields for user-supplied URLs.",
+  "project": "HuntingDog",
+  "schema_version": "1.0.0"
+}

@@ -233,10 +233,26 @@ private class MemoryVaultDao : VaultDao {
     }
     override suspend fun deletedPinIds() = pins().filter { it.deleted }.map { it.id }
     override fun observeTracks() = trackFlow
+    override suspend fun trackById(id: String) = trackFlow.value.firstOrNull { it.id == id }
     override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
+    override suspend fun updateTrack(track: BreadcrumbTrack): Int {
+        if (trackFlow.value.none { it.id == track.id }) return 0
+        trackFlow.value = trackFlow.value.map { if (it.id == track.id) track else it }
+        return 1
+    }
+    override suspend fun deleteTrack(id: String) { trackFlow.value = trackFlow.value.filterNot { it.id == id } }
     override fun observeJournal() = journalFlow
     override suspend fun journal() = journalFlow.value
     override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
+    override suspend fun upsertPin(pin: VaultPin) {
+        pinFlow.value = pins().filterNot { it.id == pin.id } + pin
+    }
+    override suspend fun upsertTrack(track: BreadcrumbTrack) {
+        trackFlow.value = trackFlow.value.filterNot { it.id == track.id } + track
+    }
+    override suspend fun upsertJournal(entry: JournalEntry) {
+        journalFlow.value = journal().filterNot { it.id == entry.id } + entry
+    }
     override suspend fun deleteJournal(id: String) { journalFlow.value = journal().filterNot { it.id == id } }
     override fun observePeers() = peerFlow
     override suspend fun peers() = peerFlow.value

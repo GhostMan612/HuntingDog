@@ -3,27 +3,59 @@
 
 package com.huntingdog.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -31,6 +63,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,11 +76,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.lifecycle.Lifecycle
@@ -59,33 +94,54 @@ import com.huntingdog.BuildConfig
 import com.huntingdog.R
 import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
+import com.huntingdog.data.atlas.SurvivalCategories
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
 import com.huntingdog.ui.ai.HoundMindSoulSettings
+import com.huntingdog.ui.billing.BillingUpgradeSection
 import com.huntingdog.ui.mesh.MeshSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal fun sensorsActiveForTab(tab: String, meshSheetOpen: Boolean): Boolean =
-    tab == "Map" || tab == "Settings" || meshSheetOpen
+internal fun sensorsActiveForTab(
+    tab: String,
+    meshSheetOpen: Boolean,
+    settingsDrawerOpen: Boolean = false
+): Boolean =
+    // Plan A (P1#1): sensors also start when the Vault tab opens, so a cold
+    // fix has time to arrive before the user opens the Mesh sheet and makes an SOS.
+    // WO-013B (M2): the Settings drawer also activates sensors so opening it
+    // from Atlas/Survival shows live telemetry instead of stale values.
+    tab == "Map" || tab == "Vault" || meshSheetOpen || settingsDrawerOpen
 
 @Composable
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
     var meshSheet by remember { mutableStateOf(false) }
+    var settingsDrawerOpen by remember { mutableStateOf(false) }
+    var showGlobalSettings by remember { mutableStateOf(false) }
+    BackHandler(enabled = settingsDrawerOpen) { settingsDrawerOpen = false }
+    BackHandler(enabled = showGlobalSettings) { showGlobalSettings = false }
+    var dnrUrl by remember { mutableStateOf<String?>(null) }
+    var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
+    var survivalMenuExpanded by remember { mutableStateOf(false) }
+    var expandedGuideIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val uiContext = LocalContext.current
     val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
     var redLight by rememberSaveable { mutableStateOf(initialUiSettings.redLight) }
-    LaunchedEffect(dark, redLight) {
+    var meshDisplayName by rememberSaveable { mutableStateOf(initialUiSettings.meshDisplayName) }
+    LaunchedEffect(dark, redLight, meshDisplayName) {
         withContext(Dispatchers.IO) {
             runCatching {
-                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight))
+                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight, meshDisplayName))
+            }.onFailure { failure ->
+                model.reportUiPreferencesSaveFailure(failure.message?.take(160) ?: "unknown error")
             }
         }
     }
@@ -93,9 +149,13 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         verification?.let { tab = it.tab; redLight = it.night }
     }
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner, model, tab, meshSheet) {
+    // Plan A (A-P2-12): mesh + Hound foreground follow the app lifecycle ONLY.
+    // The old effect was keyed on tab/meshSheet, so every tab hop disposed it,
+    // called setMeshForeground(false), and silently killed active discovery
+    // (and TTS). Discovery now ends only on real backgrounding or when the
+    // Mesh sheet is dismissed (MeshSheet's own onDispose still stops it).
+    DisposableEffect(owner, model) {
         fun sync() {
-            model.sensors.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && sensorsActiveForTab(tab, meshSheet))
             model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
@@ -104,9 +164,32 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         sync()
         onDispose {
             owner.lifecycle.removeObserver(observer)
-            model.sensors.setForeground(false)
             model.setHoundForeground(false)
             model.setMeshForeground(false)
+        }
+    }
+    // Sensors stay tab-gated in their own effect: they run on Map / Settings /
+    // Vault and while the Mesh sheet is open, and stop on other tabs.
+    // Merge note: main's K4 LaunchedEffect re-applied all three flags on tab
+    // change; it is subsumed here — this effect re-applies sensors on tab
+    // change, and hound/mesh need no re-application (lifecycle-only per
+    // A-P2-12 above; re-applying the same lifecycle value would be a no-op).
+    // K4's cost note stands: keeping discovery alive across tab hops costs
+    // radio/battery; whether keep-vs-kill is right is a Moto G device
+    // decision for Glenn.
+    DisposableEffect(owner, model, tab, meshSheet, settingsDrawerOpen) {
+        fun sync() {
+            model.sensors.setForeground(
+                owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                    sensorsActiveForTab(tab, meshSheet, settingsDrawerOpen)
+            )
+        }
+        val observer = LifecycleEventObserver { _, _ -> sync() }
+        owner.lifecycle.addObserver(observer)
+        sync()
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            model.sensors.setForeground(false)
         }
     }
     var search by rememberSaveable { mutableStateOf("") }
@@ -117,41 +200,60 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var lat by remember { mutableStateOf("") }
     var lon by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf(false) }
-    val uriHandler = LocalUriHandler.current
-    val tabs = listOf("Map" to Icons.Default.Place, "Atlas" to Icons.Default.Home, "Survival" to Icons.Default.Search,
-        "Vault" to Icons.Default.Place, "Settings" to Icons.Default.Settings)
+    val tabs = listOf(
+        "Map" to (Icons.Rounded.Map to Icons.Outlined.Map),
+        "Atlas" to (Icons.Rounded.MenuBook to Icons.Outlined.MenuBook),
+        "Survival" to (Icons.Rounded.LocalFireDepartment to Icons.Outlined.LocalFireDepartment),
+        "Vault" to (Icons.Rounded.Lock to Icons.Outlined.Lock)
+    )
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
+      if (showGlobalSettings) {
+        GlobalSettingsScreen(
+            model = model,
+            mind = mind,
+            telemetry = telemetry,
+            dark = dark,
+            onDarkChange = { dark = it },
+            redLight = redLight,
+            onRedLightChange = { redLight = it },
+            meshDisplayName = meshDisplayName,
+            onMeshDisplayNameChange = { meshDisplayName = it },
+            uiPreferencesError = state.uiPreferencesError,
+            onBack = { showGlobalSettings = false }
+        )
+      } else {
+      Box(Modifier.fillMaxSize()) {
         Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, bottomBar = {
             ShortNavigationBar {
-                tabs.forEach { (label, icon) ->
+                tabs.forEach { (label, icons) ->
+                    val selected = tab == label
                     ShortNavigationBarItem(
-                        selected = tab == label, onClick = { tab = label },
-                        icon = { Icon(icon, contentDescription = null) }, label = { Text(label) }
+                        selected = selected, onClick = { tab = label },
+                        icon = {
+                            Icon(
+                                if (selected) icons.first else icons.second,
+                                contentDescription = null
+                            )
+                        }, label = { Text(label) }
                     )
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding))
-            else LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    BackdropHeader(
-                        title = "Hunting Dog • $tab",
-                        drawableRes = when (tab) {
-                            "Atlas" -> R.drawable.bg_fishing_bathymetry
-                            "Survival" -> R.drawable.bg_survival_journal
-                            "Vault" -> R.drawable.bg_menu_topo
-                            "Settings" -> if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
-                            else -> R.drawable.bg_menu_topo
-                        },
-                        night = redLight
-                    )
-                }
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding), onOpenSettings = { settingsDrawerOpen = true }, onOpenGlobalSettings = { showGlobalSettings = true })
+            else Column(Modifier.fillMaxSize().padding(padding)) {
+                AppBanner(
+                    tab = tab,
+                    night = redLight,
+                    onOpenGlobalSettings = { showGlobalSettings = true },
+                    onOpenDrawer = { settingsDrawerOpen = true }
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 when (tab) {
                     "Atlas" -> {
@@ -171,10 +273,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 Text(regulation.limits)
                                 Text(regulation.notes)
                                 Text("Source: ${regulation.sourceUrl}", style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { uriHandler.openUri(regulation.sourceUrl) }) { Text("View official source") }
+                                TextButton(onClick = { dnrUrl = regulation.sourceUrl }) { Text("View official source") }
                             }
                         }
-                        item { TextButton(onClick = { uriHandler.openUri(AtlasRepository.LAKEFINDER_URL) }) { Text("MN DNR LakeFinder (online)") } }
+                        item { TextButton(onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }) { Text("MN DNR LakeFinder (online)") } }
                         item { Text("Public lands • verify access and closures", style = MaterialTheme.typography.titleLarge) }
                         items(state.lands, key = { it.id }) { land ->
                             FieldCard { Text(land.name); Text(land.agency); Text(land.notes) }
@@ -187,22 +289,88 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             label = { Text("Search survival guides") }, modifier = Modifier.fillMaxWidth(),
                             enabled = !state.referenceLoading && state.referenceError == null
                         ) }
+                        item {
+                            Box {
+                                OutlinedTextField(
+                                    value = survivalCategory,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Category") },
+                                    trailingIcon = {
+                                        IconButton(onClick = { survivalMenuExpanded = true }) {
+                                            Icon(
+                                                Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "Choose survival category"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                DropdownMenu(
+                                    expanded = survivalMenuExpanded,
+                                    onDismissRequest = { survivalMenuExpanded = false }
+                                ) {
+                                    SurvivalCategories.options(state.guides).forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option) },
+                                            onClick = {
+                                                survivalCategory = option
+                                                survivalMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (state.referenceLoading) item { CircularProgressIndicator() }
                         state.referenceError?.let { item { Text(it) } }
-                        if (!state.referenceLoading && state.referenceError == null && state.guides.isEmpty()) {
+                        val visibleGuides = SurvivalCategories.filter(state.guides, survivalCategory)
+                        if (!state.referenceLoading && state.referenceError == null && visibleGuides.isEmpty()) {
                             item { Text("No matching guides.") }
                         }
-                        items(state.guides, key = { it.id }) { guide ->
+                        items(visibleGuides, key = { it.id }) { guide ->
+                            val expanded = guide.id in expandedGuideIds
                             FieldCard {
-                                Text(guide.title, style = MaterialTheme.typography.titleMedium)
-                                Text(guide.category)
-                                Text(guide.steps)
-                                Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(guide.title, style = MaterialTheme.typography.titleMedium)
+                                        Text(guide.category, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            "Priority ${guide.priorityLevel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        expandedGuideIds = if (expanded) {
+                                            expandedGuideIds - guide.id
+                                        } else {
+                                            expandedGuideIds + guide.id
+                                        }
+                                    }) {
+                                        Icon(
+                                            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = if (expanded) "Collapse guide" else "Expand guide"
+                                        )
+                                    }
+                                }
+                                if (expanded) {
+                                    guide.steps.split("\n").filter { it.isNotBlank() }.forEach { step ->
+                                        Text(step, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
                     "Vault" -> {
                         item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
+                        item { VaultTransferSection(model) }
                         item {
                             Button(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
                         }
@@ -264,30 +432,102 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             }
                         }
                     }
-                    "Settings" -> {
-                        item { Text(if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK" else "Free edition • trial activation and checkout unavailable") }
-                        item { HoundMindSoulSettings(model, mind) }
-                        item { Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}") }
-                        item { Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.") }
-                        item { Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.") }
-                        telemetry.solunar?.let { solar -> item { Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.") } }
-                        item { Row { Text("Dark theme"); Switch(dark, { dark = it }) } }
-                        item { Row { Text("Red-light mode"); Switch(redLight, { redLight = it }) } }
-                        item { Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer is planned, not yet available.") }
-                        item { Text("Offline maps use imported local PMTiles/MBTiles. No terrain is bundled. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.") }
-                        item { Text("Pack revision: 0.2.0-seed. Pack build metadata is not a regulation verification date.") }
-                    }
                 }
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
+                }
             }
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
+        dnrUrl?.let { url -> DnrMiniBrowserScreen(url) { dnrUrl = null } }
+        if (tab != "Map" && !settingsDrawerOpen) {
+            Box(
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(24.dp)
+                    .pointerInput(tab) {
+                        detectHorizontalDragGestures { _, amount ->
+                            if (amount < -40f) settingsDrawerOpen = true
+                        }
+                    }
+            )
+        }
+        AnimatedVisibility(
+            visible = settingsDrawerOpen,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { settingsDrawerOpen = false }
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(320.dp)
+                        .pointerInput(settingsDrawerOpen) {
+                            detectHorizontalDragGestures { _, amount ->
+                                if (amount > 60f) settingsDrawerOpen = false
+                            }
+                        }
+                ) {
+                    Column(
+                        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(
+                                if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
+                            ),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = if (redLight) 0.55f else 0.32f,
+                            modifier = Modifier.fillMaxWidth().height(96.dp)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Settings • $tab", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = { settingsDrawerOpen = false }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close Settings")
+                            }
+                        }
+                        Text("Per-screen settings for $tab. Global user settings are under the logo at the top-left of the banner.")
+                        HoundMindSoulSettings(model, mind)
+                        Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.")
+                        Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.")
+                        telemetry.solunar?.let { solar ->
+                            Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
+                        }
+                        Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
+                        Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.")
+                        Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
+                    }
+                }
+            }
+        }
+      }
+      }
     }
 }
 
 @Composable
-private fun BackdropHeader(title: String, drawableRes: Int, night: Boolean) {
-    Box(Modifier.fillMaxWidth().height(108.dp)) {
+internal fun AppBanner(
+    tab: String,
+    night: Boolean,
+    onOpenGlobalSettings: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val drawableRes = when (tab) {
+        "Atlas" -> R.drawable.bg_fishing_bathymetry
+        "Survival" -> R.drawable.bg_survival_journal
+        else -> R.drawable.bg_menu_topo
+    }
+    Box(modifier.fillMaxWidth().height(52.dp)) {
         Image(
             painter = painterResource(drawableRes),
             contentDescription = null,
@@ -295,11 +535,99 @@ private fun BackdropHeader(title: String, drawableRes: Int, night: Boolean) {
             alpha = if (night) 0.55f else 0.32f,
             modifier = Modifier.fillMaxSize()
         )
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)
-        )
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onOpenGlobalSettings) {
+                Image(
+                    painter = painterResource(R.drawable.ic_splash_hound),
+                    contentDescription = "Open global settings",
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "Hunting Dog • $tab",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Open Settings")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSettingsScreen(
+    model: FieldViewModel,
+    mind: com.huntingdog.ui.HoundMindState,
+    telemetry: com.huntingdog.core.sensors.FieldTelemetry,
+    dark: Boolean,
+    onDarkChange: (Boolean) -> Unit,
+    redLight: Boolean,
+    onRedLightChange: (Boolean) -> Unit,
+    // G4: own mesh display name, shown to mesh peers.
+    meshDisplayName: String,
+    onMeshDisplayNameChange: (String) -> Unit,
+    uiPreferencesError: String?,
+    onBack: () -> Unit
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back to app")
+                }
+                Text("User settings", style = MaterialTheme.typography.titleLarge)
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (BuildConfig.IS_PRO_EDITION) {
+                    Text("Pro edition • no billing SDK")
+                } else {
+                    BillingUpgradeSection(model, mind.billingUi)
+                }
+                Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
+                Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}")
+                Row(
+                    Modifier.toggleable(value = dark, role = Role.Switch) { onDarkChange(it) }
+                ) {
+                    Text("Dark theme")
+                    Spacer(Modifier.weight(1f))
+                    Switch(checked = dark, onCheckedChange = null)
+                }
+                Row(
+                    Modifier.toggleable(value = redLight, role = Role.Switch) { onRedLightChange(it) }
+                ) {
+                    Text("Red-light mode")
+                    Spacer(Modifier.weight(1f))
+                    Switch(checked = redLight, onCheckedChange = null)
+                }
+                OutlinedTextField(
+                    value = meshDisplayName,
+                    onValueChange = { onMeshDisplayNameChange(it.take(UiPreferences.MAX_DISPLAY_NAME_LENGTH)) },
+                    label = { Text("Mesh display name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
+                uiPreferencesError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+                Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
+                Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
+            }
+        }
     }
 }
 

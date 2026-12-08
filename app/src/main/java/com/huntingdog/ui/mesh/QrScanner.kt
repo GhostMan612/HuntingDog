@@ -24,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -34,6 +33,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -51,7 +51,12 @@ internal fun decodeQrLuminance(yPlane: ByteArray, width: Int, height: Int, rowSt
             DecodeHintType.TRY_HARDER to true
         )
         val binary = BinaryBitmap(HybridBinarizer(source))
-        MultiFormatReader().apply { setHints(hints) }.decode(binary).text
+        // NB: MultiFormatReader.decode(BinaryBitmap) resets hints to null
+        // (zxing-core 3.5.3), so hints passed via setHints() are silently
+        // discarded and every format is tried — a QR module row can then
+        // parse as a valid UPC-E (8 digits) and win over the QR reader.
+        // Pass the hints to decode() so only QR codes are attempted.
+        MultiFormatReader().decode(binary, hints).text
     } catch (_: Exception) {
         null
     }
@@ -59,6 +64,7 @@ internal fun decodeQrLuminance(yPlane: ByteArray, width: Int, height: Int, rowSt
 
 internal class QrCodeAnalyzer(
     private val maxChars: Int,
+    private val resultExecutor: Executor = Executor { command -> command.run() },
     private val onDecoded: (String) -> Unit
 ) : ImageAnalysis.Analyzer {
     private val delivered = AtomicBoolean(false)
@@ -79,7 +85,7 @@ internal class QrCodeAnalyzer(
             val decoded = decodeQrLuminance(tight, image.width, image.height, image.width)
             val valid = validateScannedQrText(decoded, maxChars)
             if (valid != null && delivered.compareAndSet(false, true)) {
-                onDecoded(valid)
+                resultExecutor.execute { onDecoded(valid) }
             }
         } catch (_: Exception) {
             Unit
@@ -100,7 +106,7 @@ fun QrScannerScreen(maxChars: Int, onDecoded: (String) -> Unit, onClose: () -> U
     val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
     DisposableEffect(lifecycleOwner) {
         val executor = Executors.newSingleThreadExecutor()
-        val analyzer = QrCodeAnalyzer(maxChars) { text ->
+        val analyzer = QrCodeAnalyzer(maxChars, ContextCompat.getMainExecutor(context)) { text ->
             status = "QR code captured"
             onDecoded(text)
         }

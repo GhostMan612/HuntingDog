@@ -91,6 +91,26 @@ CREATE INDEX IF NOT EXISTS idx_pins_type_vis ON tactical_pins(pin_type, visibili
 CREATE INDEX IF NOT EXISTS idx_journal_created ON field_journal_entries(created_at_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_mesh_received ON mesh_ledger(received_at_utc DESC);
 
+-- REA auto-copy C9 (QField delta journal, ideas-only): one row per journaled
+-- delta, with the full entry JSON as the source of truth. Mirrors the
+-- Migration(4, 5) SQL in VaultDatabase.kt.
+CREATE TABLE IF NOT EXISTS delta_journal (
+    delta_uuid TEXT PRIMARY KEY,
+    journal_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    method TEXT NOT NULL CHECK(method IN ('create', 'patch', 'delete')),
+    local_layer_id TEXT NOT NULL,
+    source_layer_id TEXT NOT NULL,
+    local_pk TEXT NOT NULL,
+    source_pk TEXT NOT NULL,
+    delta_json TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    created_at_utc INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk);
+
 -- Defense in depth: direct SQL cannot make a secret spot mesh-shareable.
 CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
 BEFORE INSERT ON tactical_pins

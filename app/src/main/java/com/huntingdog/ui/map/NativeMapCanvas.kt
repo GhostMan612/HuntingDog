@@ -6,6 +6,7 @@ package com.huntingdog.ui.map
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.opengl.EGL14
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import com.huntingdog.data.vault.*
 import kotlinx.serialization.json.*
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.*
 import org.maplibre.android.storage.FileSource
@@ -32,6 +34,12 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.*
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
+import kotlin.math.roundToInt
+
+// A-P3-22: bottom-sheet camera padding, in dp. The sheet height is not
+// measurable from the canvas; 320 dp is the documented default — tune if the
+// pin sheet grows.
+private const val SHEET_PADDING_DP = 320
 
 object MapGlSupport {
     fun available(context: Context): Boolean {
@@ -57,19 +65,32 @@ fun NativeMapCanvas(
     pack: OfflineMapPack?,
     onDrop: (Double, Double) -> Unit, onSelect: (String) -> Unit, modifier: Modifier = Modifier,
     reconWaypoints: List<ReconWaypoint> = emptyList(),
-    reconHome: GeoCoordinate? = null
+    reconHome: GeoCoordinate? = null,
+    userLocation: GeoCoordinate? = null,
+    locationAccuracyM: Float? = null,
+    headingDeg: Double? = null,
+    guidanceTarget: GeoCoordinate? = null,
+    centerSignal: Long = 0L,
+    northUpSignal: Long = 0L,
+    allowLiveTiles: Boolean = true,
+    // A-P3-22: true while any bottom sheet is open, so the camera focal point
+    // moves up and a selected pin does not sit under the sheet.
+    sheetOpen: Boolean = false
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var failure by remember { mutableStateOf<String?>(null) }
     val drop by rememberUpdatedState(onDrop)
     val select by rememberUpdatedState(onSelect)
+    val allowLiveTilesRef = remember { java.util.concurrent.atomic.AtomicBoolean(allowLiveTiles) }
+    SideEffect { allowLiveTilesRef.set(allowLiveTiles) }
     val view = remember {
         try {
             if (!MapGlSupport.available(context)) null else {
                 MapLibre.getInstance(context)
                 FileSource.getInstance(context).setResourceTransform { _, url ->
                     if (url.startsWith("asset://") || url.startsWith("file://") ||
+                        (allowLiveTilesRef.get() && LiveMapStyle.isAllowedLiveTileUrl(url)) ||
                         url.startsWith("pmtiles://file://") || url.startsWith("mbtiles:///")) url
                     else "asset://map/blocked-resource"
                 }
@@ -107,7 +128,13 @@ fun NativeMapCanvas(
             ready.uiSettings.isLogoEnabled = false
             ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }
             ready.addOnMapClickListener { point ->
-                val hit = ready.queryRenderedFeatures(ready.projection.toScreenLocation(point), "tactical-pins").firstOrNull()
+                // A-P3-21: 48 dp touch slop — query a box around the tap, not
+                // the exact point. Glove/field taps on the 8 dp pin circles
+                // missed with exact-point hit-testing.
+                val screen = ready.projection.toScreenLocation(point)
+                val slop = 24f * context.resources.displayMetrics.density
+                val box = RectF(screen.x - slop, screen.y - slop, screen.x + slop, screen.y + slop)
+                val hit = ready.queryRenderedFeatures(box, "tactical-pins").firstOrNull()
                 hit?.getStringProperty("id")?.let(select)
                 hit != null
             }
@@ -136,6 +163,9 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("vault-tracks"))
             style.addSource(GeoJsonSource("recon-points"))
             style.addSource(GeoJsonSource("recon-path"))
+            style.addSource(GeoJsonSource("user-location"))
+            style.addSource(GeoJsonSource("user-heading"))
+            style.addSource(GeoJsonSource("bearing-guidance"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
@@ -151,6 +181,16 @@ fun NativeMapCanvas(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            style.addLayer(CircleLayer("location-accuracy", "user-location").withProperties(
+                circleColor("#448AFF"), circleOpacity(0.18f),
+                circleRadius(Expression.get("radius"))))
+            style.addLayer(LineLayer("location-heading", "user-heading").withProperties(
+                lineColor("#1976D2"), lineWidth(3f)))
+            style.addLayer(CircleLayer("location-puck", "user-location").withProperties(
+                circleColor("#1976D2"), circleRadius(9f),
+                circleStrokeColor("#FFFFFF"), circleStrokeWidth(2f)))
+            style.addLayer(LineLayer("bearing-guidance-line", "bearing-guidance").withProperties(
+                lineColor("#FFD54F"), lineWidth(2.5f), lineOpacity(0.85f)))
             loaded = style
             failure = null
         }
@@ -211,6 +251,88 @@ fun NativeMapCanvas(
             emptyList()
         }
         style.getSourceAs<GeoJsonSource>("recon-path")?.setGeoJson(collection(pathFeature))
+    }
+    LaunchedEffect(loaded, userLocation, locationAccuracyM, headingDeg) {
+        val style = loaded ?: return@LaunchedEffect
+        if (userLocation == null) {
+            style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(emptyList()))
+            style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(emptyList()))
+            return@LaunchedEffect
+        }
+        val zoom = map?.cameraPosition?.zoom ?: 15.0
+        val latitudeCos = kotlin.math.cos(Math.toRadians(userLocation.lat)).coerceAtLeast(1e-6)
+        val metersPerPixel = 156543.03392 * latitudeCos /
+            Math.pow(2.0, zoom)
+        val radiusPx = ((locationAccuracyM ?: 25f) / metersPerPixel.toFloat()).coerceIn(10f, 220f)
+        style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(listOf(
+            feature(point(userLocation.lat, userLocation.lon), buildJsonObject { put("radius", radiusPx) })
+        )))
+        val headingFeatures = if (headingDeg != null && headingDeg.isFinite()) {
+            val bearingRad = Math.toRadians(headingDeg)
+            val tipLat = userLocation.lat + (120.0 * kotlin.math.cos(bearingRad)) / 111320.0
+            val tipLon = userLocation.lon + (120.0 * kotlin.math.sin(bearingRad)) /
+                (111320.0 * latitudeCos)
+            listOf(feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray {
+                    add(buildJsonArray { add(userLocation.lon); add(userLocation.lat) })
+                    add(buildJsonArray { add(tipLon); add(tipLat) })
+                })
+            }))
+        } else {
+            emptyList()
+        }
+        style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(headingFeatures))
+    }
+    // Bearing-guidance line: observer fix -> selected target pin. Drawn only
+    // while a guidance target is active; empty otherwise.
+    LaunchedEffect(loaded, userLocation, guidanceTarget) {
+        val style = loaded ?: return@LaunchedEffect
+        val lineFeatures = if (userLocation != null && guidanceTarget != null) {
+            listOf(feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray {
+                    add(buildJsonArray { add(userLocation.lon); add(userLocation.lat) })
+                    add(buildJsonArray { add(guidanceTarget.lon); add(guidanceTarget.lat) })
+                })
+            }))
+        } else {
+            emptyList()
+        }
+        style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
+    }
+    var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
+    // A-P3-22: camera padding for the bottom sheet. When a sheet is open the
+    // camera focal point moves up so a selected pin (or the user location)
+    // does not sit under the sheet; when no sheet is open the padding is 0
+    // and behaviour is unchanged.
+    LaunchedEffect(map, sheetOpen) {
+        val readyMap = map ?: return@LaunchedEffect
+        val bottomPx = if (sheetOpen) (SHEET_PADDING_DP * context.resources.displayMetrics.density).roundToInt() else 0
+        readyMap.setPadding(0, 0, 0, bottomPx)
+    }
+    LaunchedEffect(map, northUpSignal) {
+        val readyMap = map ?: return@LaunchedEffect
+        if (northUpSignal > 0 && northUpSignal != lastNorthUpSignal) {
+            lastNorthUpSignal = northUpSignal
+            val northUp = CameraPosition.Builder(readyMap.cameraPosition).bearing(0.0).build()
+            readyMap.animateCamera(CameraUpdateFactory.newCameraPosition(northUp), 400)
+        }
+    }
+    var centeredOnFix by remember { mutableStateOf(false) }
+    var lastCenterSignal by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(map, userLocation, centerSignal) {
+        val readyMap = map ?: return@LaunchedEffect
+        val loc = userLocation ?: return@LaunchedEffect
+        val requested = centerSignal != lastCenterSignal
+        if (!centeredOnFix || requested) {
+            val zoom = readyMap.cameraPosition.zoom.coerceAtLeast(15.0)
+            readyMap.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(loc.lat, loc.lon), zoom), 600
+            )
+            centeredOnFix = true
+            lastCenterSignal = centerSignal
+        }
     }
     Box(modifier) {
         if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())

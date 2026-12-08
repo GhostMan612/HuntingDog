@@ -11,6 +11,14 @@ val sourceCommit = providers.exec {
     workingDir(rootProject.projectDir)
     commandLine("git", "rev-parse", "HEAD")
 }.standardOutput.asText.get().trim()
+// T4-F9: a dirty tree used to record the clean HEAD. Mark it, so a build
+// from uncommitted changes can never masquerade as a clean-HEAD build.
+// Untracked files (??) do not count, matching `git describe --dirty`.
+val sourceTreeDirty = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "status", "--porcelain")
+}.standardOutput.asText.get().lines().any { it.isNotBlank() && !it.startsWith("??") }
+val sourceCommitField = if (sourceTreeDirty) "$sourceCommit-dirty" else sourceCommit
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -32,7 +40,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
+        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommitField\"")
         buildConfigField("String", "DJI_APP_KEY", "\"$djiAppKey\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -51,7 +59,7 @@ android {
         create("free") {
             dimension = "edition"
             buildConfigField("boolean", "IS_PRO_EDITION", "false")
-            buildConfigField("int", "PRO_TRIAL_DAYS", "14")
+            buildConfigField("int", "PRO_TRIAL_DAYS", "7")
             resValue("string", "app_name", "Hunting Dog")
         }
         create("pro") {
@@ -71,6 +79,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Plan E (A-P3-31): keep full native debug symbols so native
+            // crashes (SQLCipher/MapLibre/llama.cpp) are readable in Play
+            // Console. The mapping-upload step is intentionally NOT added
+            // here: it awaits Glenn's Play signing/AAB decision (A-P2-19),
+            // because there is no signing story to upload a mapping under.
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
         }
     }
 
@@ -96,12 +112,14 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
@@ -118,6 +136,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.zxing:core:3.5.3")
+    add("freeImplementation", "com.android.billingclient:billing-ktx:7.1.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")

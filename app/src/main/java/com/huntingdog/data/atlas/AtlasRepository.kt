@@ -29,8 +29,19 @@ data class SurvivalGuide(
     val title: String,
     val category: String,
     val steps: String,
-    val warnings: String
+    val warnings: String,
+    val priorityLevel: Int = 3
 )
+
+object SurvivalCategories {
+    const val ALL = "All categories"
+
+    fun options(guides: List<SurvivalGuide>): List<String> =
+        listOf(ALL) + guides.map { it.category }.distinct().sorted()
+
+    fun filter(guides: List<SurvivalGuide>, selected: String): List<SurvivalGuide> =
+        if (selected == ALL) guides else guides.filter { it.category == selected }
+}
 
 data class PublicLand(
     val id: String, val name: String, val agency: String, val notes: String,
@@ -71,18 +82,20 @@ class AtlasRepository(private val query: ReferenceQuery) : Closeable {
 
     fun survivalGuides(search: String = ""): List<SurvivalGuide> {
         val rows = if (search.isBlank()) {
-            query.rows("SELECT guide_id, title, category, steps_markdown, warnings FROM survival_guides ORDER BY priority_level, title")
+            query.rows("SELECT guide_id, title, category, steps_markdown, warnings, priority_level FROM survival_guides ORDER BY priority_level, title")
         } else {
             val expression = ftsExpression(search) ?: return emptyList()
             query.rows(
-                """SELECT guide_id, title, category, steps_markdown, warnings
+                """SELECT guide_id, title, category, steps_markdown, warnings,
+                    (SELECT priority_level FROM survival_guides
+                     WHERE survival_guides.rowid = survival_guides_fts.rowid) AS priority_level
                     FROM survival_guides_fts WHERE survival_guides_fts MATCH ?
                     ORDER BY rank LIMIT 50""", listOf(expression)
             )
         }
         return rows.map {
             SurvivalGuide(it.required("guide_id"), it.required("title"), it.required("category"),
-                it.required("steps_markdown"), it.required("warnings"))
+                it.required("steps_markdown"), it.required("warnings"), it.required("priority_level").toInt())
         }
     }
 

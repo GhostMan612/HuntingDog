@@ -49,10 +49,16 @@ class HoundAiDeviceTest {
     @Test fun houndSettingsDraftsNeverPersistOnKeystrokes() {
         val store = PersonaStore(File(context.noBackupFilesDir, "persona"))
         val before = store.read()
-        compose.onNodeWithText("Settings").performClick()
-        compose.onNodeWithText("Hound Mind & Soul").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Open Settings").performClick()
+        compose.onNodeWithText("Hound Mind & Soul").performScrollTo().assertIsDisplayed()
         if (BuildConfig.IS_PRO_EDITION) {
-            compose.onNodeWithText("soul.md").performScrollTo().performTextReplacement("unsaved device test draft")
+            compose.onNodeWithText("soul.md").performScrollTo()
+            compose.waitUntil(timeoutMillis = 15_000) {
+                val node = compose.onNodeWithText("soul.md").fetchSemanticsNode()
+                    ?: return@waitUntil false
+                node.config.none { it.key == androidx.compose.ui.semantics.SemanticsProperties.Disabled }
+            }
+            compose.onNodeWithText("soul.md").performTextReplacement("unsaved device test draft")
             compose.waitForIdle()
             assertEquals(before, store.read())
             compose.onNodeWithText("Apply").assertExists()
@@ -60,6 +66,7 @@ class HoundAiDeviceTest {
             compose.onNodeWithText("soul.md").assertDoesNotExist()
             compose.onNodeWithText("Apply").assertDoesNotExist()
         }
+        compose.onNodeWithContentDescription("Close Settings").performClick()
         compose.onNodeWithText("Map").performClick()
         assertEquals(before, store.read())
     }

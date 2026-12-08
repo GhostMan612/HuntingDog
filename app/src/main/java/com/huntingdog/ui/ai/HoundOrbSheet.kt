@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +45,11 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hound Voice Orb", style = MaterialTheme.typography.titleLarge)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                AnimatedHoundOrb(
+                    mode = houndOrbMode(state.busy, voice.listening, voice.speaking)
+                )
+            }
             if (!state.access) {
                 Text(HoundToolRouter.CAPABILITY_SUMMARY)
             } else {
@@ -73,6 +79,12 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                             }) {
                         Text("Hold to talk • release to transcribe", Modifier.padding(16.dp))
                     }
+                }
+                Text("Shared GGUF folder: ${state.sharedGgufDir.ifBlank { "not resolved yet" }}")
+                if (state.sharedGgufFiles.isEmpty()) {
+                    Text("No .gguf files discovered in the shared folder yet.")
+                } else {
+                    state.sharedGgufFiles.take(20).forEach { Text(it) }
                 }
                 Text(voice.status)
                 state.response?.let { response ->

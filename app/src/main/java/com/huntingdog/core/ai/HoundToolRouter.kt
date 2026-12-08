@@ -49,7 +49,7 @@ class HoundToolRouter(
             is HoundToolCall.CheckDnr -> {
                 if (call.lat != null && call.lon != null) GeoCoordinate(call.lat, call.lon)
                 else require(call.lat == null && call.lon == null) { "Both coordinates are required together" }
-                HoundToolResult("check_dnr", dnr(call.species))
+                HoundToolResult("check_dnr", dnr(call.species, call.lat, call.lon))
             }
             is HoundToolCall.SurvivalLookup -> {
                 require(call.query.isNotBlank() && call.query.length <= 512)
@@ -68,7 +68,17 @@ class HoundToolRouter(
             is HoundToolCall.LogJournal -> {
                 require(call.mediaRelPath == null && !call.exifStripped) { "Media import and EXIF sanitization are unavailable." }
                 require(call.text.isNotBlank() && call.text.length <= 16_384)
-                vault().addJournal(JournalEntry(UUID.randomUUID().toString(), "Hound field note", call.text.trim(), now()))
+                // G1: the Hound path also created bare entries. Fill the
+                // columns the tool context can know (location, manual wind
+                // direction); barometer and moon phase are not in the context
+                // and stay null.
+                val ctx = context()
+                vault().addJournal(
+                    JournalEntry(
+                        UUID.randomUUID().toString(), "Hound field note", call.text.trim(), now(),
+                        lat = ctx.location?.lat, lon = ctx.location?.lon, windDirDeg = ctx.manualWindFromDeg
+                    )
+                )
                 HoundToolResult("log_journal", "Saved text to the encrypted journal. No media was imported or sanitized.")
             }
             is HoundToolCall.RememberPreference -> {
@@ -78,11 +88,20 @@ class HoundToolRouter(
         }
     }
 
-    fun dnr(species: String): String {
+    fun dnr(species: String, lat: Double? = null, lon: Double? = null): String {
         requireAccess()
         require(species.length <= 128)
+        if (lat != null || lon != null) {
+            require(lat != null && lon != null) { "Both coordinates are required together" }
+            GeoCoordinate(lat, lon)
+        }
         val matches = atlas().regulations().filter { species.isBlank() || it.title.contains(species.trim(), true) }
-        return "Verify with MN DNR. Geographic scope, current rules and lawful harvest are NOT established by this seed or a GPS coordinate.\n" +
+        val coordinates = if (lat != null && lon != null) {
+            "\nQuery coordinates: $lat, $lon — these do NOT establish lake-specific rules; verify them at the link below."
+        } else {
+            ""
+        }
+        return "Verify with MN DNR. Geographic scope, current rules and lawful harvest are NOT established by this seed or a GPS coordinate.$coordinates\n" +
             matches.joinToString("\n\n") {
                 "${it.title} • ${it.statusLabel}\nScope: ${it.scope}\nEffective range (unverified): ${it.effectiveFrom} – ${it.effectiveTo}\n" +
                     "${it.limits}\n${it.notes}\nReview status: ${it.verificationStatus}\nSource: ${it.sourceUrl}"
