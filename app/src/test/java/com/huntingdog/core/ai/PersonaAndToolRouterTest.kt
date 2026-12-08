@@ -227,7 +227,14 @@ private class MemoryVaultDao : VaultDao {
     override suspend fun pinCount() = pinFlow.value.size
     override suspend fun deletePin(id: String) { pinFlow.value = pins().filterNot { it.id == id } }
     override fun observeTracks() = trackFlow
+    override suspend fun trackById(id: String) = trackFlow.value.firstOrNull { it.id == id }
     override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
+    override suspend fun updateTrack(track: BreadcrumbTrack): Int {
+        if (trackFlow.value.none { it.id == track.id }) return 0
+        trackFlow.value = trackFlow.value.map { if (it.id == track.id) track else it }
+        return 1
+    }
+    override suspend fun deleteTrack(id: String) { trackFlow.value = trackFlow.value.filterNot { it.id == id } }
     override fun observeJournal() = journalFlow
     override suspend fun journal() = journalFlow.value
     override suspend fun insertJournal(entry: JournalEntry) { journalFlow.value += entry }
