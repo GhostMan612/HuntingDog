@@ -112,6 +112,14 @@ class SpatialExchangeCodecTest {
             SpatialExchangeCodec.importGpx("""<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">""" + "<x>".repeat(100) + "</x>".repeat(100) + "</gpx>")
         }
     }
+    @Test fun unbalancedClosingBracketsFailInsteadOfResettingDepth() {
+        // A-P3-3: excess closing brackets drove the depth counter negative,
+        // after which genuinely deep nesting passed the cap check.
+        assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGeoJson("]") }
+        assertThrows(IllegalArgumentException::class.java) {
+            SpatialExchangeCodec.importGeoJson("]".repeat(40) + "[".repeat(33) + "1")
+        }
+    }
     @Test fun xmlEntitiesAndWrongVersionsAreRejected() {
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<!DOCTYPE gpx [<!ENTITY x SYSTEM "file:///secret">]><gpx/>""") }
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<gpx version="1.0"/>""") }
