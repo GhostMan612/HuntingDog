@@ -4,6 +4,7 @@
 package com.huntingdog.ui.theme.cyberdeck
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,7 +33,11 @@ import androidx.compose.ui.unit.dp
 // change beyond the Image source).
 
 @Composable
-fun CyberdeckBannerBackground(modifier: Modifier = Modifier) {
+// BoxScope receiver: matchParentSize() is a BoxScope member — the plain
+// Modifier receiver left it unresolved (compile error, run 48083760214).
+// Sole call site (HuntingDogApp.kt AppBanner) is inside a Box, so this
+// changes nothing at the call site.
+fun BoxScope.CyberdeckBannerBackground(modifier: Modifier = Modifier) {
     val palette = LocalCyberdeckPalette.current
     // matchParentSize, NOT fillMaxSize: the canvas must match the banner's
     // height — a fillMaxSize child would stretch the banner to the whole
