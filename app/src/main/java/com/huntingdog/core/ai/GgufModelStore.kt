@@ -349,3 +349,71 @@ object SovereignGgufDirs {
             .sortedBy { it.name.lowercase() }
             .map { "${it.name} (${it.length()} bytes)" }
 }
+
+object GgufImportGuard {
+    enum class Outcome {
+        COPIED,
+        SKIPPED_INVALID_MAGIC,
+        SKIPPED_EXISTS,
+        SKIPPED_SIZE_MISMATCH,
+        FAILED
+    }
+
+    private val MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46)
+
+    fun hasGgufMagic(header: ByteArray): Boolean =
+        header.size >= 4 &&
+            header[0] == MAGIC[0] && header[1] == MAGIC[1] &&
+            header[2] == MAGIC[2] && header[3] == MAGIC[3]
+
+    fun hasSufficientStorage(availableBytes: Long, requiredBytes: Long?): Boolean =
+        requiredBytes == null || requiredBytes < 0 || availableBytes >= requiredBytes
+
+    fun copyValidated(input: InputStream, target: File, expectedSize: Long?): Outcome {
+        if (target.exists()) return Outcome.SKIPPED_EXISTS
+        val header = ByteArray(4)
+        var headerRead = 0
+        try {
+            while (headerRead < 4) {
+                val read = input.read(header, headerRead, 4 - headerRead)
+                if (read < 0) break
+                headerRead += read
+            }
+        } catch (_: Exception) {
+            return Outcome.FAILED
+        }
+        if (headerRead < 4 || !hasGgufMagic(header)) return Outcome.SKIPPED_INVALID_MAGIC
+        val parent = target.parentFile ?: return Outcome.FAILED
+        parent.mkdirs()
+        val temporary = File(parent, target.name + ".tmp")
+        try {
+            var count = 4L
+            FileOutputStream(temporary).use { output ->
+                output.write(header)
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    count += read
+                }
+                output.fd.sync()
+            }
+            if (expectedSize != null && expectedSize >= 0 && count != expectedSize) {
+                temporary.delete()
+                return Outcome.SKIPPED_SIZE_MISMATCH
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.delete()
+                return Outcome.FAILED
+            }
+            return Outcome.COPIED
+        } catch (_: Exception) {
+            runCatching { temporary.delete() }
+            return Outcome.FAILED
+        } finally {
+            runCatching { if (temporary.exists()) temporary.delete() }
+        }
+    }
+}

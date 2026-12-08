@@ -15,6 +15,12 @@ class SensorsForegroundTest {
         assertTrue(sensorsActiveForTab("Vault", meshSheetOpen = false))
     }
 
+    @Test fun sensorsRunWhileSettingsDrawerIsOpenOnAnyTab() {
+        assertTrue(sensorsActiveForTab("Atlas", meshSheetOpen = false, settingsDrawerOpen = true))
+        assertTrue(sensorsActiveForTab("Survival", meshSheetOpen = false, settingsDrawerOpen = true))
+        assertFalse(sensorsActiveForTab("Atlas", meshSheetOpen = false, settingsDrawerOpen = false))
+    }
+
     @Test fun sensorsRunWhileMeshSheetIsOpenOnAnyTab() {
         assertTrue(sensorsActiveForTab("Vault", meshSheetOpen = true))
         assertTrue(sensorsActiveForTab("Atlas", meshSheetOpen = true))

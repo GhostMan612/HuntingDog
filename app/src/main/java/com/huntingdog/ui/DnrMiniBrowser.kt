@@ -54,12 +54,11 @@ object DnrUrlPolicy {
         if (uri.rawUserInfo != null) return false
         val host = uri.host?.lowercase() ?: return false
         return host == "dnr.state.mn.us" ||
-            host.endsWith(".dnr.state.mn.us") ||
-            host.endsWith(".state.mn.us")
+            host.endsWith(".dnr.state.mn.us")
     }
 
     fun hostOf(url: String?): String? =
-        runCatching { URI(url.orEmpty().trim()).host }.getOrNull()
+        runCatching { URI(url.orEmpty().trim()).host?.lowercase() }.getOrNull()
 }
 
 @Composable
@@ -71,7 +70,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
     var canForward by remember { mutableStateOf(false) }
     var blockedMessage by remember(url) { mutableStateOf<String?>(null) }
     var offlineError by remember(url) { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var tlsError by remember(url) { mutableStateOf(false) }
     val webView = remember {
         WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -92,6 +91,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     if (DnrUrlPolicy.isAllowed(target)) {
                         blockedMessage = null
                         offlineError = false
+                        tlsError = false
                         currentUrl = target
                         return false
                     }
@@ -101,8 +101,15 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                 }
 
                 override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: android.graphics.Bitmap?) {
+                    if (!startedUrl.isNullOrBlank() && !DnrUrlPolicy.isAllowed(startedUrl)) {
+                        view?.stopLoading()
+                        blockedMessage =
+                            "Blocked: only official Minnesota DNR HTTPS pages open in this in-app browser."
+                        return
+                    }
                     if (!startedUrl.isNullOrBlank()) currentUrl = startedUrl
                     offlineError = false
+                    tlsError = false
                 }
 
                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
@@ -133,7 +140,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     error: SslError?
                 ) {
                     handler?.cancel()
-                    offlineError = true
+                    tlsError = true
                 }
             }
         }
@@ -164,13 +171,13 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                 ) {
                     IconButton(
                         enabled = canBack,
-                        onClick = { webViewRef?.goBack() }
+                        onClick = { webView.goBack() }
                     ) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
                     IconButton(
                         enabled = canForward,
-                        onClick = { webViewRef?.goForward() }
+                        onClick = { webView.goForward() }
                     ) { Icon(Icons.Default.ArrowForward, contentDescription = "Forward") }
-                    IconButton(onClick = { webViewRef?.reload() }) {
+                    IconButton(onClick = { webView.reload() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload")
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
@@ -199,9 +206,23 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                 }
                 Box(Modifier.fillMaxSize()) {
                     AndroidView(
-                        factory = { webViewRef = webView; webView },
+                        factory = { webView },
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (tlsError) {
+                        Column(
+                            Modifier.fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("Certificate error: the secure connection to this Minnesota DNR page could not be verified. The page was not loaded.")
+                            TextButton(onClick = {
+                                tlsError = false
+                                webView.reload()
+                            }) { Text("Retry") }
+                        }
+                    }
                     if (offlineError) {
                         Column(
                             Modifier.fillMaxSize()
@@ -214,9 +235,9 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                                 offlineError = false
                                 val target = currentUrl
                                 if (DnrUrlPolicy.isAllowed(target)) {
-                                    webViewRef?.loadUrl(target)
+                                    webView.loadUrl(target)
                                 } else {
-                                    webViewRef?.reload()
+                                    webView.reload()
                                 }
                             }) { Text("Retry") }
                         }

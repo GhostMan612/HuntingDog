@@ -73,6 +73,16 @@ class CompassTapeMathTest {
         assertEquals("1.2km", CompassTapeMath.formatDistanceMeters(1200.0))
     }
 
+    @Test fun headingBadgeUsesLatinDigitsUnderArabicLocale() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar"))
+            assertEquals("042° NE", CompassTapeMath.formatHeadingBadge(42.0))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
     @Test fun headingBadgeFormatsThreeDigitsAndCardinal() {
         assertEquals("042° NE", CompassTapeMath.formatHeadingBadge(42.0))
         assertEquals("000° N", CompassTapeMath.formatHeadingBadge(0.0))

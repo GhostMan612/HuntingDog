@@ -94,7 +94,6 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         runCatching {
             val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             val loc = manager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: manager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
             if (loc != null) {
                 lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
                 lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
@@ -187,7 +186,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
             headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
             centerSignal = centerSignal,
-            northUpSignal = northUpSignal)
+            northUpSignal = northUpSignal,
+            allowLiveTiles = layerMode != MapLayerMode.OFFLINE)
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
             TacticalCompassTape(
                 headingDeg = smoothedHeading,
@@ -292,7 +292,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         .semantics { contentDescription = "Open Hound Voice Orb" }
                         .clickable { houndSheet = true }
                 ) {
-                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp)
+                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp, animated = false)
                 }
             }
             Text(

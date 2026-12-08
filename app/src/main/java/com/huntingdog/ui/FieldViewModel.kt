@@ -503,17 +503,30 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 getApplication<Application>().contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(SHARED_GGUF_TREE_KEY, uri.toString()).apply()
-                val copied = withContext(Dispatchers.IO) { copyGgufTree(uri) }
-                val status = sharedGgufStatus()
+                val (result, status) = withContext(Dispatchers.IO) {
+                    val copyResult = copyGgufTree(uri)
+                    copyResult to sharedGgufStatus()
+                }
+                if (!result.aborted) {
+                    getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
+                        .edit().putString(SHARED_GGUF_TREE_KEY, uri.toString()).apply()
+                }
+                val message = if (result.aborted) {
+                    "Linking stopped after copying ${result.copied} GGUF file(s) (${result.abortReason ?: "copy failed"}). " +
+                        "Earlier copies remain in app-private models; the folder link was not saved. " +
+                        "Skipped ${result.skippedInvalid} invalid and ${result.skippedExisting} already-present file(s)."
+                } else {
+                    "Linked .Sovereign_GGUFs folder: copied ${result.copied} GGUF file(s) into app-private models; " +
+                        "skipped ${result.skippedInvalid} invalid and ${result.skippedExisting} already-present file(s). " +
+                        "Import a copied file with its expected SHA-256 and size to load it."
+                }
                 mindMutable.update {
                     it.copy(
                         busy = false,
                         sharedGgufDir = status.first,
                         sharedGgufFiles = status.second,
-                        linkedGgufTree = true,
-                        message = "Linked .Sovereign_GGUFs folder: copied $copied GGUF file(s) into app-private models. Import a copied file with its expected SHA-256 and size to load it."
+                        linkedGgufTree = if (result.aborted) status.third else true,
+                        message = message
                     )
                 }
             } catch (_: SecurityException) {
@@ -522,50 +535,84 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (_: Exception) {
                 mindMutable.update {
-                    it.copy(busy = false, message = "Could not link the .Sovereign_GGUFs folder. No files were changed.")
+                    it.copy(busy = false, message = "Could not link the .Sovereign_GGUFs folder. Any files copied before the failure remain in app-private models; the folder link was not saved.")
                 }
             }
         }
     }
 
-    private fun copyGgufTree(treeUri: Uri): Int {
+    private data class GgufCopyResult(
+        val copied: Int,
+        val skippedInvalid: Int,
+        val skippedExisting: Int,
+        val aborted: Boolean,
+        val abortReason: String?
+    )
+
+    private fun copyGgufTree(treeUri: Uri): GgufCopyResult {
         val resolver = getApplication<Application>().contentResolver
         val modelsDir = File(getApplication<Application>().noBackupFilesDir, "models").apply { mkdirs() }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri, DocumentsContract.getTreeDocumentId(treeUri)
         )
         var copied = 0
-        resolver.query(
+        var skippedInvalid = 0
+        var skippedExisting = 0
+        val cursor = resolver.query(
             childrenUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_SIZE
             ),
             null, null, null
-        )?.use { cursor ->
+        ) ?: return GgufCopyResult(0, 0, 0, true, "folder could not be read")
+        cursor.use {
             while (cursor.moveToNext()) {
                 val documentId = cursor.getString(0) ?: continue
                 val name = cursor.getString(1)
                     ?.substringAfterLast('/')
                     ?.substringAfterLast('\\') ?: continue
                 if (!SovereignGgufDirs.isGgufFileName(name)) continue
-                val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                 val target = File(modelsDir, name)
-                resolver.openInputStream(documentUri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                } ?: continue
-                copied++
+                if (target.exists()) {
+                    skippedExisting++
+                    continue
+                }
+                val declaredSize = if (cursor.isNull(2)) null else cursor.getLong(2)
+                val available = StatFs(modelsDir.absolutePath).availableBytes
+                if (!GgufImportGuard.hasSufficientStorage(available, declaredSize)) {
+                    return GgufCopyResult(copied, skippedInvalid, skippedExisting, true, "not enough free storage")
+                }
+                val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                val outcome = resolver.openInputStream(documentUri)?.use { input ->
+                    GgufImportGuard.copyValidated(input, target, declaredSize)
+                } ?: GgufImportGuard.Outcome.FAILED
+                when (outcome) {
+                    GgufImportGuard.Outcome.COPIED -> copied++
+                    GgufImportGuard.Outcome.SKIPPED_EXISTS -> skippedExisting++
+                    GgufImportGuard.Outcome.SKIPPED_INVALID_MAGIC,
+                    GgufImportGuard.Outcome.SKIPPED_SIZE_MISMATCH -> skippedInvalid++
+                    GgufImportGuard.Outcome.FAILED ->
+                        return GgufCopyResult(
+                            copied, skippedInvalid, skippedExisting, true,
+                            "a file could not be copied safely"
+                        )
+                }
             }
         }
-        return copied
+        return GgufCopyResult(copied, skippedInvalid, skippedExisting, false, null)
     }
 
     private fun refreshHoundModels() {
-        val status = sharedGgufStatus()
-        mindMutable.update { it.copy(models = modelStore.installed(), transfer = null,
-            sharedGgufDir = status.first, sharedGgufFiles = status.second,
-            linkedGgufTree = status.third,
-            message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) { sharedGgufStatus() }
+            val models = withContext(Dispatchers.IO) { modelStore.installed() }
+            mindMutable.update { it.copy(models = models, transfer = null,
+                sharedGgufDir = status.first, sharedGgufFiles = status.second,
+                linkedGgufTree = status.third,
+                message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
+        }
     }
 
     fun loadHoundModel(spec: GgufModelSpec) = houndAction {
