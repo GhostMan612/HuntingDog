@@ -30,6 +30,7 @@ import com.huntingdog.data.vault.BreadcrumbTrack
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.core.HeavyTransferGuard
 import com.huntingdog.core.mesh.AndroidMeshIdentityStore
 import com.huntingdog.core.mesh.AndroidMeshTransport
 import com.huntingdog.core.mesh.DiscoveredMeshPeer
@@ -63,7 +64,6 @@ import com.huntingdog.core.map.readBytesBounded
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.core.sensors.FieldSensorRepository
 import java.io.File
-import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -72,6 +72,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -165,15 +167,6 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     // can refuse non-commercial weight licences at download time.
     private val modelStore = GgufModelStore(File(application.noBackupFilesDir, "models"), ::houndHardware, ::requireHoundAccess,
         isProEdition = { BuildConfig.IS_PRO_EDITION })
-    // Shared-folder downloads (spec §7/D14): the legacy verified-download
-    // core rooted at a cache staging dir — never the private models dir.
-    // A verified staged file is copied into the shared folder and the
-    // staging copy deleted, so no private copy is ever retained.
-    private val sharedDownloadStore = GgufModelStore(
-        File(application.cacheDir, "shared-gguf-download"),
-        ::houndHardware, ::requireHoundAccess,
-        isProEdition = { BuildConfig.IS_PRO_EDITION }
-    )
     // Shared GGUF store (spec §2 D1–D3, §10): one SAF folder `.Sovereign_GGUFs`
     // inside a user-picked parent, shared with the other Sovereign apps. The
     // loader is wired into the engine with the SAME runtime instance the
@@ -184,6 +177,13 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val sharedStore = SharedGgufStore(application)
     private val sharedLoader = SharedGgufLoader.create(application, sharedStore, llamaRuntime)
     private val sharedMigration = SharedGgufMigration.create(application, sharedStore)
+    /** Running "Verify installed models" job (Part C): cancellable; a
+     * cancelled run leaves prior per-file results untouched. */
+    private var verifyJob: Job? = null
+    /** Running shared-folder download job (Part D): cancellable; a
+     * cancelled download leaves no partial file in the shared folder. */
+    private var sharedDownloadJob: Job? = null
+    private val sharedDownloader = SharedGgufDownloader.create(application, sharedStore)
     private var manualWind: Double? = null
     private val tools = HoundToolRouter(
         { checkNotNull(atlas) { "Reference pack unavailable. Verify with MN DNR." } },
@@ -709,6 +709,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
                 val hardware = houndHardware()
+                // Device-profile line for the recommendation card (Part B.2):
+                // the measured facts the suggestion rests on.
+                val profileLine = runCatching { SharedModelSuggester.deviceProfileLine(hardware) }.getOrNull()
                 val suggestion = if (hasGrant) {
                     runCatching { SharedModelSuggester.suggest(hardware, models) }.getOrNull()
                 } else {
@@ -765,7 +768,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     null
                 }
-                SharedStoreSnapshot(grantLost, folderName, models, suggestion, missing, unconfirmed, plan)
+                SharedStoreSnapshot(grantLost, folderName, models, suggestion, missing, unconfirmed, plan, profileLine)
             }
             mindMutable.update {
                 it.copy(
@@ -774,6 +777,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     sharedModels = snapshot.models,
                     sharedSuggestion = snapshot.suggestion,
                     sharedMissingModels = snapshot.missingModels,
+                    sharedDeviceProfileLine = snapshot.profileLine,
                     sharedUnconfirmedFiles = snapshot.unconfirmedFiles,
                     sharedMigrationPlan = snapshot.plan
                 )
@@ -835,147 +839,392 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         refreshSharedStore()
     }
 
+    // ---- "Verify installed models" (Part C) ----
+
     /**
-     * Downloads a missing catalog model into the shared folder (spec §7/D14).
-     * Never auto-downloads: only the Model screen's per-model button calls
-     * this, after the user's tap (and the licence dialog). Order:
-     * free-space gate first (spec D6, 2× — the block message names the
-     * space needed and the space available), then the D13 lease check on
-     * an existing wrong file (a live lease blocks, naming the leasing
-     * app), then the verified legacy download into a cache staging dir,
-     * then — only after the staging download verifies — the old wrong
-     * file is cleared and the verified copy moved into the shared folder
-     * under the catalog name, the staging file deleted, and the index
-     * entry written. A failed download leaves the old file in place.
-     * [commercialOk] is the user's licence confirmation from the dialog;
-     * the Pro edition refuses a download without it (legacy licence gate).
+     * Verifies every installed model on demand (Part C.3): stream-hashes
+     * each `.gguf` once and compares file vs index, file vs catalog, and
+     * index vs catalog. Runs on IO, only from this action — never at app
+     * launch, mirroring [refreshSharedStore]'s constraint — with per-file
+     * progress and cancellation: cancelling leaves prior results untouched
+     * and no partial state behind. A lost grant stops the run cleanly and
+     * re-prompts (never silently skips files and reports success).
+     * Verified results write `verified_at` = now into the index (one
+     * atomic write at the end); unknown-hash results record the hash with
+     * a blank `verified_at`, so the next scan shows it without claiming
+     * the file is verified.
      */
-    fun downloadSharedModel(entry: SharedCatalogEntry, commercialOk: Boolean) = houndAction {
-        val expectedSha = entry.expectedSha256
-        if (entry.sourceUrl.isBlank() || expectedSha == null) {
-            mindMutable.update {
-                it.copy(message = "${entry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Use the manual download below with a URL and SHA-256 you verified.")
-            }
-            return@houndAction
-        }
-        val hardware = houndHardware()
-        when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, entry.approxBytes)) {
-            is SharedGgufStoreLogic.SharedDownloadSpaceCheck.Blocked -> {
+    fun verifySharedModels() {
+        if (mindMutable.value.sharedVerifying) return
+        verifyJob = viewModelScope.launch {
+            mindMutable.update { it.copy(sharedVerifying = true, sharedVerifyProgress = "Verifying installed models…") }
+            try {
+                withContext(Dispatchers.IO) { runSharedVerification() }
+            } catch (cancelled: CancellationException) {
                 mindMutable.update {
-                    it.copy(message = "Not enough free space to download ${entry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(entry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
+                    it.copy(message = "Verification cancelled — results so far are kept. Run \"Verify installed models\" again to finish.")
                 }
-                return@houndAction
+                throw cancelled
+            } catch (failure: Exception) {
+                mindMutable.update {
+                    it.copy(message = "Verification failed: ${failure.message?.take(300) ?: "unavailable"}. Results so far are kept.")
+                }
+            } finally {
+                mindMutable.update { it.copy(sharedVerifying = false, sharedVerifyProgress = null) }
             }
-            SharedGgufStoreLogic.SharedDownloadSpaceCheck.Allowed -> Unit
         }
-        val scanned = mindMutable.value.sharedModels
-        val existing = scanned.firstOrNull { it.file.equals(entry.file, ignoreCase = true) }
-        if (existing != null) {
-            when (val check = sharedStore.checkSharedDeletion(existing, scanned)) {
-                is SharedDeletionCheck.BlockedByLease -> {
-                    mindMutable.update {
-                        it.copy(message = "${existing.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. The download is blocked until the lease goes stale (30 days without an open).")
-                    }
-                    return@houndAction
+    }
+
+    /** Cancels a running verification; prior per-file results are kept. */
+    fun cancelSharedVerification() {
+        verifyJob?.cancel()
+    }
+
+    private fun publishVerification(results: List<SharedVerificationResult>) {
+        mindMutable.update {
+            it.copy(sharedVerification = results.associateBy { result -> result.file })
+        }
+    }
+
+    private suspend fun runSharedVerification() {
+        // Called on Dispatchers.IO from verifySharedModels. StateFlow
+        // updates are thread-safe, so progress is published from here.
+        if (!sharedStore.hasGrant() || sharedStore.grantLost()) {
+            refreshSharedStore()
+            mindMutable.update {
+                it.copy(message = "Verification stopped: access to the shared model folder was lost. Pick the folder again to restore it.")
+            }
+            return
+        }
+        val models = runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+        val index = runCatching { sharedStore.readIndex() }.getOrDefault(SharedModelsIndex())
+        val filesByName = runCatching { sharedStore.enumerate() }.getOrDefault(emptyList())
+            .associateBy { it.name }
+        val results = mutableListOf<SharedVerificationResult>()
+        for ((position, info) in models.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (sharedStore.grantLost()) {
+                refreshSharedStore()
+                mindMutable.update {
+                    it.copy(message = "Verification stopped: access to the shared model folder was lost part-way through. Results so far are kept; pick the folder again to restore it.")
                 }
-                // A sole copy needs explicit confirmation (spec D13) — the
-                // download tap itself is that confirmation: it replaces
-                // the only copy with the verified publisher build.
+                publishVerification(results)
+                return
+            }
+            mindMutable.update {
+                it.copy(sharedVerifyProgress = "Verifying ${position + 1} of ${models.size}: ${info.file}")
+            }
+            val hash = try {
+                filesByName[info.file]?.let { sharedStore.hashSharedFile(it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            results += SharedGgufVerifierLogic.verifyOne(info, hash, index, SharedModelCatalog.entries)
+            publishVerification(results)
+        }
+        val now = Instant.now().toString()
+        var updatedIndex = index
+        for (result in results) {
+            val info = models.firstOrNull { it.file == result.file } ?: continue
+            when (result.state) {
+                SharedVerificationState.VERIFIED -> {
+                    val sha = result.fileSha256 ?: continue
+                    updatedIndex = SharedGgufLoaderLogic.withVerifiedEntry(
+                        updatedIndex, info, sha, now, getApplication<Application>().packageName
+                    )
+                }
+                SharedVerificationState.UNVERIFIED -> {
+                    val sha = result.fileSha256 ?: continue
+                    updatedIndex = SharedGgufVerifierLogic.withRecordedHash(
+                        updatedIndex, info, sha, now, getApplication<Application>().packageName
+                    )
+                }
                 else -> Unit
             }
         }
-        val spec = houndModelSpec(expectedSha, entry.approxBytes.toString(), entry.weightLicense, commercialOk)
-        val staged = runInterruptible {
-            sharedDownloadStore.download(spec, entry.sourceUrl) { progress ->
-                mindMutable.update { it.copy(transfer = progress) }
+        runCatching { sharedStore.writeIndex(updatedIndex) }
+        val verified = results.count { it.state == SharedVerificationState.VERIFIED }
+        val failed = results.count { it.state == SharedVerificationState.FAILED }
+        val mismatched = results.count { it.state == SharedVerificationState.INDEX_CATALOG_MISMATCH }
+        mindMutable.update {
+            it.copy(
+                message = "Verification complete: $verified verified" +
+                    (if (failed > 0) ", $failed failed verification" else "") +
+                    (if (mismatched > 0) ", $mismatched index/catalog disagreement${if (mismatched > 1) "s" else ""}" else "") +
+                    " of ${results.size} model${if (results.size == 1) "" else "s"}."
+            )
+        }
+    }
+
+    /**
+     * Re-verifies one index/catalog disagreement against the catalog hash
+     * (Part C.3.2): hashes the file once more; on a match the index entry
+     * is updated to the catalog hash with `verified_at` = now, on a
+     * non-match the file is bad and falls through to the file-differs
+     * state. Never auto-resolves the disagreement silently.
+     */
+    fun reverifySharedModelAgainstCatalog(file: String) = houndAction {
+        val info = withContext(Dispatchers.IO) {
+            runCatching { sharedStore.scan() }.getOrNull()?.firstOrNull { it.file == file }
+        } ?: return@houndAction
+        val index = withContext(Dispatchers.IO) { sharedStore.readIndex() }
+        val current = SharedGgufVerifierLogic.verifyOne(
+            info,
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    sharedStore.enumerate().firstOrNull { it.name == file }
+                        ?.let { sharedStore.hashSharedFile(it) }
+                }.getOrNull()
+            },
+            index,
+            SharedModelCatalog.entries
+        )
+        val catalogSha = current.catalogSha256
+        if (current.state != SharedVerificationState.INDEX_CATALOG_MISMATCH || catalogSha == null) {
+            mindMutable.update {
+                it.copy(message = "$file has no index/catalog disagreement to re-verify.")
+            }
+            return@houndAction
+        }
+        // Hash once more against the catalog hash, as the action promises.
+        val freshHash = withContext(Dispatchers.IO) {
+            runCatching {
+                sharedStore.enumerate().firstOrNull { it.name == file }
+                    ?.let { sharedStore.hashSharedFile(it) }
+            }.getOrNull()
+        }
+        val resolved = SharedGgufVerifierLogic.reverifyAgainstCatalog(current, freshHash)
+        if (resolved.state == SharedVerificationState.VERIFIED) {
+            withContext(Dispatchers.IO) {
+                val updated = SharedGgufLoaderLogic.withVerifiedEntry(
+                    sharedStore.readIndex(), info, catalogSha,
+                    Instant.now().toString(), getApplication<Application>().packageName
+                )
+                runCatching { sharedStore.writeIndex(updated) }
             }
         }
-        try {
-            if (existing != null) {
-                withContext(Dispatchers.IO) { sharedStore.deleteSharedFile(existing.file) }
-            }
-            val copied = runInterruptible { copyStagedIntoSharedFolder(staged, entry) }
-            if (!copied) {
-                mindMutable.update {
-                    it.copy(message = "Downloaded and verified ${entry.name}, but the copy into the shared folder failed. No partial file was left behind; check the folder grant and try again.")
+        mindMutable.update {
+            it.copy(
+                sharedVerification = it.sharedVerification + (file to resolved),
+                message = when (resolved.state) {
+                    SharedVerificationState.VERIFIED ->
+                        "$file matches the catalog hash — the index entry was updated to it and verified."
+                    SharedVerificationState.FAILED ->
+                        "$file does not match the catalog hash — the file is bad and will not load. Delete it or re-download it."
+                    else ->
+                        "$file could not be hashed again — try Rescan, then re-verify."
                 }
-                return@houndAction
-            }
-            withContext(Dispatchers.IO) { writeSharedDownloadEntry(entry, staged.length()) }
-            mindMutable.update {
-                it.copy(message = "Downloaded ${entry.name} into the shared folder and verified it (${formatSharedDownloadBytes(staged.length())}).")
-            }
-        } finally {
-            runCatching { staged.delete() }
+            )
         }
         refreshSharedStore()
     }
 
     /**
-     * Copies a verified staged file into the shared folder under the
-     * catalog filename (spec §7): streams with a running SHA-256 and
-     * compares it to the expected hash — a mismatched copy is deleted and
-     * reported, never left in the folder. Returns true only when the copy
-     * is on disk with the right hash. The caller deletes the staging file
-     * either way. A same-name file must already have been cleared by the
-     * caller (after the D13 lease check); if one is found here, the copy
-     * is refused rather than silently suffixing the name.
+     * Deletes one shared model file (Part C.3.2), with its index entry.
+     * Routes through the D13 lease guard like every other deletion: a
+     * live lease blocks with the leasing app named. The Part C dialog
+     * already asked once, so a non-blocked delete proceeds directly
+     * instead of raising the guard dialog a second time.
      */
-    private fun copyStagedIntoSharedFolder(staged: File, entry: SharedCatalogEntry): Boolean {
-        val expected = entry.expectedSha256 ?: return false
-        val folder = sharedStore.storeFolder() ?: return false
-        if (folder.findFile(entry.file) != null) return false
-        val created = folder.createFile("application/octet-stream", entry.file) ?: return false
-        if (created.name != entry.file) {
-            runCatching { created.delete() }
-            return false
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-        val copied = runCatching {
-            getApplication<Application>().contentResolver.openOutputStream(created.uri, "wt")?.use { output ->
-                staged.inputStream().use { input ->
-                    val buffer = ByteArray(128 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+    fun deleteSharedModel(file: String) = houndAction {
+        val scanned = mindMutable.value.sharedModels
+        val info = scanned.firstOrNull { it.file.equals(file, ignoreCase = true) }
+        if (info != null) {
+            when (val check = sharedStore.checkSharedDeletion(info, scanned)) {
+                is SharedDeletionCheck.BlockedByLease -> {
+                    mindMutable.update {
+                        it.copy(message = "$file was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. Delete is blocked until the lease goes stale (30 days without an open).")
                     }
-                    output.flush()
+                    return@houndAction
                 }
-            } ?: return false
-            true
-        }.getOrDefault(false)
-        if (!copied) {
-            runCatching { created.delete() }
-            return false
+                else -> Unit
+            }
         }
-        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-        if (!actual.equals(expected, ignoreCase = true)) {
-            runCatching { created.delete() }
-            return false
+        val deleted = withContext(Dispatchers.IO) { sharedStore.deleteSharedFile(file) }
+        mindMutable.update {
+            it.copy(
+                sharedVerification = it.sharedVerification - file,
+                message = if (deleted) "Deleted $file from the shared folder."
+                else "Could not delete $file — it may already be gone."
+            )
         }
-        return true
+        refreshSharedStore()
     }
 
-    /** Writes the index entry for a freshly downloaded model (spec §7/D12): re-reads first, then upserts and publishes atomically. */
-    private fun writeSharedDownloadEntry(entry: SharedCatalogEntry, stagedBytes: Long) {
-        val now = Instant.now()
-        val app = getApplication<Application>()
-        val current = sharedStore.readIndex()
-        val modelEntry = SharedModelEntry(
-            file = entry.file,
-            name = entry.name,
-            sourceUrl = entry.sourceUrl,
-            sha256 = entry.expectedSha256 ?: "",
-            paramsB = entry.paramsB,
-            quant = entry.quant,
-            bytes = stagedBytes,
-            addedBy = app.packageName,
-            addedAt = now.toString(),
-            verifiedAt = now.toString()
-        )
-        sharedStore.writeIndex(SharedGgufIndex.withModelEntry(current, modelEntry, app.packageName, now))
+    // ---- Shared-folder download (Part D, spec §7) ----
+
+    /**
+     * Downloads a catalog model into the shared folder — the Part D §7
+     * transport behind the spec D14/D6 guards. Order: licence gate
+     * ([commercialOk] from the dialog; the Pro edition refuses without
+     * it, and a confirmed answer needs a recorded weight licence),
+     * tier/headroom check, D6 free-space gate (2× — the block message
+     * names the space needed and the space available), then the
+     * dedupe/collision decision (SHA-256: already present → adopt, no
+     * download; same-name different hash → surfaced, never silently
+     * overwritten), then the Part D downloader (Range resume onto a
+     * cache `.partial`, SHA-256 + GGUF magic verify, SAF copy-in, index
+     * upsert with `added_by`/`verified_at`). [replaceExisting] is the
+     * missing-model / re-download path, where the user already confirmed
+     * replacing the wrong file: the D13 lease check decides first, and
+     * a live lease still blocks the download. The [HeavyTransferGuard]
+     * single-flight applies; cancel leaves no partial file in the
+     * shared folder. Never auto-downloads: only the Model screen calls
+     * this, after the user's tap (and the licence dialog).
+     */
+    fun downloadSharedModel(entry: SharedCatalogEntry, commercialOk: Boolean = false, replaceExisting: Boolean = false) {
+        if (mindMutable.value.sharedDownload != null) return
+        // Licence gate (spec D14 — was the legacy core's require): the Pro
+        // edition refuses a download without the dialog's confirmation,
+        // and a confirmed answer needs a recorded weight licence.
+        if (BuildConfig.IS_PRO_EDITION && !commercialOk) {
+            mindMutable.update {
+                it.copy(message = "The Pro edition requires confirming the licence permits commercial use before downloading ${entry.name}.")
+            }
+            return
+        }
+        if (commercialOk && (entry.weightLicense.isBlank() || entry.weightLicense == "UNKNOWN")) {
+            mindMutable.update {
+                it.copy(message = "Cannot confirm commercial use for ${entry.name}: no weight licence is recorded for this model.")
+            }
+            return
+        }
+        try {
+            requireHoundAccess()
+        } catch (failure: Exception) {
+            mindMutable.update {
+                it.copy(message = "Hound operation rejected: ${failure.message?.take(300) ?: "unavailable"}. No vault reset.")
+            }
+            return
+        }
+        if (!HeavyTransferGuard.semaphore.tryAcquire()) {
+            mindMutable.update {
+                it.copy(message = "Another large transfer is already running; the shared download was rejected. Finish or cancel it first.")
+            }
+            return
+        }
+        sharedDownloadJob = viewModelScope.launch {
+            mindMutable.update {
+                it.copy(sharedDownload = SharedDownloadProgress(entry.file, 0, entry.approxBytes, "Queued"))
+            }
+            try {
+                val decision = withContext(Dispatchers.IO) {
+                    val hardware = houndHardware()
+                    // Tier/headroom check (Part D, mirroring loadSharedModel):
+                    // a model that cannot run on this device is refused
+                    // before any network opens.
+                    val advice = HardwareTierAdvisor.advise(hardware, entry.approxBytes)
+                    if (advice.tier == null) {
+                        mindMutable.update { it.copy(message = "Download refused: ${advice.reason}") }
+                        return@withContext null
+                    }
+                    // Free-space gate (spec D6, 2×): temp + copy-in need
+                    // twice the model size free; the block names the numbers.
+                    when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, entry.approxBytes)) {
+                        is SharedGgufStoreLogic.SharedDownloadSpaceCheck.Blocked -> {
+                            mindMutable.update {
+                                it.copy(message = "Not enough free space to download ${entry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(entry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
+                            }
+                            return@withContext null
+                        }
+                        SharedGgufStoreLogic.SharedDownloadSpaceCheck.Allowed -> Unit
+                    }
+                    val present = runCatching { sharedStore.scan() }.getOrDefault(emptyList())
+                    var decided = SharedGgufDownloaderLogic.decide(entry, present)
+                    if (decided is SharedDownloadDecision.FilenameCollision && replaceExisting) {
+                        // Replace path (missing-model / re-download): the
+                        // user confirmed replacing the wrong file. The D13
+                        // lease check still decides — a live lease blocks.
+                        val existing = present.firstOrNull { it.file.equals(entry.file, ignoreCase = true) }
+                        if (existing != null) {
+                            when (val check = sharedStore.checkSharedDeletion(existing, present)) {
+                                is SharedDeletionCheck.BlockedByLease -> {
+                                    mindMutable.update {
+                                        it.copy(message = "${existing.file} was opened recently by ${check.leasePackages.joinToString(", ")} — another Sovereign app may still be using it. The download is blocked until the lease goes stale (30 days without an open).")
+                                    }
+                                    return@withContext null
+                                }
+                                else -> Unit
+                            }
+                            // Clear the wrong file first: the copy-in
+                            // refuses when a same-name file exists.
+                            sharedStore.deleteSharedFile(existing.file)
+                        }
+                        decided = SharedDownloadDecision.NeedsDownload(entry)
+                    }
+                    decided
+                } ?: return@launch
+                when (decision) {
+                    is SharedDownloadDecision.AlreadyPresent -> {
+                        mindMutable.update {
+                            it.copy(message = "${entry.name} is already in the shared folder (${decision.file}) — no download needed.")
+                        }
+                        refreshSharedStore()
+                    }
+                    is SharedDownloadDecision.FilenameCollision -> {
+                        mindMutable.update {
+                            it.copy(
+                                message = "A different file named ${decision.file} is already in the shared folder " +
+                                    "(SHA-256 ${decision.existingSha256.take(12)}…, expected ${decision.expectedSha256.take(12)}…). " +
+                                    "It was not overwritten — delete it first, then download again."
+                            )
+                        }
+                    }
+                    is SharedDownloadDecision.Unpinned -> {
+                        mindMutable.update {
+                            it.copy(message = "${entry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Use the manual download below with a URL and SHA-256 you verified.")
+                        }
+                    }
+                    is SharedDownloadDecision.NeedsDownload -> {
+                        downloadVerified(entry)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                mindMutable.update {
+                    it.copy(message = "Download of ${entry.name} cancelled — no partial file was left in the shared folder.")
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                mindMutable.update {
+                    it.copy(message = "Download of ${entry.name} failed: ${failure.message?.take(300) ?: "unavailable"}")
+                }
+            } finally {
+                HeavyTransferGuard.semaphore.release()
+                mindMutable.update { it.copy(sharedDownload = null) }
+            }
+        }
+    }
+
+    /** Runs the Part D transport for a decided download, then refreshes. */
+    private suspend fun downloadVerified(entry: SharedCatalogEntry) {
+        withContext(Dispatchers.IO) {
+            sharedDownloader.download(
+                entry,
+                progress = { progress ->
+                    mindMutable.update {
+                        it.copy(
+                            sharedDownload = SharedDownloadProgress(
+                                entry.file, progress.receivedBytes, progress.contentLength, "Downloading"
+                            )
+                        )
+                    }
+                },
+                onPhase = { phase ->
+                    mindMutable.update {
+                        it.copy(
+                            sharedDownload = it.sharedDownload?.copy(phase = phase)
+                                ?: SharedDownloadProgress(entry.file, 0, entry.approxBytes, phase)
+                        )
+                    }
+                }
+            )
+        }
+        mindMutable.update {
+            it.copy(message = "Downloaded ${entry.name} into the shared folder and verified its SHA-256.")
+        }
+        refreshSharedStore()
     }
 
     private fun formatSharedDownloadBytes(bytes: Long): String = when {
@@ -983,6 +1232,11 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         bytes < 1024L * 1024 -> "$bytes bytes"
         bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
         else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    /** Cancels a running shared-folder download; no partial file is left behind. */
+    fun cancelSharedDownload() {
+        sharedDownloadJob?.cancel()
     }
 
     /**
@@ -1051,7 +1305,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         mindMutable.update { it.copy(sharedDeletionPending = null) }
     }
 
-    /** Scan + suggestion + missing list only, without touching the migration prompt. */
+    /** Scan + suggestion + missing list + device-profile line only, without touching the migration prompt. */
     private fun refreshSharedScanOnly() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
@@ -1079,13 +1333,17 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
-                Triple(models, suggestion, missing)
+                // Device-profile line (Part B.2), same facts as the
+                // recommendation card in refreshSharedStore.
+                val profileLine = runCatching { SharedModelSuggester.deviceProfileLine(hardware) }.getOrNull()
+                ScanOnlySnapshot(models, suggestion, missing, profileLine)
             }
             mindMutable.update {
                 it.copy(
-                    sharedModels = snapshot.first,
-                    sharedSuggestion = snapshot.second,
-                    sharedMissingModels = snapshot.third
+                    sharedModels = snapshot.models,
+                    sharedSuggestion = snapshot.suggestion,
+                    sharedMissingModels = snapshot.missingModels,
+                    sharedDeviceProfileLine = snapshot.profileLine
                 )
             }
         }
@@ -1098,7 +1356,15 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         val suggestion: SharedSuggestion?,
         val missingModels: List<SharedMissingModel>,
         val unconfirmedFiles: Set<String>,
-        val plan: MigrationPlan?
+        val plan: MigrationPlan?,
+        val profileLine: String? = null
+    )
+
+    private data class ScanOnlySnapshot(
+        val models: List<SharedModelInfo>,
+        val suggestion: SharedSuggestion?,
+        val missingModels: List<SharedMissingModel>,
+        val profileLine: String?
     )
 
     fun setMeshForeground(active: Boolean) {

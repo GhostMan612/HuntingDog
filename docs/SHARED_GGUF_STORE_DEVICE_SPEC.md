@@ -12,8 +12,8 @@ each section below names the test it stands in for.
 ## 0. Setup (once, laptop + phone)
 
 - **Phone:** Moto G (2025), 4 GB RAM. **Build:** a debug APK built from
-  branch `feat/shared-gguf-store` (the shared-store finish step). Install
-  with `adb install -r <apk>`. The package under test is `com.huntingdog`
+  branch `feat/gguf-picker-verifier` (the GGUF picker + verifier step).
+  Install with `adb install -r <apk>`. The package under test is `com.huntingdog`
   (free) or `com.huntingdog.pro` (pro) — whichever flavor was installed;
   the steps below say `com.huntingdog`, substitute `.pro` as needed.
 - **Hound access required:** the Hound Mind & Soul screen is Pro-gated
@@ -63,9 +63,12 @@ Manual steps for the `@Ignore`d test
    "Shared folder: Documents / .Sovereign_GGUFs", the model row reads
    "LFM3-1.7B • 1.02 GB • Q4_K_M • 1.7B params" with the filename
    `lfm3-1.7b-q4_k_m.gguf` underneath, marked **Verified** with its
-   SHA-256, and a **Suggestion** reading "Suggested: LFM3-1.7B" with an
+   (short) SHA-256, and a **Suggestion** reading "Suggested: LFM3-1.7B" with an
    expected RAM around 1.2 GiB and the reason "already in the shared
-   folder and verified". No 3B model is suggested anywhere.
+   folder and verified", plus the device-profile line
+   "4.0 GiB RAM • LITE_1B_Q4 tier (≤ 2.0B params, 1024 context tokens) •
+   … free /data" (the free-space figure is whatever the phone reports).
+   No 3B model is suggested anywhere.
 6. Tap **Load model** on the LFM3 row. No confirmation dialog appears
    (a verified model never asks).
 7. **Expect:** the row changes to "Loaded from the shared folder • GGUF
@@ -162,11 +165,18 @@ reported success; the prompt reappears on the next visit after a move.
 
 ## C. Grant loss re-prompts (no silent private download)
 
-There is no dedicated instrumented grant-loss test: the refusal path is
-covered by the unit test `SharedGgufStoreTest.grantLostWhenStoredButNotPersisted`
-and by the loader device test's no-grant refusal
+The programmatic-release path is covered by the runnable instrumented
+test `SharedGgufGrantLossDeviceTest.storedButUnpersistedGrantIsLostAndClearsCleanly`
+(`app/src/androidTest/java/com/huntingdog/SharedGgufGrantLossDeviceTest.kt`,
+runs on CI): it stores a grant the OS holds no persistable permission
+for, asserts `grantLost()` is true with no model list, then releases it
+via the app's own `SharedGgufStore.clearGrant()` and asserts the stored
+grant is forgotten. The refusal path is also covered by the unit test
+`SharedGgufStoreTest.grantLostWhenStoredButNotPersisted` and by the
+loader device test's no-grant refusal
 (`loaderRefusesSharedModelWithNoGrantAndNeverLoadsRuntime`, which runs on
-CI). This section is the manual UI leg.
+CI). This section is the manual UI leg — the true revoke-by-hand check,
+which no test can drive unattended.
 
 > **Warning — destructive on that install.** The only reliable way to
 > lose the grant by hand is to clear the app's data (or uninstall and
@@ -210,12 +220,14 @@ CI). This section is the manual UI leg.
 | First-run flow creates/adopts `.Sovereign_GGUFs` under the picked parent; the grant persists across restarts | Done in PR (code + UI); verify on device | §A steps 2–5, §A step 12 |
 | Scanner lists every `.gguf` with name/quant/params/verified state; unparseable files listed as unrecognized, never suggested | Done in PR (Piece 1 + UI rows); verify on device | §A step 5; add a garbage `.gguf` (e.g. a text file renamed `.gguf`) to the folder and Rescan — expect it listed as "Unrecognized file: listed only, never suggested or loaded" with no Load button |
 | Suggester recommends a fitting model on the Moto G profile and refuses 3B+ there | Done in PR (Piece 1 + UI); verify on device | §A step 5 — expect Qwen3.5-0.8B or LFM3-1.7B, never a 3B model |
-| Download lands in the shared folder with a verified hash and an index entry; a tampered download is rejected and leaves no file behind | **Not done — spec §7 downloader was not part of Pieces 1–3 and no downloader module exists.** No download button is wired in the UI; the section says so instead of faking one. Follow-up build. | — |
+| Picker rows show per-model SHA-256 status (Verified / Unverified / Failed / Unrecognized / Unhashable) and the recommendation card shows the device-profile line | Done in this PR (Part B + UI); verify on device | §F |
+| "Verify installed models" surfaces every mismatch (file-differs, index/catalog disagreement, unknown, unhashable) and never silently trusts a hash | Done in this PR (Part C + UI); verify on device | §G |
+| Download lands in the shared folder with a verified hash and an index entry; a tampered download is rejected and leaves no file behind | Done in this PR (Part D + UI); verification is device-only | §H |
 | A model loads from the shared folder via the fd path and generates; no copy exists in app-private storage after | Done in PR (Piece 2 + UI wiring); verification is device-only | §A |
 | Migration moves a legacy model once (copy + verify + delete original) and never re-prompts | Done in PR (Piece 3 + UI wiring); verification is device-only | §B |
 | Losing the SAF grant re-prompts instead of silently downloading privately | Done in PR (UI wiring); verification is device-only | §C |
 | Unit tests: GGUF header parse, fit math, index merge | Done in PR (Pieces 1–3 unit tests) | CI |
-| Device tests: fd load, migration, grant loss | Written as `@Ignore`d/manual tests; fd load and migration have the device legs above; grant loss has the unit test + §C (no dedicated instrumented test — gap, see notes) | §A, §B, §C |
+| Device tests: fd load, migration, grant loss | Written as `@Ignore`d/manual tests for fd load and migration; grant loss has the unit test + the runnable `SharedGgufGrantLossDeviceTest` + §C | §A, §B, §C |
 | Draft PR per repo; CI green + MERGEABLE/CLEAN; merge under the standing mandate | Coordinator's step after this build; device-only legs are specced here for the laptop/phone | — |
 
 ## E. Hardened status quo (SPEC D9–D13) device legs
@@ -353,6 +365,118 @@ LFM3 file).
 4. **Pass:** the download proceeds (the stale lease does not block),
    the wrong file is replaced by the verified build, and the stale
    lease entry is gone from `models.json`.
+## F. Picker (Part B)
+
+Manual leg for the picker rows and the recommendation card. Do §F after
+§A steps 2–5 (shared folder set up, LFM3 present and verified).
+
+1. **Expect:** the **Suggestion** card shows the device-profile line:
+   "4.0 GiB RAM • LITE_1B_Q4 tier (≤ 2.0B params, 1024 context tokens) •
+   … free /data". The numbers are the measured device facts the
+   recommendation rests on — total RAM 4 GiB, LITE tier, 2.0B param cap,
+   1024 context tokens. No 3B model is suggested anywhere.
+2. The LFM3 row reads **Verified • SHA-256** followed by the first 12
+   hex digits of `3793e1e6e226…`. **Expect:** a short hash, not the full
+   64 digits, and a **Load model** button.
+3. Push a second file into the folder that is a real GGUF header but is
+   in no index or catalog (copy the LFM3 file under a different name,
+   e.g. `other-1b-q4_k_m.gguf` — same bytes, different filename — then
+   delete its index entry if one was created, or use a small community
+   GGUF you have verified on the laptop). Tap **Rescan**.
+   **Expect:** the row reads **Not verified • SHA-256 …** and tapping
+   **Load model** shows the §11 confirmation dialog naming the file and
+   its hash; **Cancel** does not load it.
+4. Push a garbage file (`echo hello > /sdcard/Documents/.Sovereign_GGUFs/junk.gguf`)
+   and tap **Rescan**. **Expect:** the row reads "Unrecognized file:
+   listed only, never suggested or loaded." with no Load button, and the
+   suggestion never names it.
+5. Nothing-fits: there is no phone leg for this — do not fake it on the
+   phone. The branch is covered by the unit tests
+   (`SharedModelSuggesterTest.nothingFitsUnderTwoGiBRamNamesBlocker`,
+   `nothingFitsForNonArm64AbiNamesBlocker`), which assert the card
+   states the blocker ("No model fits this device." + the reason) and
+   never suggests a model that will OOM.
+
+## G. Verifier (Part C)
+
+Manual leg for "Verify installed models". Do §G after §A steps 2–5.
+
+1. Tap **Verify installed models** (next to **Rescan**). **Expect:**
+   per-file progress ("Verifying 1 of …"), then the LFM3 row still reads
+   **Verified** and `models.json` in the shared folder carries a
+   non-blank `verified_at` for it (check on the laptop:
+   `adb pull /sdcard/Documents/.Sovereign_GGUFs/models.json` and read it).
+2. Tampered-file leg: copy the LFM3 file under a different name
+   (`adb shell cp /sdcard/Documents/.Sovereign_GGUFs/lfm3-1.7b-q4_k_m.gguf /sdcard/Documents/.Sovereign_GGUFs/tampered.gguf`),
+   then flip one byte of the copy on the laptop (`printf '\x00' | dd
+   of=tampered.gguf bs=1 seek=100 conv=notrunc`) and push it back.
+   Tap **Rescan**, then **Verify installed models**. **Expect:** the
+   tampered row reads "Failed verification — will not load" with a
+   **Delete file** button and no Load button — and tapping **Load model**
+   is impossible for it; the load gate refuses it (unit-proved in
+   `SharedGgufLoaderTest.mismatchRefusesAndNeverCallsNativeLoad`).
+   Tap **Delete file**, confirm. **Expect:** the file and its index
+   entry are gone on the next Rescan.
+3. Index/catalog disagreement leg: on the laptop, pull `models.json`,
+   hand-edit the LFM3 entry's `sha256` to a different 64-hex value, and
+   push it back. Tap **Rescan**, then **Verify installed models**.
+   **Expect:** the LFM3 row names both hashes (short form) and states
+   the loader trusts the index hash, with a **Re-verify against catalog
+   hash** button. Tap it. **Expect:** the row returns to **Verified**
+   and the index entry now carries the catalog hash
+   (`3793e1e6…`) with a fresh `verified_at`.
+4. Grant loss mid-run: start a verification, then revoke the folder
+   access mid-run (only practical by clearing storage, as in §C — do
+   this leg only on a test install). **Expect:** the run stops, the
+   section shows the §C re-prompt, and no "verification complete"
+   success is reported for files never hashed. The unit test
+   (`SharedGgufVerifierTest.grantLostMidRunStopsCleanlyAndKeepsPriorResults`)
+   proves the same stop-early behavior without the destructive step.
+5. Cancel leg: tap **Verify installed models**, then **Cancel
+   verification** part-way through. **Expect:** the run stops, results
+   so far stay on their rows, and no success message claims a full run.
+
+## H. Downloader (Part D)
+
+Manual leg for the spec §7 downloader. Do §H on the Moto G over Wi-Fi,
+on a fresh install (or after deleting the LFM3 file from the shared
+folder — the suggestion card must offer a download, not a present model).
+
+1. Complete §A steps 2–4 with an **empty** `.Sovereign_GGUFs` folder
+   (no model file pushed). **Expect:** the **Suggestion** card reads
+   "Suggested: Qwen3.5-0.8B … not present in the shared folder" with the
+   device-profile line, and the **Models you can download** list shows
+   LFM3-1.7B with a **Download** button and Qwen3.5-0.8B with the note
+   "No pinned publisher download — use Model import / download below…"
+   (Qwen has no pinned publisher build; that is D-2, not a bug).
+   Tapping **Download Qwen3.5-0.8B** on the suggestion card shows the
+   same unpinned explanation instead of downloading — no hash is ever
+   invented.
+2. Tap **Download LFM3-1.7B** on the catalog row. **Expect:** progress
+   ("Downloading … / 1.02 GB"), then a verified hash, then the model
+   row appears marked **Verified** with its short SHA-256. Pull
+   `models.json`: **expect** an entry for `lfm3-1.7b-q4_k_m.gguf` with
+   `added_by` = this app's package (`com.huntingdog` or
+   `com.huntingdog.pro`) and a non-blank `verified_at`.
+3. Load the downloaded model per §A steps 6–8. **Expect:** it loads via
+   the fd path and generates, with no copy in app-private storage.
+4. Dedupe leg: delete `lfm3-1.7b-q4_k_m.gguf` from the folder, then push
+   the same bytes back under the publisher's mixed-case name
+   (`LFM3-1.7B-Q4_K_M.gguf`) and tap **Rescan**. The catalog row still
+   offers **Download LFM3-1.7B** (that exact filename is absent). Tap
+   it. **Expect:** a no-op — "already in the shared folder — no
+   download needed" — with no network fetch: dedupe is by SHA-256, not
+   by filename, so the identical bytes under another name count as
+   present.
+5. Cancel leg: start a second download (fresh install, or delete the
+   model first) and tap **Cancel download** mid-way. **Expect:** no
+   partial file in the shared folder (`adb shell ls -a
+   /sdcard/Documents/.Sovereign_GGUFs` shows no `.gguf` and no
+   `.partial`); a resume file may remain in the app cache, which is
+   not the shared folder. A real 1.1 GB download is never run in CI —
+   the transport rules (Range resume, Content-Range validation,
+   hash-mismatch rejection, cancel) are unit-proved in
+   `SharedGgufDownloaderTest` with in-memory fixtures.
 
 ## Notes / known edges (not built in this step)
 
@@ -366,11 +490,20 @@ LFM3 file).
   overwrites the stored tree URI but does not release the old
   persistable permission. Deliberate (switching back stays working);
   the old grant is harmless and visible only in the OS permission list.
-- **Grant-loss instrumented test gap:** grant loss is covered by the
-  unit test (`SharedGgufStoreTest.grantLostWhenStoredButNotPersisted`),
-  the loader's no-grant refusal device test, and manual §C. No
-  instrumented test revokes a real grant and asserts the re-prompt —
-  that needs a Settings interaction no test can drive unattended.
+- **Grant-loss instrumented test gap — closed for the programmatic
+  path:** grant loss is covered by the unit test
+  (`SharedGgufStoreTest.grantLostWhenStoredButNotPersisted`), the
+  loader's no-grant refusal device test, the runnable
+  `SharedGgufGrantLossDeviceTest` (stored-but-unpersisted grant +
+  `clearGrant()` release), and manual §C. No instrumented test revokes
+  a real grant by hand and asserts the re-prompt — that needs a
+  Settings interaction no test can drive unattended, so §C stays the
+  true revoke-by-hand check. (One wording note: the WO's literal
+  sequence "release via clearGrant, then assert grantLost() is true"
+  cannot hold — `clearGrant()` forgets the stored URI by design, so
+  after it runs there is no stored grant left to be "lost". The test
+  asserts grantLost() true while the unpersisted grant is stored, and
+  the cleared state afterwards.)
 - **Catalog hashes:** only LFM3-1.7B has a pinned publisher hash
   (`SharedModelCatalog`). Qwen3.5-0.8B has none (the publisher ships
   SafeTensors only; every GGUF build is a community quant). A Qwen
