@@ -134,7 +134,10 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
  * legacy migration prompt, and the unknown-hash confirmation. The
  * suggestion card and the missing-model rows download pinned models
  * into the shared folder through the licence dialog — verified, indexed,
- * once. The legacy "Model import / download" section below is untouched.
+ * once. An unpinned catalog model (today: Qwen3.5-0.8B, spec D-2)
+ * downloads through the same dialog with a user-supplied publisher URL,
+ * SHA-256, size, and weight licence. The legacy "Model import / download"
+ * section below is untouched.
  */
 @Composable
 private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindState) {
@@ -151,6 +154,12 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
     // catalog pins the licence name, the user confirms commercial use.
     var downloadTarget by remember { mutableStateOf<SharedCatalogEntry?>(null) }
     var licenceCommercialOk by remember { mutableStateOf(false) }
+    // B-minimum (spec D-2): user-supplied values for an unpinned catalog
+    // download (today: Qwen3.5-0.8B) — reset whenever the dialog closes.
+    var suppliedUrl by remember { mutableStateOf("") }
+    var suppliedSha by remember { mutableStateOf("") }
+    var suppliedSize by remember { mutableStateOf("") }
+    var suppliedLicence by remember { mutableStateOf("") }
     // Part C: the failed-verification file's delete confirmation.
     var deleteTarget by remember { mutableStateOf<String?>(null) }
     Text("Shared model folder", style = MaterialTheme.typography.titleMedium)
@@ -269,7 +278,12 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     val downloadable = entry.sourceUrl.isNotBlank() && entry.expectedSha256 != null
                     when {
                         !missing.fits -> Text("Download unavailable: this model does not fit this device.")
-                        !downloadable -> Text("Download unavailable: no verified publisher build is pinned for this model yet.")
+                        !downloadable -> {
+                            Text("No verified publisher build is pinned for this model yet — download it into the shared folder with a publisher URL and SHA-256 you verified.")
+                            TextButton(enabled = !state.busy, onClick = { downloadTarget = entry }) {
+                                Text("Download into shared folder with your URL and hash")
+                            }
+                        }
                         else -> TextButton(enabled = !state.busy, onClick = { downloadTarget = entry }) {
                             Text("Download into shared folder")
                         }
@@ -366,12 +380,26 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
     // answer and proceeds either way. The free-space gate runs in the
     // ViewModel before any network and names the numbers if it blocks.
     downloadTarget?.let { entry ->
-        AlertDialog(onDismissRequest = { downloadTarget = null; licenceCommercialOk = false },
+        val unpinned = entry.sourceUrl.isBlank() || entry.expectedSha256 == null
+        val suppliedValid = !unpinned ||
+            (suppliedUrl.isNotBlank() &&
+                suppliedSha.matches(Regex("[a-f0-9]{64}")) &&
+                (suppliedSize.toLongOrNull() ?: 0) >= 8 &&
+                suppliedLicence.isNotBlank())
+        AlertDialog(onDismissRequest = { downloadTarget = null; licenceCommercialOk = false; suppliedUrl = ""; suppliedSha = ""; suppliedSize = ""; suppliedLicence = "" },
             title = { Text("Download ${entry.name}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Downloads ${formatSharedBytes(entry.approxBytes)} into the shared folder. Free space must be at least twice the model size.")
-                    Text("Weight licence: ${entry.weightLicense.ifBlank { "not recorded" }}.")
+                    Text(if (unpinned) "Downloads into the shared folder. Free space must be at least twice the model size." else "Downloads ${formatSharedBytes(entry.approxBytes)} into the shared folder. Free space must be at least twice the model size.")
+                    if (unpinned) {
+                        Text("No publisher build is pinned for ${entry.name}: supply the publisher HTTPS URL, the expected SHA-256, and the expected size — the download verifies the hash before copying into the shared folder, and a mismatch deletes the temporary file.")
+                        OutlinedTextField(suppliedUrl, { suppliedUrl = it }, label = { Text("Publisher HTTPS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
+                        OutlinedTextField(suppliedSha, { suppliedSha = it }, label = { Text("Expected SHA-256") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
+                        OutlinedTextField(suppliedSize, { suppliedSize = it }, label = { Text("Expected model bytes") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
+                        OutlinedTextField(suppliedLicence, { suppliedLicence = it }, label = { Text("Weight licence") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
+                    } else {
+                        Text("Weight licence: ${entry.weightLicense.ifBlank { "not recorded" }}.")
+                    }
                     entry.licenceNote.takeIf { it.isNotBlank() }?.let { Text(it) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = licenceCommercialOk, onCheckedChange = { licenceCommercialOk = it }, enabled = !state.busy)
@@ -384,16 +412,30 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             },
             confirmButton = {
                 TextButton(
-                    enabled = !state.busy && (!BuildConfig.IS_PRO_EDITION || licenceCommercialOk),
+                    enabled = !state.busy && (!BuildConfig.IS_PRO_EDITION || licenceCommercialOk) && suppliedValid,
                     onClick = {
-                        model.downloadSharedModel(entry, licenceCommercialOk, replaceExisting = true)
+                        if (unpinned) {
+                            model.downloadSharedModel(
+                                entry, licenceCommercialOk, replaceExisting = true,
+                                sourceUrl = suppliedUrl.trim(),
+                                expectedSha256 = suppliedSha.trim().lowercase(),
+                                expectedBytes = suppliedSize.toLongOrNull(),
+                                weightLicense = suppliedLicence.trim()
+                            )
+                        } else {
+                            model.downloadSharedModel(entry, licenceCommercialOk, replaceExisting = true)
+                        }
                         downloadTarget = null
                         licenceCommercialOk = false
+                        suppliedUrl = ""
+                        suppliedSha = ""
+                        suppliedSize = ""
+                        suppliedLicence = ""
                     }
                 ) { Text("Download") }
             },
             dismissButton = {
-                TextButton(onClick = { downloadTarget = null; licenceCommercialOk = false }) { Text("Cancel") }
+                TextButton(onClick = { downloadTarget = null; licenceCommercialOk = false; suppliedUrl = ""; suppliedSha = ""; suppliedSize = ""; suppliedLicence = "" }) { Text("Cancel") }
             })
     }
     deleteTarget?.let { file ->

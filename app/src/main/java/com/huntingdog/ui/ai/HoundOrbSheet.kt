@@ -82,18 +82,9 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 }
                 Text("Shared GGUF folder: ${state.sharedGgufDir.ifBlank { "not resolved yet" }}")
                 if (state.sharedGgufFiles.isEmpty()) {
-                    Text("No .gguf files discovered in the shared folder or app-private models yet.")
+                    Text("No .gguf files discovered in the shared folder yet.")
                 } else {
                     state.sharedGgufFiles.take(20).forEach { Text(it) }
-                }
-                val linkTree = rememberLauncherForActivityResult(
-                    OpenSharedGgufTree()
-                ) { treeUri -> treeUri?.let(model::linkSovereignGgufTree) }
-                TextButton(onClick = { linkTree.launch(null) }) {
-                    Text("Link .Sovereign_GGUFs folder")
-                }
-                if (state.linkedGgufTree) {
-                    Text("Shared folder linked with persistent read access. Copied models live in app-private storage for offline loading.")
                 }
                 Text(voice.status)
                 state.response?.let { response ->

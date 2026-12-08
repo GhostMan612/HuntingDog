@@ -30,7 +30,6 @@ data class HoundMindState(
     val transferMessage: String = "",
     val sharedGgufDir: String = "",
     val sharedGgufFiles: List<String> = emptyList(),
-    val linkedGgufTree: Boolean = false,
     val loadedModel: String? = null,
     val nativeTokenizer: Boolean = false,
     // Shared GGUF store (spec §10): the folder the picker adopted, the scan,

@@ -24,9 +24,10 @@ sealed interface SharedDownloadDecision {
     /** Pinned URL + hash: download it (spec §7). */
     data class NeedsDownload(val entry: SharedCatalogEntry) : SharedDownloadDecision
 
-    /** No pinned URL and/or hash (today: Qwen3.5-0.8B): the download keeps
-     * the user-supplied-URL-and-hash rule of the legacy "Download verified
-     * GGUF" section. No hash is ever invented. */
+    /** No pinned URL and/or hash (today: Qwen3.5-0.8B, spec D-2): the
+     * download takes a user-supplied URL and hash through the shared-folder
+     * download dialog — the caller supplies them on the entry and [decide]
+     * runs against the supplied entry. No hash is ever invented. */
     data class Unpinned(val entry: SharedCatalogEntry) : SharedDownloadDecision
 }
 
