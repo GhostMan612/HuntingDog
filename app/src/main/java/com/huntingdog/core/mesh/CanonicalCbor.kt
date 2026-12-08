@@ -177,6 +177,12 @@ internal object CanonicalCbor {
                 3 -> CborText(readText(readLength(info)))
                 4 -> {
                     val count = readLength(info)
+                    // A-P3-2: arrays were capped only by the remaining bytes, so a
+                    // crafted envelope could claim ~65,536 elements (bounded by
+                    // the 64 KiB packet cap) where a map of the same size is
+                    // rejected at MAX_ITEMS. Cap arrays the same way; the
+                    // remaining-bytes check below still rejects truncation.
+                    require(count <= MAX_ITEMS) { "CBOR array exceeds item cap" }
                     require(count <= remaining() + 1 || count == 0)
                     CborArray(List(count) { readValue(depth + 1) })
                 }

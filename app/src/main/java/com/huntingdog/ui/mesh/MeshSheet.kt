@@ -4,6 +4,7 @@
 package com.huntingdog.ui.mesh
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -110,7 +111,16 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
         }
     }
     val selectedRadio = state.discoveredPeers.firstOrNull { it.key == selectedRadioKey }
-    DisposableEffect(model) { onDispose { model.stopMeshDiscovery() } }
+    // A-P3-11: stopping discovery on every composition disposal killed it on
+    // rotation (a configuration change), forcing a manual restart. Stop only
+    // on a genuine dismissal — during a configuration change the Activity is
+    // being recreated, not torn down. The sheet's own dismiss path
+    // (onDismissRequest / close button) still reaches this onDispose with
+    // isChangingConfigurations false, so dismissal still stops discovery.
+    val activity = context as? Activity
+    DisposableEffect(model) {
+        onDispose { if (activity?.isChangingConfigurations != true) model.stopMeshDiscovery() }
+    }
     val activeScanMode = scanMode
     if (activeScanMode != null) {
         QrScannerScreen(
