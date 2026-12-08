@@ -239,7 +239,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding).statusBarsPadding(), onOpenSettings = { settingsDrawerOpen = true }, onOpenGlobalSettings = { showGlobalSettings = true })
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding), onOpenSettings = { settingsDrawerOpen = true }, onOpenGlobalSettings = { showGlobalSettings = true })
             else Column(Modifier.fillMaxSize().padding(padding)) {
                 AppBanner(
                     tab = tab,

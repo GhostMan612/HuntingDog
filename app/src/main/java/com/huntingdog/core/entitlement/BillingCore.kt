@@ -90,6 +90,7 @@ class TrialClockStore(
 
     private val stateFile: File get() = File(directory, fileName)
 
+    @Synchronized
     fun load(): LoadResult {
         val file = stateFile
         if (!file.isFile) return LoadResult.Missing
@@ -125,6 +126,7 @@ class TrialClockStore(
         }.getOrDefault(LoadResult.Corrupt)
     }
 
+    @Synchronized
     fun save(record: TrialRecord) {
         directory.mkdirs()
         val payload = buildString {
@@ -184,14 +186,17 @@ class EntitlementCoordinator(
     private val uiMutable = MutableStateFlow(BillingUiSnapshot.freeDefault())
     val uiState: StateFlow<BillingUiSnapshot> = uiMutable.asStateFlow()
     private var gatewayJob: Job? = null
+    private val lock = Any()
 
     fun start() {
         if (gatewayJob == null) {
             gatewayJob = scope.launch {
-                gateway.snapshot.collect { refresh() }
+                gateway.snapshot.collect {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) { refresh() }
+                }
             }
         }
-        refresh()
+        scope.launch(Dispatchers.IO) { refresh() }
     }
 
     fun close() {
@@ -199,7 +204,9 @@ class EntitlementCoordinator(
         gatewayJob = null
     }
 
-    fun activateTrial(): Boolean {
+    fun activateTrial(): Boolean = synchronized(lock) { activateTrialLocked() }
+
+    private fun activateTrialLocked(): Boolean {
         if (entitlementSnapshot().tier == EntitlementTier.PRO_UNLOCKED) return false
         val loaded = store.load()
         if (loaded !is TrialClockStore.LoadResult.Missing) return false
@@ -212,11 +219,13 @@ class EntitlementCoordinator(
                 lastElapsedRealtimeMs = elapsedRealtimeMs()
             )
         )
-        refresh()
+        refreshLocked()
         return true
     }
 
-    fun refresh(): BillingUiSnapshot {
+    fun refresh(): BillingUiSnapshot = synchronized(lock) { refreshLocked() }
+
+    private fun refreshLocked(): BillingUiSnapshot {
         val gatewaySnapshot = gateway.snapshot.value
         val billingEntitled = gatewaySnapshot.kind == BillingStateKind.ENTITLED
         val snapshot = when (val loaded = store.load()) {

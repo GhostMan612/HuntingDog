@@ -59,7 +59,7 @@ fun VaultTransferSection(model: FieldViewModel) {
         Button(onClick = { showExport = true }) {
             Text("Export encrypted vault")
         }
-        OutlinedButton(onClick = { openDocument.launch(arrayOf("application/octet-stream")) }) {
+        OutlinedButton(onClick = { openDocument.launch(arrayOf("*/*")) }) {
             Text("Import encrypted vault")
         }
         if (mind.transferMessage.isNotBlank()) {
