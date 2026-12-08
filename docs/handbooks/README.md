@@ -286,3 +286,15 @@ Fit here — ranked #4 in the Drive masterbook gap audit (6 Dec 2026). Base stac
 Source — Google Drive folder "Kotlin & Android Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - Kotlin & Android Complete 10-Pack Masterbook (All 10 Packs Combined).pdf", 1,934,456 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `56731780ea22d05fcab8d7a5afff9899ba7ba9d7fb043c088ba4231330b96bea`).
 
 Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
+
+# Android Gradle KTS, NDK & 16 KB Compliance Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 5 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `android_gradle_kts_ndk_16kb_complete_masterbook.pdf` — Android Gradle KTS, NDK & 16 KB Compliance Complete 10-Pack Masterbook, all 10 packs, 21 pp. Packs: 1 Gradle KTS Architecture, Version Catalogs & Lifecycle; 2 Build Types, Product Flavors & Dual-Edition Apps; 3 Dependencies, BOMs, KSP & Multi-Module Convention Plugins; 4 R8 Shrinking, ProGuard Rules, Resource Shrinking & Retrace; 5 Android NDK, CMake Integration, ABIs & Native Packaging; 6 Google Play 16 KB Page-Size Compliance; 7 APK vs AAB Signing, Play App Signing & Bundletool; 8 Gradle Build Performance, Config Cache & Disk Isolation; 9 GitHub Actions Android CI-CD, 16 KB Gates & Play Tracks; 10 Master Index & Visual Gallery.
+
+Fit here — ranked #5 in the Drive masterbook gap audit (6 Dec 2026). `ndkVersion 27.2.12479018`, native `.so` via CMake, AGP 8.7.3, R8 release builds. The 16 KB ELF Play deadline (A-P3-30, 1 Feb 2027, per the local-model spec) is a live repo item. Book Pack 6 is the 16 KB gate; Packs 3–5 cover Gradle/KTS, R8, NDK/CMake/ABIs.
+
+Source — Google Drive folder "Android Gradle KTS, NDK & 16 KB Compliance Cheat Sheets (10-Pack)", file "00 - Android Gradle KTS, NDK & 16 KB Compliance Complete 10-Pack Masterbook (21 Pages).pdf", 1,857,423 bytes, modified 2026-12-05. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `c1f957284d9a60ac96032929097a56fe60b107f86d34926f1a1888fb5de4dc94`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
