@@ -77,6 +77,28 @@ class OfflineMapPackManager(
         name in orphanedPackFiles().map { it.name } && file.delete()
     }
 
+    /**
+     * `.pack.json` registrations that fail to parse or fail validation (J1).
+     * packs() silently dropped them, so a corrupt registration lingered
+     * forever — invisible and unremovable. Listed in Map Tools alongside the
+     * orphaned data files.
+     */
+    fun corruptPackRegistrations(): List<File> = synchronized(lock) {
+        directory.listFiles().orEmpty().filter { file ->
+            file.isFile && file.name.endsWith(".pack.json") &&
+                runCatching { Json.decodeFromString<OfflineMapPack>(file.readText()) }.getOrNull()?.let { pack ->
+                    pack.id.matches(Regex("[a-f0-9]{64}")) && pack.extension in listOf("pmtiles", "mbtiles") &&
+                        File(directory, "${pack.id}.${pack.extension}").isFile
+                } != true
+        }.sortedBy { it.name }
+    }
+
+    fun removeCorruptPackRegistration(name: String): Boolean = synchronized(lock) {
+        require(name.endsWith(".pack.json") && !name.contains("/") && !name.contains("\\")) { "Invalid pack registration name" }
+        val file = File(directory, name)
+        name in corruptPackRegistrations().map { it.name } && file.delete()
+    }
+
     fun register(name: String, input: InputStream, maxBytes: Long = 4L * 1024 * 1024 * 1024): OfflineMapPack =
         HeavyTransferGuard.runExclusive("map pack import") {
             input.use { source -> synchronized(lock) {
@@ -120,7 +142,12 @@ class OfflineMapPackManager(
                     require(details.layers.size <= 100 && details.layers.all { it.length in 1..128 })
                     val pack = OfflineMapPack(id, name, extension, details)
                     val target = File(directory, "$id.$extension")
-                    Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    // J2: REPLACE_EXISTING — a crash between the data move and
+                    // the metadata write below left the data file in place
+                    // with no registration; re-import of the same content
+                    // then failed with FileAlreadyExistsException. The content
+                    // is identical (same SHA-256 id), so replacing it is safe.
+                    Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                     val metadata = File(directory, "$id.pack.json")
                     val staging = File(directory, "$id.pack.json.pending")
                     try {

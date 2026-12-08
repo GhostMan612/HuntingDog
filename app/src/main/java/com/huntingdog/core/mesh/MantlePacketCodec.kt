@@ -141,11 +141,16 @@ object MantlePacketCodec {
         return encodeEnvelope(envelope).also { require(it.size <= MAX_PACKET_BYTES) { "Mesh packet exceeds 64 KiB" } }
     }
 
+    // A-P3-29: the replay guard defaults ON (fail-closed). The old default
+    // `{ false }` silently accepted replays for any caller that forgot the
+    // check; the production receive path (MeshPacketGateway.receive) and the
+    // ledger read-back both already pass an explicit check, so only a caller
+    // with genuinely no ledger to consult may pass `{ false }`.
     fun decode(
         bytes: ByteArray,
         recipient: MeshIdentity,
         trustedPeers: Map<String, PeerTrust>,
-        isReplay: (String) -> Boolean = { false }
+        isReplay: (String) -> Boolean = { true }
     ): DecodedMantlePacket {
         val envelope = decodeEnvelope(bytes)
         val header = envelope.header
