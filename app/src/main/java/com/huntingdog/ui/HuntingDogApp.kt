@@ -147,10 +147,11 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
     var redLight by rememberSaveable { mutableStateOf(initialUiSettings.redLight) }
-    LaunchedEffect(dark, redLight) {
+    var meshDisplayName by rememberSaveable { mutableStateOf(initialUiSettings.meshDisplayName) }
+    LaunchedEffect(dark, redLight, meshDisplayName) {
         withContext(Dispatchers.IO) {
             runCatching {
-                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight))
+                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight, meshDisplayName))
             }.onFailure { failure ->
                 model.reportUiPreferencesSaveFailure(failure.message?.take(160) ?: "unknown error")
             }
@@ -231,6 +232,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             onDarkChange = { dark = it },
             redLight = redLight,
             onRedLightChange = { redLight = it },
+            meshDisplayName = meshDisplayName,
+            onMeshDisplayNameChange = { meshDisplayName = it },
             uiPreferencesError = state.uiPreferencesError,
             onBack = { showGlobalSettings = false }
         )
@@ -612,6 +615,9 @@ private fun GlobalSettingsScreen(
     onDarkChange: (Boolean) -> Unit,
     redLight: Boolean,
     onRedLightChange: (Boolean) -> Unit,
+    // G4: own mesh display name, shown to mesh peers.
+    meshDisplayName: String,
+    onMeshDisplayNameChange: (String) -> Unit,
     uiPreferencesError: String?,
     onBack: () -> Unit
 ) {
@@ -656,6 +662,14 @@ private fun GlobalSettingsScreen(
                     Spacer(Modifier.weight(1f))
                     Switch(checked = redLight, onCheckedChange = null)
                 }
+                OutlinedTextField(
+                    value = meshDisplayName,
+                    onValueChange = { onMeshDisplayNameChange(it.take(UiPreferences.MAX_DISPLAY_NAME_LENGTH)) },
+                    label = { Text("Mesh display name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
                 uiPreferencesError?.let { error ->
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }

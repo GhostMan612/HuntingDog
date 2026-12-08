@@ -11,6 +11,14 @@ val sourceCommit = providers.exec {
     workingDir(rootProject.projectDir)
     commandLine("git", "rev-parse", "HEAD")
 }.standardOutput.asText.get().trim()
+// T4-F9: a dirty tree used to record the clean HEAD. Mark it, so a build
+// from uncommitted changes can never masquerade as a clean-HEAD build.
+// Untracked files (??) do not count, matching `git describe --dirty`.
+val sourceTreeDirty = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "status", "--porcelain")
+}.standardOutput.asText.get().lines().any { it.isNotBlank() && !it.startsWith("??") }
+val sourceCommitField = if (sourceTreeDirty) "$sourceCommit-dirty" else sourceCommit
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -32,7 +40,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommit\"")
+        buildConfigField("String", "SOURCE_COMMIT", "\"$sourceCommitField\"")
         buildConfigField("String", "DJI_APP_KEY", "\"$djiAppKey\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

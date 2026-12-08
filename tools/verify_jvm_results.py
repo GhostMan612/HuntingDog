@@ -41,8 +41,14 @@ def main() -> None:
         }
         if not required.issubset(counts["suites"]):
             raise RuntimeError(f"{edition}: missing WO-003 test suites")
-        if counts["tests"] < 200 or any(counts[key] for key in ("failures", "errors", "skipped")):
-            raise RuntimeError(f"{edition}: JVM gate requires >=200 tests with no failures/errors/skips")
+        # T4-F7 (Plan G ratchet, 8 Dec 2026): the floor was 200 while the suite
+        # ran 656 (free) / 655 (pro) tests — a tripwire at ~30% of the suite,
+        # not a ratchet. The floor is now 600, below the current counts with
+        # headroom for legitimate test removals. If the suite legitimately
+        # shrinks below 600, lower the floor deliberately in the same PR —
+        # do not silently let the gate go slack again.
+        if counts["tests"] < 600 or any(counts[key] for key in ("failures", "errors", "skipped")):
+            raise RuntimeError(f"{edition}: JVM gate requires >=600 tests with no failures/errors/skips")
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ class MantleKeyZeroingTest {
             TextMessagePayload("zeroing must not change the wire format"),
             sender, recipient.trust, packetId, 1234, nonce
         )
-        val decoded = MantlePacketCodec.decode(encoded, recipient, trusted)
+        val decoded = MantlePacketCodec.decode(encoded, recipient, trusted) { false }
         assertEquals(
             TextMessagePayload("zeroing must not change the wire format"),
             decoded.payload

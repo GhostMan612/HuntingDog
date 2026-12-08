@@ -37,7 +37,7 @@ class MantlePacketCodecTest {
 
     @Test fun pinShareRoundTripsThroughSignedEncryptedCbor() {
         val payload = PinSharePayload(listOf(pin()))
-        val decoded = MantlePacketCodec.decode(encode(payload), recipient, trusted)
+        val decoded = MantlePacketCodec.decode(encode(payload), recipient, trusted) { false }
         assertEquals(payload, decoded.payload)
         assertEquals(MantlePacketType.PIN_SHARE, decoded.header.packetType)
         assertEquals(sender.peerId, decoded.header.senderPeerId)
@@ -47,25 +47,25 @@ class MantlePacketCodecTest {
     @Test fun textSosAndStandStatusRoundTrip() {
         assertEquals(
             TextMessagePayload("Stand is quiet"),
-            MantlePacketCodec.decode(encode(TextMessagePayload("Stand is quiet")), recipient, trusted).payload
+            MantlePacketCodec.decode(encode(TextMessagePayload("Stand is quiet")), recipient, trusted) { false }.payload
         )
         assertEquals(
             SosBeaconPayload(46.0, -94.5, "Need help", 42),
             MantlePacketCodec.decode(
                 encode(SosBeaconPayload(46.0, -94.5, "Need help", 42)), recipient, trusted
-            ).payload
+            ) { false }.payload
         )
         assertEquals(
             SosBeaconPayload(null, null, "SOS", 43),
             MantlePacketCodec.decode(
                 encode(SosBeaconPayload(null, null, "SOS", 43)), recipient, trusted
-            ).payload
+            ) { false }.payload
         )
         assertEquals(
             StandStatusPayload("OCCUPIED", 1000),
             MantlePacketCodec.decode(
                 encode(StandStatusPayload("OCCUPIED", 1000)), recipient, trusted
-            ).payload
+            ) { false }.payload
         )
     }
 
@@ -79,7 +79,7 @@ class MantlePacketCodecTest {
                 } else key to value
             }
         }
-        assertThrows(Exception::class.java) { MantlePacketCodec.decode(tampered, recipient, trusted) }
+        assertThrows(Exception::class.java) { MantlePacketCodec.decode(tampered, recipient, trusted) { false } }
     }
 
     @Test fun tamperedAadHeaderIsRejectedBySignature() {
@@ -88,7 +88,7 @@ class MantlePacketCodecTest {
                 if (key == "at") key to CanonicalCbor.signed(CanonicalCbor.asLong(value) + 1) else key to value
             }
         }
-        assertThrows(Exception::class.java) { MantlePacketCodec.decode(tampered, recipient, trusted) }
+        assertThrows(Exception::class.java) { MantlePacketCodec.decode(tampered, recipient, trusted) { false } }
     }
 
     @Test fun wrongSenderAndUnknownSenderAreRejected() {
@@ -97,20 +97,28 @@ class MantlePacketCodecTest {
                 if (key == "from") key to CborText(recipient.peerId) else key to value
             }
         }
-        assertThrows(Exception::class.java) { MantlePacketCodec.decode(wrongSender, recipient, trusted) }
+        assertThrows(Exception::class.java) { MantlePacketCodec.decode(wrongSender, recipient, trusted) { false } }
         assertThrows(Exception::class.java) {
-            MantlePacketCodec.decode(encode(TextMessagePayload("private")), recipient, emptyMap())
+            MantlePacketCodec.decode(encode(TextMessagePayload("private")), recipient, emptyMap()) { false }
         }
     }
 
     @Test fun replayAndWrongRecipientAreRejected() {
         val bytes = encode(TextMessagePayload("once"))
-        MantlePacketCodec.decode(bytes, recipient, trusted)
+        MantlePacketCodec.decode(bytes, recipient, trusted) { false }
         assertThrows(Exception::class.java) {
             MantlePacketCodec.decode(bytes, recipient, trusted) { true }
         }
         val stranger = MeshIdentity.fromSeeds("Stranger", seed(170), seed(210))
         assertThrows(Exception::class.java) { MantlePacketCodec.decode(bytes, stranger, trusted) }
+    }
+
+    // A-P3-29: the replay guard defaults ON. A caller that forgets the
+    // replay check gets rejection, not silent acceptance.
+    @Test fun decodeWithoutReplayCheckIsRejectedByDefault() {
+        assertThrows(Exception::class.java) {
+            MantlePacketCodec.decode(encode(TextMessagePayload("once")), recipient, trusted)
+        }
     }
 
     @Test fun oversizedPayloadsAndPacketsAreRejected() {
