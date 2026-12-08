@@ -273,9 +273,9 @@ object SpatialExchangeCodec {
                         VaultPin(stableId("placemark:$groupId:$index:$documentId"), PinType.TRAIL_MARKER,
                             element.kmlChildText("name") ?: "Imported waypoint", p.lat, p.lon, createdAtUtc = 0, updatedAtUtc = 0)
                     pins += VaultPolicy.forStorage(pin.copy(lat = p.lat, lon = p.lon, altitudeM = p.altitudeM,
-                        groupId = groupId ?: pin.groupId,
                         title = element.kmlChildText("name") ?: pin.title,
-                        notes = element.kmlChildText("description") ?: pin.notes))
+                        notes = element.kmlChildText("description") ?: pin.notes)
+                        .also { it.groupId = groupId ?: pin.groupId })
                 }
                 lineEl != null -> {
                     val coords = requireNotNull(lineEl.kmlChildText("coordinates")) { "KML LineString without coordinates" }

@@ -37,15 +37,22 @@ data class VaultPin(
     @ColumnInfo(name = "last_checked_utc") val lastCheckedUtc: Long? = null,
     val notes: String = "",
     @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
-    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long,
+    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long
+) {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
-    // @Ignore: carried in memory and in exchange formats (KML folders,
-    // GeoJSON/GPX embedded JSON), NOT a Room column yet — persisting it
-    // needs Migration(4, 5) plus a regenerated app/schemas/.../5.json,
-    // which requires the Android toolchain; that is the follow-up, not
-    // this PR. Do not remove @Ignore without landing that migration.
-    @Ignore val groupId: String? = null
-)
+    // @Ignore, declared in the class body (NOT the constructor): Room's
+    // KSP processor rejects @Ignore constructor parameters ("param ...
+    // unmatched" + "Cannot find setter") because no column backs them.
+    // Carried in memory and in exchange formats (KML folders, GeoJSON/GPX
+    // embedded JSON), NOT a Room column yet — persisting it needs
+    // Migration(4, 5) plus a regenerated app/schemas/.../5.json, which
+    // requires the Android toolchain; that is the follow-up, not this PR.
+    // Do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field — every copy() of
+    // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
+    // SpatialExchangeCodec below do).
+    @Ignore var groupId: String? = null
+}
 
 // Attribution: the pin-group model below (and the KML interchange in
 // SpatialExchangeCodec) adapts the design of Organic Maps' BookmarkManager
@@ -104,10 +111,10 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy(groupId = group.id)
+        return pin.copy().also { it.groupId = group.id }
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy(groupId = null)
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
@@ -228,7 +235,7 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT)
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
         } else pin
     }
 
