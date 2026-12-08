@@ -1,0 +1,187 @@
+// As Above, So Below. As Within, So Without.
+// The Future Dictates the Past and the Past is Always Present.
+
+package com.huntingdog.core.sensors
+
+import com.huntingdog.data.map.SpatialExchangeCodec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure-Kotlin tests for the live-recording state machine behind
+ * TrackRecordingService: start/stop transitions, the acceptFix gate, and
+ * statistics accumulation. Offsets use the same spherical-earth constant the
+ * gate uses (1 degree of latitude = PI / 180 * 6_371_000 m ≈ 111_195 m), so
+ * the distances below are exact for the gate's own haversine.
+ */
+class TrackRecordingStateMachineTest {
+    private val startUtc = 1_700_000_000_000L
+    private val origin = FixSample(45.0, -93.0, 10f, 1_000_000_000L)
+
+    private fun northOfOrigin(
+        meters: Double,
+        elapsedRealtimeNanos: Long,
+        accuracy: Float? = 10f
+    ): FixSample {
+        val degrees = meters / 6_371_000.0 * (180.0 / Math.PI)
+        return FixSample(45.0 + degrees, -93.0, accuracy, elapsedRealtimeNanos)
+    }
+
+    private fun recording(): TrackRecordingStateMachine =
+        TrackRecordingStateMachine().also { assertTrue(it.start(startUtc, 1_000_000_000L)) }
+
+    @Test fun startReturnsTrueAndStopWhenIdleReturnsNull() {
+        val machine = TrackRecordingStateMachine()
+        assertFalse(machine.isRecording)
+        assertNull(machine.stop(startUtc))
+        assertTrue(machine.start(startUtc, 1_000_000_000L))
+        assertTrue(machine.isRecording)
+    }
+
+    @Test fun secondStartReturnsFalseAndKeepsFirstSession() {
+        val machine = recording()
+        assertFalse(machine.start(startUtc + 60_000, 2_000_000_000L))
+        assertTrue(machine.isRecording)
+        assertNull(machine.statistics)
+    }
+
+    @Test fun statisticsAreNullBeforeTheFirstFix() {
+        val machine = recording()
+        assertNull(machine.statistics)
+    }
+
+    @Test fun firstFixIsAcceptedWithZeroDistanceAndNoSpeed() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, 100.0, startUtc))
+        assertNotNull(machine.statistics)
+        val stats = machine.statistics!!
+        assertEquals(1, stats.pointCount)
+        assertEquals(0.0, stats.distanceMeters, 0.001)
+        assertEquals(0L, stats.durationMs)
+        assertNull(stats.currentSpeedMps)
+        assertNull(stats.averageSpeedMps)
+        assertNull(stats.maxSpeedMps)
+        assertEquals(100.0, stats.maxAltitudeM!!, 0.001)
+        assertEquals(100.0, stats.minAltitudeM!!, 0.001)
+        assertEquals(startUtc, stats.lastFixAtUtc)
+    }
+
+    @Test fun distanceDurationAndSpeedsAccumulateAcrossSegments() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, 100.0, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), 120.5, startUtc + 2_000))
+        assertNotNull(machine.statistics)
+        val mid = machine.statistics!!
+        assertEquals(2, mid.pointCount)
+        assertEquals(50.0, mid.distanceMeters, 0.01)
+        assertEquals(2_000L, mid.durationMs)
+        assertEquals(25.0, mid.currentSpeedMps!!, 0.01)
+        assertEquals(25.0, mid.averageSpeedMps!!, 0.01)
+        assertEquals(25.0, mid.maxSpeedMps!!, 0.01)
+        assertEquals(120.5, mid.maxAltitudeM!!, 0.001)
+        assertEquals(100.0, mid.minAltitudeM!!, 0.001)
+        assertTrue(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), 90.0, startUtc + 4_000))
+        assertNotNull(machine.statistics)
+        val stats = machine.statistics!!
+        assertEquals(3, stats.pointCount)
+        assertEquals(100.0, stats.distanceMeters, 0.01)
+        assertEquals(4_000L, stats.durationMs)
+        assertEquals(25.0, stats.currentSpeedMps!!, 0.01)
+        assertEquals(25.0, stats.averageSpeedMps!!, 0.01)
+        assertEquals(25.0, stats.maxSpeedMps!!, 0.01)
+        assertEquals(120.5, stats.maxAltitudeM!!, 0.001)
+        assertEquals(90.0, stats.minAltitudeM!!, 0.001)
+    }
+
+    @Test fun jitterFixUnder5mIsRejected() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertFalse(machine.onFix(northOfOrigin(2.0, 2_000_000_000L), null, startUtc + 1_000))
+        assertNotNull(machine.statistics)
+        assertEquals(1, machine.statistics!!.pointCount)
+    }
+
+    @Test fun spikeFixOver55msIsRejected() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertFalse(machine.onFix(northOfOrigin(200.0, 2_000_000_000L), null, startUtc + 1_000))
+        assertNotNull(machine.statistics)
+        assertEquals(1, machine.statistics!!.pointCount)
+    }
+
+    @Test fun fixWithBadAccuracyIsRejected() {
+        val machine = recording()
+        assertFalse(machine.onFix(origin.copy(accuracyMeters = 30f), null, startUtc))
+        assertNull(machine.statistics)
+    }
+
+    @Test fun nonFiniteAltitudeIsDroppedFromExtremesButFixIsKept() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, Double.NaN, startUtc))
+        assertNotNull(machine.statistics)
+        val stats = machine.statistics!!
+        assertNull(stats.maxAltitudeM)
+        assertNull(stats.minAltitudeM)
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), 50.0, startUtc + 2_000))
+        assertNotNull(machine.statistics)
+        val later = machine.statistics!!
+        assertEquals(50.0, later.maxAltitudeM!!, 0.001)
+        assertEquals(50.0, later.minAltitudeM!!, 0.001)
+    }
+
+    @Test fun stopWithFewerThanTwoPointsReturnsNull() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertNull(machine.stop(startUtc + 1_000))
+        assertFalse(machine.isRecording)
+        assertNull(machine.statistics)
+    }
+
+    @Test fun finishedTrackIsAValidBreadcrumbTrack() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, 100.0, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), 120.5, startUtc + 2_000))
+        assertTrue(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), 90.0, startUtc + 4_000))
+        val track = machine.stop(startUtc + 4_500)
+        assertNotNull(track)
+        assertEquals(3, track!!.points.size)
+        assertEquals(startUtc, track.startedAtUtc)
+        assertEquals(startUtc + 4_500, track.endedAtUtc)
+        assertEquals(45.0, track.points[0].lat, 0.0)
+        assertEquals(-93.0, track.points[0].lon, 0.0)
+        assertEquals(100.0, track.points[0].altitudeM!!, 0.001)
+        assertEquals(startUtc, track.points[0].atUtc)
+        assertEquals(120.5, track.points[1].altitudeM!!, 0.001)
+        // The finished track satisfies the codec's own validation, so it can
+        // be exported (GeoJSON / GPX) without further shaping.
+        SpatialExchangeCodec.validateTrack(track)
+        assertFalse(machine.isRecording)
+        assertNull(machine.statistics)
+    }
+
+    @Test fun lateFixAfterStopIsIgnored() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertNotNull(machine.stop(startUtc + 2_000))
+        assertFalse(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), null, startUtc + 4_000))
+    }
+
+    @Test fun restartAfterStopStartsACleanSession() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertNotNull(machine.stop(startUtc + 2_000))
+        assertTrue(machine.start(startUtc + 10_000, 10_000_000_000L))
+        assertTrue(machine.onFix(origin.copy(elapsedRealtimeNanos = 10_000_000_000L), null, startUtc + 10_000))
+        assertNotNull(machine.statistics)
+        val stats = machine.statistics!!
+        assertEquals(1, stats.pointCount)
+        assertEquals(0.0, stats.distanceMeters, 0.001)
+        assertEquals(startUtc + 10_000, stats.startedAtUtc)
+    }
+}
