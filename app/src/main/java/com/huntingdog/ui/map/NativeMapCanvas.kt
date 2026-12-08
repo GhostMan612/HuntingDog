@@ -19,6 +19,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.huntingdog.R
 import com.huntingdog.core.map.*
+import com.huntingdog.core.mesh.MeshNodePosition
+import com.huntingdog.core.mesh.MeshTraceroute
+import com.huntingdog.core.mesh.TracerouteGeoJson
+import com.huntingdog.core.mesh.TracerouteOverlay
 import com.huntingdog.core.recon.ReconWaypoint
 import com.huntingdog.data.atlas.PublicLand
 import com.huntingdog.data.vault.*
@@ -65,7 +69,11 @@ fun NativeMapCanvas(
     guidanceTarget: GeoCoordinate? = null,
     centerSignal: Long = 0L,
     northUpSignal: Long = 0L,
-    allowLiveTiles: Boolean = true
+    allowLiveTiles: Boolean = true,
+    // Mesh traceroute overlay (REA pass 2, pattern 1D). Null until a mesh
+    // diagnostic supplies a trace; the layers stay empty until then.
+    traceroute: MeshTraceroute? = null,
+    traceroutePositions: Map<String, MeshNodePosition> = emptyMap()
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -150,6 +158,7 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("user-location"))
             style.addSource(GeoJsonSource("user-heading"))
             style.addSource(GeoJsonSource("bearing-guidance"))
+            style.addSource(GeoJsonSource("mesh-traceroute"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
@@ -175,6 +184,20 @@ fun NativeMapCanvas(
                 circleStrokeColor("#FFFFFF"), circleStrokeWidth(2f)))
             style.addLayer(LineLayer("bearing-guidance-line", "bearing-guidance").withProperties(
                 lineColor("#FFD54F"), lineWidth(2.5f), lineOpacity(0.85f)))
+            // Mesh traceroute overlay: forward leg solid, return leg dashed;
+            // hop points are circles coloured per leg by the GeoJSON "color"
+            // property. A leg whose line skips unplaced hops is drawn from
+            // the placed hops only — the gap is unknown ground, not a path.
+            style.addLayer(LineLayer("traceroute-forward", "mesh-traceroute").withProperties(
+                lineColor(if (night) "#FF3B30" else TracerouteGeoJson.FORWARD_COLOR_DAY), lineWidth(3f))
+                .withFilter(Expression.eq(Expression.get("leg"), "forward")))
+            style.addLayer(LineLayer("traceroute-return", "mesh-traceroute").withProperties(
+                lineColor(if (night) "#FF3B30" else TracerouteGeoJson.RETURN_COLOR_DAY), lineWidth(3f),
+                lineDasharray(arrayOf(2f, 2f)))
+                .withFilter(Expression.eq(Expression.get("leg"), "return")))
+            style.addLayer(CircleLayer("traceroute-hops", "mesh-traceroute").withProperties(
+                circleColor(Expression.get("color")), circleRadius(7f),
+                circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
             loaded = style
             failure = null
         }
@@ -284,6 +307,17 @@ fun NativeMapCanvas(
             emptyList()
         }
         style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
+    }
+    // Mesh traceroute overlay: resolve the trace against known node
+    // positions and render the honest placeable-hop route. Empty while no
+    // trace is supplied. The summary ("n of m hops mappable") is the
+    // caller's to display — the canvas only draws what can be placed.
+    LaunchedEffect(loaded, traceroute, traceroutePositions, night) {
+        val style = loaded ?: return@LaunchedEffect
+        val geoJson = traceroute?.let {
+            TracerouteGeoJson.build(TracerouteOverlay.resolve(it, traceroutePositions), night)
+        } ?: "{\"type\":\"FeatureCollection\",\"features\":[]}"
+        style.getSourceAs<GeoJsonSource>("mesh-traceroute")?.setGeoJson(geoJson)
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(map, northUpSignal) {
