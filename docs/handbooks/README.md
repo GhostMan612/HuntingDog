@@ -310,3 +310,14 @@ Fit here — ranked #6 in the Drive masterbook gap audit (6 Dec 2026). Room 2.7.
 Source — Google Drive folder "SQL & SQLite Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - SQL & SQLite Complete 10-Pack Masterbook (24 Pages).pdf", 1,844,512 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `c599d23c75c89bb3a0962ea926a6c40a8cbeb391b5bfaf91f2a635a83e10d3cc`).
 
 Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
+# Android Sensors, GNSS & CameraX Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 5 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `android_sensors_gnss_camerax_complete_masterbook.pdf` — Android Sensors, GNSS & CameraX Complete 10-Pack Masterbook, all 10 packs, 21 pp. Packs: 1 Android Location & GNSS — LocationManager, Fused & Satellites; 2 GPS Track Recording, Drift Filtering, GPX Export & Battery; 3 Compass, Magnetometer, Barometer & Sensor Fusion; 4 CameraX Architecture — Preview, ImageCapture & ImageAnalysis; 5 EXIF Metadata, GPS Geotagging, Privacy Scrubbing & Thumbnails; 6 Offline Field Math — Haversine, Bearing, MGRS-UTM & Solar-Lunar; 7 Field Connectivity — BLE Sensors, Wi-Fi Direct & USB OTG; 8 Android 14-16 Permissions, Scoped Storage & Background Survival; 9 Field-Companion Testing — Mock GPS, Sensor Replay & Device QA; 10 Master Index & Visual Gallery.
+
+Fit here — ranked #7 in the Drive masterbook gap audit (6 Dec 2026). CameraX 1.3.4 (`camera-core`/`camera2`/`lifecycle`/`view`, `QrScanner.kt`, zxing-core 3.5.3), `ACCESS_FINE_LOCATION`, sensors package (`FieldSensorRepository`, `HardwareSensorDeviceTest`), GNSS field use.
+
+Source — Google Drive folder "Android Sensors, GNSS & CameraX Cheat Sheets (10-Pack)", file "00 - Android Sensors, GNSS & CameraX Complete 10-Pack Masterbook (21 Pages).pdf", 1,875,327 bytes, modified 2026-12-05. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `299f605b4f0059c36b1983b69e944584f7e45176106a34b9f9af5e7042faeb0f`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
