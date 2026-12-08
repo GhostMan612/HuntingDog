@@ -165,6 +165,16 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             )
         }.getOrNull()
     }
+    // 8J voice navigation (opt-in per session): when enabled, the
+    // maneuver-observation service speaks the guidance turns. Off by default;
+    // dismissing the guidance card silences it too — the service is fed null
+    // while the card is dismissed, which resets its per-target state.
+    var voiceNavEnabled by remember { mutableStateOf(false) }
+    val spokenGuidance = if (guidanceDismissedFor == activeStandId) null else guidance
+    LaunchedEffect(spokenGuidance, voiceNavEnabled) {
+        if (voiceNavEnabled) model.voiceNavigation.onGuidance(spokenGuidance)
+        else model.voiceNavigation.onGuidance(null)
+    }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
     var includePrivate by remember { mutableStateOf(false) }
@@ -283,6 +293,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 BearingGuidanceCard(
                     guidance = guidance,
                     onDismiss = { guidanceDismissedFor = activeStandId },
+                    voiceEnabled = voiceNavEnabled,
+                    onVoiceToggle = { voiceNavEnabled = !voiceNavEnabled },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -443,7 +455,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 }
 
 @Composable
-private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, voiceEnabled: Boolean, onVoiceToggle: () -> Unit, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     Surface(
@@ -503,7 +515,12 @@ private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            TextButton(onClick = onDismiss) { Text("Dismiss") }
+            Column {
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+                // 8J voice navigation toggle: speaks the guidance turns
+                // through the offline TTS backend. Off by default.
+                TextButton(onClick = onVoiceToggle) { Text(if (voiceEnabled) "Voice on" else "Voice off") }
+            }
         }
     }
 }

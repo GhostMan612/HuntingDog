@@ -63,6 +63,7 @@ import com.huntingdog.core.entitlement.EditionEntitlementProvider
 import com.huntingdog.core.entitlement.createEntitlementRepository
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
+import com.huntingdog.core.map.VoiceNavigationService
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.AndroidMapPackInspector
 import com.huntingdog.core.map.OfflineMapPack
@@ -209,7 +210,21 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
         spec
     }, sharedLoader = sharedLoader)
-    val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
+    // 8J voice navigation shares the offline TTS backend with the Hound voice
+    // bridge: navigation prompts are a map feature, not an AI feature, so they
+    // must not go through the Hound entitlement gate (HoundVoiceBridge.speak
+    // requires Hound access). The backend creates a fresh TextToSpeech engine
+    // per speak() call, so sharing it is safe; HoundVoiceBridge.stop() closing
+    // it only drops the current engine handle.
+    private val offlineVoiceBackend = AndroidOfflineVoiceBackend(application)
+    val voice = HoundVoiceBridge(offlineVoiceBackend, ::requireHoundAccess)
+    /** 8J: voice navigation — a maneuver-observation service that speaks
+     * bearing-guidance turns (start / turn-hint change / arrival) through the
+     * shared offline TTS backend. Fed guidance snapshots by MapScreen; the
+     * service dedupes and cooldown-gates every prompt itself. */
+    val voiceNavigation = VoiceNavigationService(
+        speaker = { text -> offlineVoiceBackend.speak(text) {} }
+    )
     private val meshMutable = MutableStateFlow(MeshUiState())
     val mesh = meshMutable.asStateFlow()
     private var meshIdentity: MeshIdentity? = null
@@ -1997,6 +2012,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         voice.setForeground(false)
+        voiceNavigation.stop()
         meshTransport.setForeground(false)
         // Plan C (A-P3-6): cancel the transport coroutine scope so no transport
         // work outlives the ViewModel. close() also runs the synchronous radio
