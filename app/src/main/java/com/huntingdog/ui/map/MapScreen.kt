@@ -310,7 +310,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         }
         Box(
-            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 72.dp)
+            Modifier.align(Alignment.BottomEnd)
         ) {
                 Column(horizontalAlignment = Alignment.End) {
                     if (showTileInfo) {
