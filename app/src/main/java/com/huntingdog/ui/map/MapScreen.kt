@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +46,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.huntingdog.core.map.BearingGuidance
+import com.huntingdog.core.map.BearingGuidanceCalculator
 import com.huntingdog.core.map.CompassTapeMath
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
@@ -134,12 +138,28 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
+    var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
     val wind = state.windText
     var activeStandId by remember { mutableStateOf<String?>(null) }
+    var guidanceDismissedFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeStandId) { guidanceDismissedFor = null }
+    // Bearing-only guidance (no router exists): a selected pin is guided by
+    // bearing + distance from the current fix. Additive — no navigation
+    // behavior changes; dismissing only hides the card for this pin.
+    val guidanceTargetPin = state.pins.firstOrNull { it.id == activeStandId }
+    val guidance = remember(telemetryLocation, rawHeading, guidanceTargetPin) {
+        val from = telemetryLocation
+        val target = guidanceTargetPin
+        if (from == null || target == null) null else runCatching {
+            BearingGuidanceCalculator.compute(
+                from, rawHeading, GeoCoordinate(target.lat, target.lon), target.title
+            )
+        }.getOrNull()
+    }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
     var includePrivate by remember { mutableStateOf(false) }
@@ -183,6 +203,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             userLocation = telemetryLocation,
             locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
             headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
+            guidanceTarget = guidanceTargetPin?.let { GeoCoordinate(it.lat, it.lon) },
             centerSignal = centerSignal,
             northUpSignal = northUpSignal,
             allowLiveTiles = layerMode != MapLayerMode.OFFLINE)
@@ -251,6 +272,14 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         }
                     }
                 }
+                TextButton(onClick = { legendsSheet = true }) { Text("Legends") }
+            }
+            if (guidance != null && guidanceDismissedFor != activeStandId) {
+                BearingGuidanceCard(
+                    guidance = guidance,
+                    onDismiss = { guidanceDismissedFor = activeStandId },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
             compassMessage?.let { message ->
                 Text(
@@ -361,6 +390,20 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         )
     }
+    if (legendsSheet) ModalBottomSheet(onDismissRequest = { legendsSheet = false }) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Layer legends", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Basemap: ${layerMode.label}. Symbols match what the map draws${if (nightVisionMode) " (night palette)" else ""}.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            MapLayerLegendList(MapLayerLegends.legendsFor(nightVisionMode))
+            Spacer(Modifier.height(24.dp))
+        }
+    }
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
@@ -378,6 +421,72 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         text = { Text("Remove ${pack.name} from this app. Encrypted vault pins and tracks are not removed.") },
         confirmButton = { TextButton(onClick = { model.removeMapPack(pack); removePack = false }) { Text("Remove pack") } },
         dismissButton = { TextButton(onClick = { removePack = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Compass-style indicator: needle points along the relative
+            // bearing when a heading is known, else the absolute bearing
+            // (north-up assumption).
+            Canvas(Modifier.size(56.dp)) {
+                val centerX = size.width / 2f
+                val centerY = size.height / 2f
+                val radius = size.minDimension / 2f - 2.dp.toPx()
+                drawCircle(color = onSurface.copy(alpha = 0.35f), radius = radius, style = Stroke(1.dp.toPx()))
+                listOf(0f, 90f, 180f, 270f).forEach { angle ->
+                    val rad = Math.toRadians(angle.toDouble())
+                    val inner = radius - 4.dp.toPx()
+                    drawLine(
+                        color = onSurface.copy(alpha = 0.6f),
+                        start = Offset(centerX + (inner * kotlin.math.sin(rad)).toFloat(), centerY - (inner * kotlin.math.cos(rad)).toFloat()),
+                        end = Offset(centerX + (radius * kotlin.math.sin(rad)).toFloat(), centerY - (radius * kotlin.math.cos(rad)).toFloat()),
+                        strokeWidth = 1.5.dp.toPx()
+                    )
+                }
+                val needleAngle = (guidance.relativeBearingDeg ?: guidance.targetBearingDeg).toFloat()
+                rotate(needleAngle) {
+                    val needle = Path().apply {
+                        moveTo(centerX, centerY - radius + 2.dp.toPx())
+                        lineTo(centerX - 5.dp.toPx(), centerY)
+                        lineTo(centerX + 5.dp.toPx(), centerY)
+                        close()
+                    }
+                    drawPath(needle, color = primary)
+                    val tail = Path().apply {
+                        moveTo(centerX, centerY + radius - 4.dp.toPx())
+                        lineTo(centerX - 5.dp.toPx(), centerY)
+                        lineTo(centerX + 5.dp.toPx(), centerY)
+                        close()
+                    }
+                    drawPath(tail, color = onSurface.copy(alpha = 0.55f))
+                }
+                drawCircle(color = onSurface, radius = 2.5.dp.toPx(), center = Offset(centerX, centerY))
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(BearingGuidanceCalculator.FALLBACK_MESSAGE, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "${guidance.targetName} • ${guidance.bearingBadge} • ${guidance.distanceText}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    guidance.turnHint ?: "No heading yet — bearing is from true north",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
+    }
 }
 
 @Composable
