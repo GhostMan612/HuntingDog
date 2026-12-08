@@ -95,6 +95,8 @@ import com.huntingdog.R
 import com.huntingdog.VerificationRequest
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.SurvivalCategories
+import com.huntingdog.data.vault.AppLockMode
+import com.huntingdog.data.vault.AppLockUiState
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.MapScreen
 import com.huntingdog.ui.map.PinIconCatalog
@@ -119,6 +121,7 @@ internal fun sensorsActiveForTab(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: VerificationRequest? = null) {
     val state by model.state.collectAsStateWithLifecycle()
+    val lockState by model.appLockState.collectAsStateWithLifecycle()
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
@@ -159,7 +162,12 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             model.setHoundForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             model.setMeshForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         }
-        val observer = LifecycleEventObserver { _, _ -> sync() }
+        // REA wave 2, item 09 — app lock: re-lock on backgrounding (ON_STOP).
+        // The observer still syncs hound/mesh foreground on every event.
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) model.onAppBackgrounded()
+            sync()
+        }
         owner.lifecycle.addObserver(observer)
         sync()
         onDispose {
@@ -208,7 +216,17 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     )
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
-      if (showGlobalSettings) {
+      // REA wave 2, item 09 — app lock: while locked or obscured, the lock /
+      // decoy screen replaces the whole app. Nothing behind it is composed,
+      // so no vault-derived content can render in either state.
+      when (lockState.mode) {
+        AppLockMode.LOCKED -> AppLockScreen(
+            lockState = lockState,
+            onSubmit = { model.submitAppLockCode(it) },
+            onBiometric = { model.unlockAppLockWithBiometric() }
+        )
+        AppLockMode.OBSCURED -> DecoyScreen(onLock = { model.relockFromDecoy() })
+        else -> if (showGlobalSettings) {
         GlobalSettingsScreen(
             model = model,
             mind = mind,
@@ -220,6 +238,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             meshDisplayName = meshDisplayName,
             onMeshDisplayNameChange = { meshDisplayName = it },
             uiPreferencesError = state.uiPreferencesError,
+            lockState = lockState,
             onBack = { showGlobalSettings = false }
         )
       } else {
@@ -511,6 +530,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         }
       }
       }
+      }
     }
 }
 
@@ -572,6 +592,8 @@ private fun GlobalSettingsScreen(
     meshDisplayName: String,
     onMeshDisplayNameChange: (String) -> Unit,
     uiPreferencesError: String?,
+    // REA wave 2, item 09 — app lock state for the settings section below.
+    lockState: AppLockUiState,
     onBack: () -> Unit
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -621,6 +643,8 @@ private fun GlobalSettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
+                // REA wave 2, item 09 — app lock (CoMapeo 4E, ideas-only).
+                AppLockSettingsSection(model, lockState)
                 uiPreferencesError?.let { error ->
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }

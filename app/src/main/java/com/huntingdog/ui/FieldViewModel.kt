@@ -36,6 +36,11 @@ import java.io.ByteArrayOutputStream
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 import com.huntingdog.data.vault.PinVisibility
+import com.huntingdog.data.vault.AppLock
+import com.huntingdog.data.vault.AppLockMode
+import com.huntingdog.data.vault.AppLockOutcome
+import com.huntingdog.data.vault.AppLockStore
+import com.huntingdog.data.vault.AppLockUiState
 import com.huntingdog.core.HeavyTransferGuard
 import com.huntingdog.core.mesh.AndroidMeshIdentityStore
 import com.huntingdog.core.mesh.AndroidMeshTransport
@@ -169,6 +174,15 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var atlas: AtlasRepository? = null
     private var database: VaultDatabase? = null
     private var vault: VaultRepository? = null
+    // REA auto-copy wave 2, item 09 — app lock (CoMapeo 4E, ideas-only).
+    // The lock gates vault access: the vault database opens only after the
+    // lock is satisfied (or when no lock is set). See AppLock.kt.
+    private val appLock = AppLock(AppLockStore.load(application.noBackupFilesDir))
+    private val appLockMutable = MutableStateFlow(
+        AppLockUiState(if (appLock.isSet) AppLockMode.LOCKED else AppLockMode.DISABLED)
+    )
+    val appLockState = appLockMutable.asStateFlow()
+    private var vaultJob: Job? = null
     private var searchJob: Job? = null
     private val entitlement = createEntitlementRepository(application)
     val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
@@ -364,7 +378,28 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 mutable.update { it.copy(referenceLoading = false, referenceError = "Reference pack unavailable. Verify regulations directly with MN DNR.") }
             }
         }
-        viewModelScope.launch {
+        if (appLock.isSet) {
+            // Locked: the vault stays closed until submitAppLockCode or
+            // unlockAppLockWithBiometric succeeds. vaultLoading stays true so
+            // any surface rendering before the lock screen knows the vault is
+            // not ready; the lock screen itself replaces the UI.
+            appLockMutable.update {
+                it.copy(mode = AppLockMode.LOCKED, lockedUntilUtcMs = appLock.lockedUntil())
+            }
+        } else {
+            openVault()
+        }
+    }
+
+    /**
+     * Opens the vault and starts the vault-derived collectors. Called only
+     * from init (no lock set) and from a successful unlock — never from the
+     * decoy path. The job is tracked in [vaultJob] so [lockApp] can cancel
+     * the collectors before closing the database.
+     */
+    private fun openVault() {
+        if (vaultJob?.isActive == true) return
+        vaultJob = viewModelScope.launch {
             try {
                 val opened = withContext(Dispatchers.IO) {
                     VaultDatabase.open(application).also {
@@ -453,6 +488,179 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reportUiPreferencesSaveFailure(message: String) {
         mutable.update { it.copy(uiPreferencesError = "Interface preferences could not be saved: $message. Theme choices apply until the app restarts.") }
+    }
+
+    // --- App lock (REA wave 2, item 09; CoMapeo 4E, ideas-only) ---
+
+    private fun persistAppLock() {
+        runCatching {
+            AppLockStore.save(getApplication<Application>().noBackupFilesDir, appLock.record)
+        }.onFailure { failure ->
+            appLockMutable.update {
+                it.copy(message = "App lock could not be saved: ${failure.message?.take(160) ?: "unknown error"}")
+            }
+        }
+    }
+
+    private fun syncAppLockState(message: String? = null) {
+        appLockMutable.update {
+            it.copy(
+                failedAttempts = appLock.record.failedAttempts,
+                lockedUntilUtcMs = appLock.lockedUntil(),
+                biometricEnabled = appLock.biometricEnabled,
+                lockOnBackground = appLock.lockOnBackground,
+                message = message
+            )
+        }
+    }
+
+    fun submitAppLockCode(code: String) {
+        when (val outcome = appLock.verify(code)) {
+            AppLockOutcome.Unlocked -> {
+                persistAppLock()
+                appLockMutable.update {
+                    it.copy(mode = AppLockMode.UNLOCKED, failedAttempts = 0, lockedUntilUtcMs = 0L, message = null)
+                }
+                openVault()
+            }
+            AppLockOutcome.Obscured -> {
+                // Decoy code: the benign view. The vault stays closed —
+                // openVault() is deliberately NOT called here.
+                appLockMutable.update { it.copy(mode = AppLockMode.OBSCURED, message = null) }
+            }
+            is AppLockOutcome.Wrong -> {
+                persistAppLock()
+                syncAppLockState("Incorrect code. ${outcome.attemptsBeforeLockout} attempt(s) left before lockout.")
+            }
+            is AppLockOutcome.LockedOut -> {
+                persistAppLock()
+                syncAppLockState("Too many incorrect attempts. Locked out.")
+            }
+            AppLockOutcome.InvalidCode -> {
+                syncAppLockState("Enter a 5-digit code.")
+            }
+        }
+    }
+
+    fun unlockAppLockWithBiometric() {
+        if (!appLock.unlockWithBiometric()) {
+            syncAppLockState("Biometric unlock is not available.")
+            return
+        }
+        persistAppLock()
+        appLockMutable.update {
+            it.copy(mode = AppLockMode.UNLOCKED, failedAttempts = 0, lockedUntilUtcMs = 0L, message = null)
+        }
+        openVault()
+    }
+
+    /**
+     * Re-locks: cancels the vault collectors, closes the database, and drops
+     * every vault-derived list from state so nothing vault-shaped survives
+     * in memory for the lock/decoy screens to render. No data is reset —
+     * the SQLCipher key stays wrapped in the Keystore. The close runs after
+     * the collectors have finished cancelling (join), so an in-flight Room
+     * flow cannot throw out of a cancelled job; the state lists are cleared
+     * immediately, before the close completes. Race note: an unlock in the
+     * milliseconds before that close lands opens a second database instance
+     * while the first is closing; the worst case is a transient open failure
+     * on the existing safe vaultError path, never a data reset.
+     */
+    fun lockApp() {
+        if (!appLock.isSet) return
+        val jobToCancel = vaultJob
+        vaultJob = null
+        vault = null
+        val dbToClose = database
+        database = null
+        viewModelScope.launch {
+            jobToCancel?.cancel()
+            jobToCancel?.join()
+            dbToClose?.close()
+        }
+        mutable.update {
+            it.copy(
+                vaultLoading = true, vaultError = null,
+                pins = emptyList(), journal = emptyList(), tracks = emptyList(),
+                droneMissions = emptyList(), activeReconMissionId = null
+            )
+        }
+        meshMutable.update { it.copy(peers = emptyList(), ledger = emptyList(), selectedPeerId = "") }
+        appLockMutable.update {
+            it.copy(
+                mode = AppLockMode.LOCKED,
+                failedAttempts = appLock.record.failedAttempts,
+                lockedUntilUtcMs = appLock.lockedUntil(),
+                message = null
+            )
+        }
+    }
+
+    /**
+     * Background re-lock (CoMapeo re-locks on background/inactive). Called
+     * from the app lifecycle observer on ON_STOP. Caveat, documented not
+     * solved: CoMapeo skips the re-lock while a system dialog (file picker,
+     * share sheet) is mid-flight; this implementation does not track that,
+     * so returning from a picker re-locks the app. Device follow-up.
+     */
+    fun onAppBackgrounded() {
+        if (appLock.isSet && appLock.lockOnBackground &&
+            appLockMutable.value.mode == AppLockMode.UNLOCKED
+        ) {
+            lockApp()
+        }
+    }
+
+    /** Decoy screen's Lock button: obscured -> locked. */
+    fun relockFromDecoy() {
+        if (appLockMutable.value.mode == AppLockMode.OBSCURED) lockApp()
+    }
+
+    fun setAppLockPasscode(newCode: String, confirmCode: String): Result<Unit> {
+        if (newCode != confirmCode) return Result.failure(IllegalArgumentException("Codes do not match."))
+        val result = appLock.setPasscode(newCode)
+        if (result.isSuccess) {
+            persistAppLock()
+            // A fresh lock locks immediately: the open vault closes now.
+            lockApp()
+        }
+        return result
+    }
+
+    fun changeAppLockPasscode(current: String, newCode: String, confirmCode: String): Result<Unit> {
+        if (newCode != confirmCode) return Result.failure(IllegalArgumentException("Codes do not match."))
+        val result = appLock.changePasscode(current, newCode)
+        if (result.isSuccess) persistAppLock()
+        return result
+    }
+
+    fun disableAppLock(current: String): Result<Unit> {
+        val result = appLock.disable(current)
+        if (result.isSuccess) {
+            persistAppLock()
+            appLockMutable.update {
+                it.copy(mode = AppLockMode.DISABLED, failedAttempts = 0, lockedUntilUtcMs = 0L, message = null)
+            }
+        }
+        return result
+    }
+
+    fun setAppLockDecoyCode(current: String, decoy: String): Result<Unit> {
+        val result = appLock.setDecoyCode(current, decoy)
+        if (result.isSuccess) persistAppLock()
+        return result
+    }
+
+    fun setAppLockBiometricEnabled(enabled: Boolean) {
+        appLock.setBiometricEnabled(enabled)
+        persistAppLock()
+        syncAppLockState()
+    }
+
+    fun setAppLockLockOnBackground(enabled: Boolean) {
+        appLock.setLockOnBackground(enabled)
+        persistAppLock()
+        syncAppLockState()
     }
 
     fun setHoundForeground(active: Boolean) {
