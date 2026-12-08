@@ -6,4 +6,8 @@
     <string name="track_recording_location_unknown_title">Current location unknown</string>
     <string name="track_recording_location_unknown_text">Turn on GPS to keep recording your track</string>
     <string name="track_recording_try_again">Try again</string>
+    <string name="track_recording_paused">Track recording paused</string>
+    <string name="track_recording_partial_name">Breadcrumb track (partial %1$d)</string>
+    <string name="track_recording_partial_saved">Partial track saved</string>
+    <string name="track_recording_save_in_progress">A track save is already in progress</string>
 </resources>

@@ -171,6 +171,106 @@ class TrackRecordingStateMachineTest {
         assertFalse(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), null, startUtc + 4_000))
     }
 
+    @Test fun pauseReturnsFalseWhenIdleAndResumeReturnsFalseWhenNotPaused() {
+        val machine = TrackRecordingStateMachine()
+        assertFalse(machine.pause(1_000_000_000L))
+        assertFalse(machine.resume(1_000_000_000L))
+        assertFalse(machine.isPaused)
+        val recording = recording()
+        assertFalse(recording.resume(2_000_000_000L))
+        assertTrue(recording.pause(2_000_000_000L))
+        assertFalse(recording.pause(2_500_000_000L))
+        assertTrue(recording.isPaused)
+        assertFalse(recording.isRecording)
+    }
+
+    @Test fun startWhilePausedReturnsFalseAndKeepsTheSession() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.pause(2_000_000_000L))
+        assertFalse(machine.start(startUtc + 60_000, 3_000_000_000L))
+        assertTrue(machine.isPaused)
+        assertTrue(machine.resume(3_000_000_000L))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 4_000_000_000L), null, startUtc + 3_000))
+        assertEquals(2, machine.statistics!!.pointCount)
+    }
+
+    @Test fun fixesAreDroppedWhilePausedAndDurationExcludesPausedTime() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertTrue(machine.pause(3_500_000_000L))
+        // Dropped: the gate never sees it, so it cannot become a breadcrumb.
+        assertFalse(machine.onFix(northOfOrigin(75.0, 6_000_000_000L), null, startUtc + 5_000))
+        assertEquals(2, machine.statistics!!.pointCount)
+        assertTrue(machine.resume(10_000_000_000L))
+        assertTrue(machine.onFix(northOfOrigin(100.0, 12_000_000_000L), null, startUtc + 11_000))
+        assertNotNull(machine.statistics)
+        val stats = machine.statistics!!
+        assertEquals(3, stats.pointCount)
+        // Distance counts the gap leg (the polyline connects the fixes);
+        // duration excludes the 6.5 s pause: (12 - 1) - (10 - 3.5) = 4.5 s.
+        assertEquals(100.0, stats.distanceMeters, 0.01)
+        assertEquals(4_500L, stats.durationMs)
+    }
+
+    @Test fun stopFromPausedReturnsTheTrack() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertTrue(machine.pause(3_500_000_000L))
+        val track = machine.stop(startUtc + 4_000)
+        assertNotNull(track)
+        assertEquals(2, track!!.points.size)
+        assertFalse(machine.isPaused)
+        assertFalse(machine.isRecording)
+    }
+
+    @Test fun snapshotReturnsNullWhenIdleOrTooFewPoints() {
+        val machine = TrackRecordingStateMachine()
+        assertNull(machine.snapshot(startUtc))
+        val recording = recording()
+        assertNull(recording.snapshot(startUtc))
+        assertTrue(recording.onFix(origin, null, startUtc))
+        assertNull(recording.snapshot(startUtc + 1_000))
+    }
+
+    @Test fun snapshotReturnsACopyWithoutStoppingTheSession() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, 100.0, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), 120.5, startUtc + 2_000))
+        val snap = machine.snapshot(startUtc + 2_000, "Breadcrumb track (partial 1)")
+        assertNotNull(snap)
+        val s = snap!!
+        assertEquals("Breadcrumb track (partial 1)", s.name)
+        assertEquals(2, s.points.size)
+        assertEquals(startUtc, s.startedAtUtc)
+        assertEquals(startUtc + 2_000, s.endedAtUtc)
+        assertTrue(machine.isRecording)
+        // Fixes accepted afterwards never appear in the earlier snapshot.
+        assertTrue(machine.onFix(northOfOrigin(100.0, 5_000_000_000L), 90.0, startUtc + 4_000))
+        assertEquals(2, s.points.size)
+        assertEquals(3, machine.statistics!!.pointCount)
+        val finished = machine.stop(startUtc + 4_500)
+        assertNotNull(finished)
+        assertEquals(3, finished!!.points.size)
+        assertTrue(s.id != finished.id)
+        // The snapshot satisfies the codec's own validation, so it can be
+        // exported (GeoJSON / GPX) without further shaping.
+        SpatialExchangeCodec.validateTrack(s)
+    }
+
+    @Test fun snapshotWhilePausedReturnsPointsSoFarAndStaysPaused() {
+        val machine = recording()
+        assertTrue(machine.onFix(origin, null, startUtc))
+        assertTrue(machine.onFix(northOfOrigin(50.0, 3_000_000_000L), null, startUtc + 2_000))
+        assertTrue(machine.pause(3_500_000_000L))
+        val snap = machine.snapshot(startUtc + 3_500)
+        assertNotNull(snap)
+        assertEquals(2, snap!!.points.size)
+        assertTrue(machine.isPaused)
+    }
+
     @Test fun restartAfterStopStartsACleanSession() {
         val machine = recording()
         assertTrue(machine.onFix(origin, null, startUtc))

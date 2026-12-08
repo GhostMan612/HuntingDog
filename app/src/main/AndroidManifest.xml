@@ -46,7 +46,19 @@
         </activity>
         <service
             android:name=".core.sensors.TrackRecordingService"
-            android:exported="false"
-            android:foregroundServiceType="location" />
+            android:exported="true"
+            android:foregroundServiceType="location">
+            <!-- Public track-recording API (Locus 9A pattern, fresh HuntingDog
+                 action strings): outside apps (Tasker, automation) can start,
+                 pause, resume, stop, or partially save a recording. Any app
+                 can send these; see docs/rea/track-partial-save-public-api.md. -->
+            <intent-filter>
+                <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_START" />
+                <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_PAUSE" />
+                <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_RESUME" />
+                <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_STOP" />
+                <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_PARTIAL_SAVE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
