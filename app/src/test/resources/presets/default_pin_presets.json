@@ -1,0 +1,373 @@
+{
+  "fields": {
+    "bait": {
+      "id": "bait",
+      "label": "Bait",
+      "options": [
+        {
+          "label": "None",
+          "value": "none"
+        },
+        {
+          "label": "Meat",
+          "value": "meat"
+        },
+        {
+          "label": "Fish",
+          "value": "fish"
+        },
+        {
+          "label": "Grain",
+          "value": "grain"
+        },
+        {
+          "label": "Other",
+          "value": "other"
+        }
+      ],
+      "type": "selectOne"
+    },
+    "facing-bearing-deg": {
+      "appearance": "singleline",
+      "id": "facing-bearing-deg",
+      "label": "Facing bearing (\u00b0)",
+      "type": "text"
+    },
+    "last-checked": {
+      "appearance": "singleline",
+      "id": "last-checked",
+      "label": "Last checked (YYYY-MM-DD)",
+      "type": "text"
+    },
+    "notes": {
+      "appearance": "multiline",
+      "id": "notes",
+      "label": "Notes",
+      "type": "text"
+    },
+    "species": {
+      "id": "species",
+      "label": "Species",
+      "options": [
+        {
+          "label": "Deer",
+          "value": "deer"
+        },
+        {
+          "label": "Bear",
+          "value": "bear"
+        },
+        {
+          "label": "Turkey",
+          "value": "turkey"
+        },
+        {
+          "label": "Waterfowl",
+          "value": "waterfowl"
+        },
+        {
+          "label": "Small game",
+          "value": "small-game"
+        },
+        {
+          "label": "Fish",
+          "value": "fish"
+        },
+        {
+          "label": "Other",
+          "value": "other"
+        }
+      ],
+      "type": "selectMultiple"
+    },
+    "trap-check-interval-h": {
+      "appearance": "singleline",
+      "id": "trap-check-interval-h",
+      "label": "Trap check interval (hours)",
+      "type": "text"
+    }
+  },
+  "presets": [
+    {
+      "addTags": {
+        "huntingdog:pin": "trail-cam"
+      },
+      "color": "#7C9A5C",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        },
+        {
+          "docId": "species"
+        },
+        {
+          "docId": "last-checked"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-trail_cam",
+      "id": "huntingdog.trail-cam",
+      "name": "Trail Cam",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "trail-cam"
+      },
+      "terms": [
+        "camera",
+        "game cam",
+        "trail camera"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "stand-blind"
+      },
+      "color": "#B08954",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        },
+        {
+          "docId": "species"
+        },
+        {
+          "docId": "facing-bearing-deg"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-stand_blind",
+      "id": "huntingdog.stand-blind",
+      "name": "Stand / Blind",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "stand-blind"
+      },
+      "terms": [
+        "stand",
+        "blind",
+        "tree stand",
+        "ground blind"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "trap"
+      },
+      "color": "#C0392B",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        },
+        {
+          "docId": "trap-check-interval-h"
+        },
+        {
+          "docId": "bait"
+        },
+        {
+          "docId": "last-checked"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-trap",
+      "id": "huntingdog.trap",
+      "name": "Trap",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "trap"
+      },
+      "terms": [
+        "trap",
+        "snare"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "secret-fishing-spot"
+      },
+      "color": "#2E86C1",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        },
+        {
+          "docId": "species"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-secret_fishing_spot",
+      "id": "huntingdog.secret-fishing-spot",
+      "name": "Secret Fishing Spot",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "secret-fishing-spot"
+      },
+      "terms": [
+        "fishing",
+        "secret spot",
+        "honey hole"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "blood-trail"
+      },
+      "color": "#922B21",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        },
+        {
+          "docId": "last-checked"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-scout",
+      "id": "huntingdog.blood-trail",
+      "name": "Blood Trail",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "blood-trail"
+      },
+      "terms": [
+        "blood",
+        "trail",
+        "tracking"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "trail-marker"
+      },
+      "color": "#F39C12",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-compass",
+      "id": "huntingdog.trail-marker",
+      "name": "Trail Marker",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "trail-marker"
+      },
+      "terms": [
+        "marker",
+        "waypoint",
+        "blaze"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "camp"
+      },
+      "color": "#E67E22",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-camp",
+      "id": "huntingdog.camp",
+      "name": "Camp",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "camp"
+      },
+      "terms": [
+        "camp",
+        "campsite",
+        "base camp"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "water-source"
+      },
+      "color": "#2980B9",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-water",
+      "id": "huntingdog.water-source",
+      "name": "Water Source",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "water-source"
+      },
+      "terms": [
+        "water",
+        "spring",
+        "creek",
+        "pond"
+      ],
+      "version": 1
+    },
+    {
+      "addTags": {
+        "huntingdog:pin": "hazard"
+      },
+      "color": "#F1C40F",
+      "fieldRefs": [
+        {
+          "docId": "notes"
+        }
+      ],
+      "geometry": [
+        "point"
+      ],
+      "icon": "pin-compass",
+      "id": "huntingdog.hazard",
+      "name": "Hazard",
+      "removeTags": {},
+      "schemaVersion": 1,
+      "tags": {
+        "huntingdog:pin": "hazard"
+      },
+      "terms": [
+        "hazard",
+        "danger",
+        "warning"
+      ],
+      "version": 1
+    }
+  ],
+  "schemaVersion": 1
+}
