@@ -18,10 +18,12 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Versioned JSON delta journal for offline mesh sync.
@@ -111,12 +113,12 @@ data class FeatureSnapshot(
         fun fromPin(pin: VaultPin, attachments: Map<String, String> = emptyMap(), isSnapshot: Boolean = false): FeatureSnapshot =
             FeatureSnapshot(
                 geometry = buildJsonObject {
-                    put("type", "Point")
+                    put("type", JsonPrimitive("Point"))
                     put("coordinates", buildJsonArray {
-                        add(pin.lon); add(pin.lat); pin.altitudeM?.let { add(it) }
+                        add(JsonPrimitive(pin.lon)); add(JsonPrimitive(pin.lat)); pin.altitudeM?.let { add(JsonPrimitive(it)) }
                     })
                 },
-                attributes = journalJson.encodeToJsonElement(pin),
+                attributes = journalJson.encodeToJsonElement(pin).jsonObject,
                 filesSha256 = attachments,
                 isSnapshot = isSnapshot
             )
@@ -124,16 +126,16 @@ data class FeatureSnapshot(
         fun fromTrack(track: BreadcrumbTrack, attachments: Map<String, String> = emptyMap(), isSnapshot: Boolean = false): FeatureSnapshot =
             FeatureSnapshot(
                 geometry = buildJsonObject {
-                    put("type", "LineString")
+                    put("type", JsonPrimitive("LineString"))
                     put("coordinates", buildJsonArray {
                         track.points.forEach { point ->
                             add(buildJsonArray {
-                                add(point.lon); add(point.lat); point.altitudeM?.let { add(it) }
+                                add(JsonPrimitive(point.lon)); add(JsonPrimitive(point.lat)); point.altitudeM?.let { add(JsonPrimitive(it)) }
                             })
                         }
                     })
                 },
-                attributes = journalJson.encodeToJsonElement(track),
+                attributes = journalJson.encodeToJsonElement(track).jsonObject,
                 filesSha256 = attachments,
                 isSnapshot = isSnapshot
             )
@@ -217,13 +219,17 @@ class VaultDeltaFeatureStore(private val dao: VaultDao) : DeltaFeatureStore {
         is DeltaFeature.Track -> dao.insertTrack(feature.track)
     }
 
-    override suspend fun update(feature: DeltaFeature) = when (feature) {
-        is DeltaFeature.Pin -> {
-            val stored = VaultPolicy.forStorage(feature.pin)
-            if (dao.updatePin(stored) != 1) dao.insertPin(stored)
-        }
-        is DeltaFeature.Track -> {
-            if (dao.updateTrack(feature.track) != 1) dao.insertTrack(feature.track)
+    override suspend fun update(feature: DeltaFeature) {
+        // Block body (not `= when`): the branches end in if-without-else,
+        // which is illegal as an expression value.
+        when (feature) {
+            is DeltaFeature.Pin -> {
+                val stored = VaultPolicy.forStorage(feature.pin)
+                if (dao.updatePin(stored) != 1) dao.insertPin(stored)
+            }
+            is DeltaFeature.Track -> {
+                if (dao.updateTrack(feature.track) != 1) dao.insertTrack(feature.track)
+            }
         }
     }
 
