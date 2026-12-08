@@ -31,6 +31,11 @@ Wave 5 revision: same 21 pages, +1,005 bytes over v1.1. Exactly ONE change site.
 
 Still wrong in v1.2 (re-verified): **Meshtastic — zero hits** (correction 2; Atlas #16 still unmentioned anywhere in the book); double `onDestroy()` still printed verbatim in Pack 4 §1 (correction 19 — copy this repo's `NativeMapCanvas.kt`, not the book's snippet); unverified `padding(0.0, 0.0, 0.0, …)` still printed (correction 18); KML "no spaces after commas" still printed (correction 3; the shipped parser stays more lenient, correctly). V5 filename error: 0 hits — not reintroduced.
 
+Errata (8 Dec 2026 — staleness pass; the placed v1.2 PDF is NOT rebuilt, this note governs until a Drive rebuild lands):
+
+- **Meshtastic licensing — not in the book.** The Geo book never mentions Meshtastic (0 hits in the full extracted text; its only licensing wording is provider attribution — Pack 8 Golden Rule 7 / line 142 "Respect Provider Licenses: Attribute OSM/CARTO"). The rule, as already carried in the Mesh/CRDT book (lines 151–153): Meshtastic is **GPLv3 — wire-protocol bridge only; never link a GPLv3 SDK in closed apps**. HuntingDog links no Meshtastic SDK (hand-written BLE/Wi-Fi Direct + canonical CBOR), so this is a design constraint, not a license clearance — it does NOT resolve Atlas issue #16.
+- **Glyph builder — bare `npx` superseded by Geo D14.** The book's Pack 8 §2 line 737 prints `npx build-glyphs Font.ttf` with no version pinned and never mentions `package.json` (0 hits). Per Geo D14, pin the glyph builder to an **exact version in `package.json` — never bare `npx`** (use an exact-version `npx --package=<exact>` / npm-script form). The D14 CI check extension IS present in the book (fail on `.keep`-only stubs); only the pin is missing. The emitted range (0-255 … 65280-65535) is broader than D14's compact fontstack (Latin + extended 0-255 through 768-1023) — noted, not a violation on its own.
+
 Decisions for Glenn (v1.2): D14 glyph CLI adoption — pin version first, ranges, fontstack, job location; write the Pack 9 §4 gate extension; D15 delta track (not a full re-audit) for this revision.
 
 # Play Billing & Store Release Engineering Complete 10-Pack Masterbook (Dec 2026)
