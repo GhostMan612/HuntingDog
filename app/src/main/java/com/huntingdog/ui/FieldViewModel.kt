@@ -304,6 +304,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 meshMutable.update { it.copy(transportMessage = message) }
             }
         }
+        // A-P3-10: collect the receive-queue drop count alongside the message.
+        viewModelScope.launch {
+            meshTransport.droppedPackets.collect { count ->
+                meshMutable.update { it.copy(droppedPackets = count) }
+            }
+        }
         viewModelScope.launch {
             reconBridge.telemetry.collect { telemetry -> mutable.update { it.copy(reconTelemetry = telemetry) } }
         }
