@@ -248,9 +248,13 @@ interface VaultDao {
         insertLedger(entry)
         // Plan D, A-P2-1: prune in the same transaction as the insert, so a
         // flooding peer can never grow the vault past the retention cap.
+        // The window anchors to the incoming entry's timestamp, not the wall
+        // clock: historical/imported packets (and test fixtures at t=1000)
+        // must not be pruned in the instant they are recorded. The count
+        // caps still bound a flooding peer regardless of its timestamps.
         pruneLedger(
             entry.senderPeerId,
-            System.currentTimeMillis() - MESH_LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000
+            entry.receivedAtUtc - MESH_LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000
         )
         val existingIds = pins().mapTo(mutableSetOf()) { it.id }
         livePins.forEach { pin ->
