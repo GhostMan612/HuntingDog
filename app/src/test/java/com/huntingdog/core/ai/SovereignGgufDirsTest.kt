@@ -9,25 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SovereignGgufDirsTest {
-    @Test fun sharedRootPathJoinsAndFallsBack() {
-        assertEquals(
-            "/storage/emulated/0/.Sovereign_GGUFs",
-            SovereignGgufDirs.sharedRootPath("/storage/emulated/0")
-        )
-        assertEquals(
-            "/storage/emulated/0/.Sovereign_GGUFs",
-            SovereignGgufDirs.sharedRootPath("/storage/emulated/0/")
-        )
-        assertEquals(
-            "/storage/emulated/0/.Sovereign_GGUFs",
-            SovereignGgufDirs.sharedRootPath("")
-        )
-        assertEquals(
-            "/sdcard/.Sovereign_GGUFs",
-            SovereignGgufDirs.sharedRootPath("/sdcard")
-        )
-    }
-
     @Test fun ggufNameFilterAcceptsOnlyPlainGgufNames() {
         assertTrue(SovereignGgufDirs.isGgufFileName("qwen2.5-0.5b.q4_k_m.gguf"))
         assertTrue(SovereignGgufDirs.isGgufFileName("MODEL.GGUF"))

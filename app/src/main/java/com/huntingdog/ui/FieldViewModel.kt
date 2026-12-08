@@ -6,12 +6,9 @@ package com.huntingdog.ui
 import android.app.Application
 import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.StatFs
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -154,9 +151,6 @@ internal class SerialPacketProcessor(
         job = null
     }
 }
-
-private const val SHARED_GGUF_PREFS = "gguf_shared_link"
-private const val SHARED_GGUF_TREE_KEY = "tree_uri"
 
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
@@ -319,7 +313,6 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val sharedStatus = withContext(Dispatchers.IO) { sharedGgufStatus() }
                 mindMutable.update { it.copy(ready = true, persona = saved, models = models,
                     sharedGgufDir = sharedStatus.first, sharedGgufFiles = sharedStatus.second,
-                    linkedGgufTree = sharedStatus.third,
                     advice = HardwareTierAdvisor.advise(houndHardware()).reason) }
             } catch (_: Exception) {
                 mindMutable.update { it.copy(message = "Persona storage unavailable; no files were reset.") }
@@ -496,127 +489,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         return GgufModelSpec(requireNotNull(advice.tier) { advice.reason }, bytes, sha256.trim(), weightLicense.trim(), commercialOk)
     }
 
-    private fun sharedGgufDirectory(): File =
-        File(Environment.getExternalStorageDirectory(), SovereignGgufDirs.SHARED_DIR_NAME)
-
-    private fun sharedGgufStatus(): Triple<String, List<String>, Boolean> {
-        val shared = sharedGgufDirectory()
-        val linked = getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
-            .getString(SHARED_GGUF_TREE_KEY, null) != null
-        return Triple(
-            shared.absolutePath,
-            SovereignGgufDirs.displayNames(modelStore.discoveredGgufFiles(shared)),
-            linked
-        )
-    }
-
-    fun linkSovereignGgufTree(uri: Uri) {
-        if (mindMutable.value.busy) return
-        viewModelScope.launch {
-            mindMutable.update { it.copy(busy = true) }
-            try {
-                getApplication<Application>().contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-                val (result, status) = withContext(Dispatchers.IO) {
-                    val copyResult = copyGgufTree(uri)
-                    copyResult to sharedGgufStatus()
-                }
-                if (!result.aborted) {
-                    getApplication<Application>().getSharedPreferences(SHARED_GGUF_PREFS, Context.MODE_PRIVATE)
-                        .edit().putString(SHARED_GGUF_TREE_KEY, uri.toString()).apply()
-                }
-                val message = if (result.aborted) {
-                    "Linking stopped after copying ${result.copied} GGUF file(s) (${result.abortReason ?: "copy failed"}). " +
-                        "Earlier copies remain in app-private models; the folder link was not saved. " +
-                        "Skipped ${result.skippedInvalid} invalid and ${result.skippedExisting} already-present file(s)."
-                } else {
-                    "Linked .Sovereign_GGUFs folder: copied ${result.copied} GGUF file(s) into app-private models; " +
-                        "skipped ${result.skippedInvalid} invalid and ${result.skippedExisting} already-present file(s). " +
-                        "Import a copied file with its expected SHA-256 and size to load it."
-                }
-                mindMutable.update {
-                    it.copy(
-                        busy = false,
-                        sharedGgufDir = status.first,
-                        sharedGgufFiles = status.second,
-                        linkedGgufTree = if (result.aborted) status.third else true,
-                        message = message
-                    )
-                }
-            } catch (_: SecurityException) {
-                mindMutable.update {
-                    it.copy(busy = false, message = "Folder linking was denied. Grant read access to the .Sovereign_GGUFs folder or use text entry.")
-                }
-            } catch (_: Exception) {
-                mindMutable.update {
-                    it.copy(busy = false, message = "Could not link the .Sovereign_GGUFs folder. Any files copied before the failure remain in app-private models; the folder link was not saved.")
-                }
-            }
+    // DRIFT-1 fix: the shared-folder display comes from the shared store's
+    // SAF scan, never from a java.io.File path. The old root-path folder
+    // reference is gone: the folder is resolved by document ID (spec D10) and the file list is the SAF enumeration
+    // (names + sizes, no hashing at launch — the hashing scan stays behind
+    // refreshSharedStore on the Model screen). The display name is
+    // "<parent>/.Sovereign_GGUFs" (e.g. "Documents/.Sovereign_GGUFs").
+    private fun sharedGgufStatus(): Pair<String, List<String>> {
+        val folder = runCatching { sharedStore.storeFolder() }.getOrNull()
+        val parentName = runCatching { sharedStore.parentFolder()?.name }.getOrNull()
+        val dir = when {
+            folder == null -> ""
+            parentName.isNullOrBlank() -> folder.name ?: ""
+            else -> "$parentName/${folder.name ?: SHARED_GGUF_FOLDER_NAME}"
         }
-    }
-
-    private data class GgufCopyResult(
-        val copied: Int,
-        val skippedInvalid: Int,
-        val skippedExisting: Int,
-        val aborted: Boolean,
-        val abortReason: String?
-    )
-
-    private fun copyGgufTree(treeUri: Uri): GgufCopyResult {
-        val resolver = getApplication<Application>().contentResolver
-        val modelsDir = File(getApplication<Application>().noBackupFilesDir, "models").apply { mkdirs() }
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
-        )
-        var copied = 0
-        var skippedInvalid = 0
-        var skippedExisting = 0
-        val cursor = resolver.query(
-            childrenUri,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_SIZE
-            ),
-            null, null, null
-        ) ?: return GgufCopyResult(0, 0, 0, true, "folder could not be read")
-        cursor.use {
-            while (cursor.moveToNext()) {
-                val documentId = cursor.getString(0) ?: continue
-                val name = cursor.getString(1)
-                    ?.substringAfterLast('/')
-                    ?.substringAfterLast('\\') ?: continue
-                if (!SovereignGgufDirs.isGgufFileName(name)) continue
-                val target = File(modelsDir, name)
-                if (target.exists()) {
-                    skippedExisting++
-                    continue
-                }
-                val declaredSize = if (cursor.isNull(2)) null else cursor.getLong(2)
-                val available = StatFs(modelsDir.absolutePath).availableBytes
-                if (!GgufImportGuard.hasSufficientStorage(available, declaredSize)) {
-                    return GgufCopyResult(copied, skippedInvalid, skippedExisting, true, "not enough free storage")
-                }
-                val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
-                val outcome = resolver.openInputStream(documentUri)?.use { input ->
-                    GgufImportGuard.copyValidated(input, target, declaredSize)
-                } ?: GgufImportGuard.Outcome.FAILED
-                when (outcome) {
-                    GgufImportGuard.Outcome.COPIED -> copied++
-                    GgufImportGuard.Outcome.SKIPPED_EXISTS -> skippedExisting++
-                    GgufImportGuard.Outcome.SKIPPED_INVALID_MAGIC,
-                    GgufImportGuard.Outcome.SKIPPED_SIZE_MISMATCH -> skippedInvalid++
-                    GgufImportGuard.Outcome.FAILED ->
-                        return GgufCopyResult(
-                            copied, skippedInvalid, skippedExisting, true,
-                            "a file could not be copied safely"
-                        )
-                }
-            }
-        }
-        return GgufCopyResult(copied, skippedInvalid, skippedExisting, false, null)
+        val files = runCatching { sharedStore.enumerate() }.getOrDefault(emptyList())
+            .sortedBy { it.name.lowercase() }
+            .map { "${it.name} (${it.sizeBytes} bytes)" }
+        return dir to files
     }
 
     fun startFreeTrial() {
@@ -637,7 +527,6 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             val models = withContext(Dispatchers.IO) { modelStore.installed() }
             mindMutable.update { it.copy(models = models, transfer = null,
                 sharedGgufDir = status.first, sharedGgufFiles = status.second,
-                linkedGgufTree = status.third,
                 message = "GGUF magic and supplied SHA-256 verified; atomically installed in noBackupFilesDir/models. Load it explicitly to start native inference.") }
         }
     }
@@ -1239,20 +1128,67 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
      * shared folder. Never auto-downloads: only the Model screen calls
      * this, after the user's tap (and the licence dialog).
      */
-    fun downloadSharedModel(entry: SharedCatalogEntry, commercialOk: Boolean = false, replaceExisting: Boolean = false) {
+    // B-minimum (DRIFT-2 / spec D-2): a user-supplied publisher URL +
+    // expected SHA-256 (+ size + licence) for an unpinned catalog entry
+    // (today: Qwen3.5-0.8B). The supplied values build the effective entry
+    // the licence gates, the tier/headroom + 2x free-space gates, the dedupe
+    // decision, and the downloader all run against — the hash is verified
+    // before copy-in (spec §7/D4) and a mismatch deletes the temp with no
+    // file landing in the folder. Nothing is ever invented: with no supplied
+    // values an unpinned entry still refuses (SharedDownloadDecision.Unpinned).
+    fun downloadSharedModel(
+        entry: SharedCatalogEntry,
+        commercialOk: Boolean = false,
+        replaceExisting: Boolean = false,
+        sourceUrl: String? = null,
+        expectedSha256: String? = null,
+        expectedBytes: Long? = null,
+        weightLicense: String? = null
+    ) {
         if (mindMutable.value.sharedDownload != null) return
+        // User-supplied values (B-minimum): validate before any gate or
+        // network — a bad hash or non-HTTPS URL refuses here, never after
+        // bytes have moved. A blank supplied value falls back to the
+        // catalog entry, so the pinned path is unchanged.
+        val suppliedSha = expectedSha256?.trim()?.lowercase().orEmpty()
+        val suppliedUrl = sourceUrl?.trim().orEmpty()
+        val suppliedLicence = weightLicense?.trim().orEmpty()
+        if (expectedSha256 != null && !SharedGgufIndex.isValidSha256(suppliedSha)) {
+            mindMutable.update {
+                it.copy(message = "The expected SHA-256 for ${entry.name} must be 64 lowercase hex digits — the download was not started.")
+            }
+            return
+        }
+        if (sourceUrl != null && runCatching { GgufModelStore.requireHttps(suppliedUrl) }.isFailure) {
+            mindMutable.update {
+                it.copy(message = "The publisher URL for ${entry.name} must be a credential-free HTTPS URL — the download was not started.")
+            }
+            return
+        }
+        if (expectedBytes != null && expectedBytes < 8) {
+            mindMutable.update {
+                it.copy(message = "The expected size for ${entry.name} must be at least 8 bytes — the download was not started.")
+            }
+            return
+        }
+        val effectiveEntry = entry.copy(
+            sourceUrl = suppliedUrl.ifBlank { entry.sourceUrl },
+            expectedSha256 = suppliedSha.ifBlank { entry.expectedSha256 },
+            approxBytes = expectedBytes ?: entry.approxBytes,
+            weightLicense = suppliedLicence.ifBlank { entry.weightLicense }
+        )
         // Licence gate (spec D14 — was the legacy core's require): the Pro
         // edition refuses a download without the dialog's confirmation,
         // and a confirmed answer needs a recorded weight licence.
         if (BuildConfig.IS_PRO_EDITION && !commercialOk) {
             mindMutable.update {
-                it.copy(message = "The Pro edition requires confirming the licence permits commercial use before downloading ${entry.name}.")
+                it.copy(message = "The Pro edition requires confirming the licence permits commercial use before downloading ${effectiveEntry.name}.")
             }
             return
         }
-        if (commercialOk && (entry.weightLicense.isBlank() || entry.weightLicense == "UNKNOWN")) {
+        if (commercialOk && (effectiveEntry.weightLicense.isBlank() || effectiveEntry.weightLicense == "UNKNOWN")) {
             mindMutable.update {
-                it.copy(message = "Cannot confirm commercial use for ${entry.name}: no weight licence is recorded for this model.")
+                it.copy(message = "Cannot confirm commercial use for ${effectiveEntry.name}: no weight licence is recorded for this model.")
             }
             return
         }
@@ -1272,7 +1208,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         }
         sharedDownloadJob = viewModelScope.launch {
             mindMutable.update {
-                it.copy(sharedDownload = SharedDownloadProgress(entry.file, 0, entry.approxBytes, "Queued"))
+                it.copy(sharedDownload = SharedDownloadProgress(effectiveEntry.file, 0, effectiveEntry.approxBytes, "Queued"))
             }
             try {
                 val decision = withContext(Dispatchers.IO) {
@@ -1280,24 +1216,24 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     // Tier/headroom check (Part D, mirroring loadSharedModel):
                     // a model that cannot run on this device is refused
                     // before any network opens.
-                    val advice = HardwareTierAdvisor.advise(hardware, entry.approxBytes)
+                    val advice = HardwareTierAdvisor.advise(hardware, effectiveEntry.approxBytes)
                     if (advice.tier == null) {
                         mindMutable.update { it.copy(message = "Download refused: ${advice.reason}") }
                         return@withContext null
                     }
                     // Free-space gate (spec D6, 2×): temp + copy-in need
                     // twice the model size free; the block names the numbers.
-                    when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, entry.approxBytes)) {
+                    when (val gate = SharedGgufStoreLogic.checkDownloadSpace(hardware.freeDataBytes, effectiveEntry.approxBytes)) {
                         is SharedGgufStoreLogic.SharedDownloadSpaceCheck.Blocked -> {
                             mindMutable.update {
-                                it.copy(message = "Not enough free space to download ${entry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(entry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
+                                it.copy(message = "Not enough free space to download ${effectiveEntry.name}: needs ${formatSharedDownloadBytes(gate.neededBytes)} free (2× the ${formatSharedDownloadBytes(effectiveEntry.approxBytes)} model) but only ${formatSharedDownloadBytes(gate.availableBytes)} is available. Free space and try again.")
                             }
                             return@withContext null
                         }
                         SharedGgufStoreLogic.SharedDownloadSpaceCheck.Allowed -> Unit
                     }
                     val present = runCatching { sharedStore.scan() }.getOrDefault(emptyList())
-                    var decided = SharedGgufDownloaderLogic.decide(entry, present)
+                    var decided = SharedGgufDownloaderLogic.decide(effectiveEntry, present)
                     if (decided is SharedDownloadDecision.FilenameCollision && replaceExisting) {
                         // Replace path (missing-model / re-download): the
                         // user confirmed replacing the wrong file. The D13
@@ -1317,7 +1253,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                             // refuses when a same-name file exists.
                             sharedStore.deleteSharedFile(existing.file)
                         }
-                        decided = SharedDownloadDecision.NeedsDownload(entry)
+                        decided = SharedDownloadDecision.NeedsDownload(effectiveEntry)
                     }
                     decided
                 } ?: return@launch
@@ -1339,21 +1275,21 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is SharedDownloadDecision.Unpinned -> {
                         mindMutable.update {
-                            it.copy(message = "${entry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Use the manual download below with a URL and SHA-256 you verified.")
+                            it.copy(message = "${effectiveEntry.name} has no verified publisher build pinned yet — no publisher URL or SHA-256 to download from. Download it into the shared folder from the missing-models list with a URL and SHA-256 you verified.")
                         }
                     }
                     is SharedDownloadDecision.NeedsDownload -> {
-                        downloadVerified(entry)
+                        downloadVerified(effectiveEntry)
                     }
                 }
             } catch (cancelled: CancellationException) {
                 mindMutable.update {
-                    it.copy(message = "Download of ${entry.name} cancelled — no partial file was left in the shared folder.")
+                    it.copy(message = "Download of ${effectiveEntry.name} cancelled — no partial file was left in the shared folder.")
                 }
                 throw cancelled
             } catch (failure: Exception) {
                 mindMutable.update {
-                    it.copy(message = "Download of ${entry.name} failed: ${failure.message?.take(300) ?: "unavailable"}")
+                    it.copy(message = "Download of ${effectiveEntry.name} failed: ${failure.message?.take(300) ?: "unavailable"}")
                 }
             } finally {
                 HeavyTransferGuard.semaphore.release()

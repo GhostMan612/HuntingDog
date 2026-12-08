@@ -84,7 +84,7 @@ class SharedGgufDownloader internal constructor(
         val expectedSha = entry.expectedSha256?.lowercase()
             ?.takeIf { SharedGgufIndex.isValidSha256(it) }
             ?: throw IllegalArgumentException(
-                "Model ${entry.name} has no pinned SHA-256; download needs a user-supplied expected hash (see the Model import / download section)."
+                "Model ${entry.name} has no pinned SHA-256; download needs a user-supplied expected hash (supply the publisher URL and expected SHA-256 in the shared-folder download dialog)."
             )
         val uri = GgufModelStore.requireHttps(entry.sourceUrl)
         val expectedBytes = entry.approxBytes
