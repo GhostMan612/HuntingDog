@@ -241,6 +241,16 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
       Box(Modifier.fillMaxSize()) {
         Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
+        }, topBar = {
+            // Unified banner lives in the topBar slot so Scaffold applies the
+            // status-bar inset correctly (content-drawn banners sit under the
+            // status bar and their tap targets miss). No separate strip.
+            AppBanner(
+                tab = tab,
+                night = redLight,
+                onOpenGlobalSettings = { showGlobalSettings = true },
+                onOpenDrawer = { settingsDrawerOpen = true }
+            )
         }, bottomBar = {
             ShortNavigationBar {
                 tabs.forEach { (label, icons) ->
@@ -257,14 +267,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding), onOpenSettings = { settingsDrawerOpen = true }, onOpenGlobalSettings = { showGlobalSettings = true })
+            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding))
             else Column(Modifier.fillMaxSize().padding(padding)) {
-                AppBanner(
-                    tab = tab,
-                    night = redLight,
-                    onOpenGlobalSettings = { showGlobalSettings = true },
-                    onOpenDrawer = { settingsDrawerOpen = true }
-                )
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -567,7 +571,7 @@ internal fun AppBanner(
     // from #35's map-tab feedback (2dp padding, 32dp logo) is GONE —
     // Glenn chose the 52dp structure knowing it stands against that
     // earlier feedback.
-    Box(modifier.fillMaxWidth().height(52.dp)) {
+    Box(modifier.fillMaxWidth().statusBarsPadding().height(52.dp)) {
         CyberdeckBannerBackground()
         Image(
             painter = painterResource(drawableRes),

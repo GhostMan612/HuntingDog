@@ -77,7 +77,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit, onOpenGlobalSettings: () -> Unit = {}) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
@@ -185,12 +185,6 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         exportGpx = null
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        com.huntingdog.ui.AppBanner(
-            tab = "Map",
-            night = nightVisionMode,
-            onOpenGlobalSettings = onOpenGlobalSettings,
-            onOpenDrawer = onOpenSettings
-        )
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
