@@ -77,6 +77,31 @@ class OfflineMapPackManagerTest {
         assertFalse(data.exists())
         assertTrue(manager().orphanedPackFiles().isEmpty())
     }
+    // J1: a corrupt .pack.json used to be silently dropped by packs() —
+    // invisible and unremovable, lingering forever.
+    @Test fun corruptPackRegistrationIsListedAndRemovable() {
+        val pack = manager().register("first.pmtiles", pm().inputStream())
+        File(directory, "${pack.id}.pack.json").writeText("{ not json")
+        assertTrue(manager().packs().isEmpty())
+        assertEquals(listOf("${pack.id}.pack.json"), manager().corruptPackRegistrations().map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { manager().removeCorruptPackRegistration("../${pack.id}.pack.json") }
+        assertTrue(manager().removeCorruptPackRegistration("${pack.id}.pack.json"))
+        assertFalse(File(directory, "${pack.id}.pack.json").exists())
+        assertTrue(manager().corruptPackRegistrations().isEmpty())
+    }
+    // J2: a crash between the data move and the metadata write left the data
+    // file in place with no registration; re-import of the same content used
+    // to fail with FileAlreadyExistsException (ATOMIC_MOVE without
+    // REPLACE_EXISTING). The content is identical (same SHA-256 id), so the
+    // move now replaces it and the registration completes.
+    @Test fun reImportAfterCrashBetweenDataMoveAndMetadataWriteSucceeds() {
+        val pack = manager().register("first.pmtiles", pm().inputStream())
+        assertTrue(File(directory, "${pack.id}.pack.json").delete())
+        assertTrue(manager().packs().isEmpty())
+        val again = manager().register("first.pmtiles", pm().inputStream())
+        assertEquals(pack, again)
+        assertEquals(listOf(pack), manager().packs())
+    }
     @Test fun oversizedAndBadPacksLeaveNoRegistration() {
         assertThrows(IllegalArgumentException::class.java) { manager().register("bad.pmtiles", pm().inputStream(), 126) }
         assertThrows(IllegalArgumentException::class.java) { manager().register("bad.mbtiles", ByteArray(127).inputStream()) }
