@@ -49,9 +49,13 @@ import androidx.compose.ui.unit.dp
 import com.huntingdog.core.map.BearingGuidance
 import com.huntingdog.core.map.BearingGuidanceCalculator
 import com.huntingdog.core.map.CompassTapeMath
+import com.huntingdog.core.map.DistanceUnit
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
+import com.huntingdog.core.map.RemoteMarker
+import com.huntingdog.core.map.RemoteMarkerOrigin
 import com.huntingdog.core.map.TrapCheckStatus
+import com.huntingdog.core.map.computeRemoteMarker
 import com.huntingdog.core.sensors.FieldTelemetry
 import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
@@ -138,6 +142,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var sheet by remember { mutableStateOf(false) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
+    var remoteMarkerSheet by remember { mutableStateOf(false) }
     var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
@@ -381,6 +386,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onSelectPack = { model.selectMapPack(it) },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
+            onOpenRemoteMarker = { toolsSheet = false; remoteMarkerSheet = true },
             onOpenRecon = { toolsSheet = false; reconSheet = true },
             onSelectPin = { id ->
                 toolsSheet = false
@@ -405,6 +411,17 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         }
     }
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
+    if (remoteMarkerSheet) ModalBottomSheet(onDismissRequest = { remoteMarkerSheet = false }) {
+        RemoteMarkerSheet(
+            observer = telemetryLocation,
+            magneticHeadingDeg = telemetry.magneticHeadingDeg,
+            trueHeadingDeg = telemetry.trueHeadingDeg,
+            declinationDeg = telemetry.declinationDeg,
+            vaultReady = vaultReady,
+            onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
+            error = state.actionError
+        )
+    }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
@@ -545,6 +562,7 @@ private fun MapToolsSheet(
     onSelectPack: (String) -> Unit,
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
+    onOpenRemoteMarker: () -> Unit,
     onOpenRecon: () -> Unit,
     onSelectPin: (String) -> Unit
 ) {
@@ -579,6 +597,7 @@ private fun MapToolsSheet(
             TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onOpenRemoteMarker) { Text("Remote marker") }
             TextButton(onClick = onOpenRecon) { Text("Recon mission planner") }
         }
         if (orphanedFiles.isNotEmpty()) {
@@ -686,6 +705,124 @@ private fun PinDropSheet(
             } catch (_: IllegalArgumentException) { localError = "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)." }
         }) { Text("Save tactical pin") }
         onDelete?.let { TextButton(onClick = it) { Text("Delete pin") } }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Remote Marker — manual fallback (REA pass 2, pattern 11A). Type the distance
+ * in yards/meters and the azimuth (magnetic, corrected by the local
+ * declination, or true); the target pin is computed by spherical offset from
+ * the phone's current fix. Works with zero hardware: no rangefinder, no BLE.
+ * Camera-crosshair azimuth capture and BLE rangefinder pairing are NOT in
+ * scope for this PR (see the PR body).
+ */
+@Composable
+private fun RemoteMarkerSheet(
+    observer: GeoCoordinate?,
+    magneticHeadingDeg: Double?,
+    trueHeadingDeg: Double?,
+    declinationDeg: Double?,
+    vaultReady: Boolean,
+    onSave: (VaultPin) -> Unit,
+    error: String?
+) {
+    var title by remember { mutableStateOf("Remote marker") }
+    var distance by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf(DistanceUnit.YARDS) }
+    var azimuth by remember { mutableStateOf("") }
+    var azimuthIsMagnetic by remember { mutableStateOf(true) }
+    var reading by remember { mutableStateOf<com.huntingdog.core.map.RemoteMarkerReading?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Remote marker", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Drop a pin at a distant observed target from your current fix: bearing + range, " +
+                "no need to walk to it. Magnetic azimuths are corrected by the local declination.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (observer == null) {
+            Text("No GPS fix yet — remote marker needs your current position.", color = MaterialTheme.colorScheme.error)
+        } else {
+            Text("Observer fix: %.6f, %.6f".format(observer.lat, observer.lon), style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
+        OutlinedTextField(distance, { distance = it }, label = { Text("Distance (${unit.label})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DistanceUnit.entries.forEach { candidate ->
+                FilterChip(selected = unit == candidate, onClick = { unit = candidate }, label = { Text(candidate.label) })
+            }
+        }
+        OutlinedTextField(azimuth, { azimuth = it }, label = { Text("Azimuth ° (${if (azimuthIsMagnetic) "magnetic" else "true"})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = azimuthIsMagnetic, onClick = { azimuthIsMagnetic = true }, label = { Text("Magnetic") })
+            FilterChip(selected = !azimuthIsMagnetic, onClick = { azimuthIsMagnetic = false }, label = { Text("True") })
+            TextButton(
+                enabled = magneticHeadingDeg != null || trueHeadingDeg != null,
+                onClick = {
+                    if (magneticHeadingDeg != null) {
+                        azimuth = "%.1f".format(magneticHeadingDeg)
+                        azimuthIsMagnetic = true
+                    } else if (trueHeadingDeg != null) {
+                        azimuth = "%.1f".format(trueHeadingDeg)
+                        azimuthIsMagnetic = false
+                    }
+                }
+            ) { Text("Use compass heading") }
+        }
+        declinationDeg?.let {
+            Text("Local declination: %+.1f°".format(it), style = MaterialTheme.typography.bodySmall)
+        }
+        (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Button(
+            enabled = observer != null && vaultReady,
+            onClick = {
+                try {
+                    val rangeMeters = RemoteMarker.toMeters(distance.toDouble(), unit)
+                    val azimuthDeg = azimuth.toDouble()
+                    reading = if (azimuthIsMagnetic) {
+                        computeRemoteMarker(
+                            observer = observer!!, magneticAzimuthDeg = azimuthDeg,
+                            declinationDeg = declinationDeg, rangeMeters = rangeMeters,
+                            origin = RemoteMarkerOrigin.MANUAL
+                        )
+                    } else {
+                        computeRemoteMarker(
+                            observer = observer!!, trueAzimuthDeg = azimuthDeg,
+                            rangeMeters = rangeMeters, origin = RemoteMarkerOrigin.MANUAL
+                        )
+                    }
+                    localError = null
+                } catch (_: NumberFormatException) {
+                    localError = "Enter a distance and an azimuth as numbers."
+                } catch (_: IllegalArgumentException) {
+                    localError = "Check the distance (> 0, max ${RemoteMarker.MAX_RANGE_METERS.toInt()} m) and azimuth (0–359.99)."
+                }
+            }
+        ) { Text("Compute target") }
+        reading?.let { computed ->
+            Text("Target: %.6f, %.6f".format(computed.target.lat, computed.target.lon), style = MaterialTheme.typography.bodySmall)
+            Text(
+                "True bearing %.1f° • range %.0f m (%.0f ${unit.label})".format(
+                    computed.trueBearingDeg, computed.rangeMeters,
+                    RemoteMarker.fromMeters(computed.rangeMeters, unit)
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "Observer → target line: %.6f, %.6f → %.6f, %.6f".format(
+                    computed.observer.lat, computed.observer.lon, computed.target.lat, computed.target.lon
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(
+                enabled = vaultReady,
+                onClick = { onSave(computed.toVaultPin(title, nowUtc = System.currentTimeMillis())) }
+            ) { Text("Mark target pin") }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
