@@ -228,3 +228,15 @@ Fit here — strongest gap, ranked #1 in the Drive masterbook gap audit (6 Dec 2
 Source — Google Drive folder "Jetpack Compose Cheat Sheets (10-Pack)", file "00 - Master Handbook (All 10 Packs Combined).pdf", 2,200,787 bytes, modified 2026-12-04. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `39370a1989c082279add8c6cd347b2d8b941beff1acf461808ae248917284c62`).
 
 Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
+
+# On-Device AI & Local LLMs Complete 10-Pack Masterbook (Dec 2026)
+
+Reference set handed over by Glenn, 5 Dec 2026 (Drive) and placed here 7 Dec 2026. Keep in repo so any agent working the app can read the same source.
+
+- `on_device_ai_local_llms_complete_masterbook.pdf` — On-Device AI & Local LLMs Complete 10-Pack Masterbook, all 10 packs, 24 pp. Packs: 1 GGUF, Quantization, KV Cache & Decoding; 2 Runtimes, Ollama, Android & Local RAG; 3 Agents, MCP, Context & Pitfalls; 4 KV-Prefix Caching, Prompt Templates & Sessions; 5 Android NDK llama.cpp, Threads, Thermal & OOM; 6 Structured Output, GBNF & Speculative Decoding; 7 Local Embeddings, VLMs & Cross-Encoder Rerankers; 8 Offline Model Delivery, SHA-256 & Storage Hygiene; 9 Benchmarking, Peak RSS & CI Model Gates; 10 Master Index, Superset Decoder & AI Gallery.
+
+Fit here — ranked #2 in the Drive masterbook gap audit (6 Dec 2026). llama.cpp GGUF via JNI is a headline feature: `app/src/main/cpp/hound_llama_jni.cpp` + `CMakeLists.txt`, `SharedGgufLoader` / `SharedGgufStore` / `SharedGgufMigration`, LFM3-1.7B model, shared `.Sovereign_GGUFs` store. Book Pack 5 is Android NDK llama.cpp (JNI, threads, thermals, OOM defense); Pack 2 covers Android NDK/JNI + mmap.
+
+Source — Google Drive folder "On-Device AI & Local LLMs Cheat Sheets (4-Pack)", subfolder "10-Pack Masterbook (Complete Box Set)", file "00 - On-Device AI & Local LLMs Complete 10-Pack Masterbook (24 Pages).pdf", 1,721,385 bytes, modified 2026-12-05. The 10-pack supersedes the 4-pack in the same folder; the 4-pack combined file was NOT placed. Downloaded and hash-verified against the Drive source (MD5 match, SHA-256 `01dbaed97445afcf648ed6819037373121840b4e431f8f4fe7f019848b7c0d0b`).
+
+Draft placement. `docs/handbooks/` does not exist on main yet, so this PR creates it; README add/add conflicts with the sibling handbook draft PRs are expected — only the first merges cleanly, the rest need rebase + a cumulative index between merges.
