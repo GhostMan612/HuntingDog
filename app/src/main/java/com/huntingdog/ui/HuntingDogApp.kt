@@ -239,7 +239,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         )
       } else {
       Box(Modifier.fillMaxSize()) {
-        Scaffold(modifier = Modifier.semantics {
+        Scaffold(contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0), modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, topBar = {
             // Unified banner lives in the topBar slot so Scaffold applies the
