@@ -9,15 +9,36 @@ import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.runtime.mutableStateOf
 import com.huntingdog.ui.HuntingDogApp
+import com.huntingdog.ui.UiPreferences
 
 class MainActivity : ComponentActivity() {
     private val verification = mutableStateOf<VerificationRequest?>(null)
     private var sequence = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // P6 layer 1: pick the launch theme BEFORE super.onCreate(), so the
+        // window background the system draws first is already the right one.
+        // Red-light is a stored user preference, read from the same file the
+        // app reads in HuntingDogApp (noBackupFilesDir); a fresh install has
+        // no file and gets the dark launch theme. The manifest already applies
+        // Theme.HuntingDog.Launch; this call only overrides it with the red
+        // variant when red-light mode is stored.
+        if (UiPreferences.load(applicationContext.noBackupFilesDir).redLight) {
+            setTheme(R.style.Theme_HuntingDog_Launch_Red)
+        } else {
+            setTheme(R.style.Theme_HuntingDog_Launch)
+        }
+        // P6 layer 2: the AndroidX splash screen (branded icon from the
+        // v31 theme attrs) on every API level. Per the SplashScreen docs this
+        // runs before super.onCreate().
+        installSplashScreen()
         super.onCreate(savedInstanceState)
+        // P6 layer 1: switch from the launch theme to the app theme before
+        // any Compose content is set.
+        setTheme(R.style.Theme_HuntingDog)
         // P3-e: keep vault pins, mesh QR packs and recon plans out of the
         // recents screenshot / screen recording surface. Device check needed:
         // recon/QR camera flows must still work with the flag set (Moto G).

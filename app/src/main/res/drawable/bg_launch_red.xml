@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cyberdeck theme pack (P6, layer 1, red-light variant): the launch window
+     background when the stored red-light preference is on. Solid red-dark
+     (RedLight gunmetal) with the hound mark in red-light ink, centred at
+     intrinsic size — no white, no green, nothing that breaks night use. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background_red" />
+    <item
+        android:drawable="@drawable/ic_splash_hound_red"
+        android:gravity="center" />
+</layer-list>
