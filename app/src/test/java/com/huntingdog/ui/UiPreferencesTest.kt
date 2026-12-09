@@ -42,6 +42,25 @@ class UiPreferencesTest {
         assertFalse(decoded.redLight)
     }
 
+    @Test fun activityRoundTripPreservesSelection() {
+        val original = UiSettings(activityId = "hunting.deer-stand")
+        assertEquals(original, UiPreferences.decode(UiPreferences.encode(original)))
+        val saved = UiSettings(darkTheme = false, redLight = true, activityId = "fishing.ice")
+        UiPreferences.save(directory, saved)
+        assertEquals(saved, UiPreferences.load(directory))
+    }
+
+    @Test fun activityBlankOrMissingDecodesToNull() {
+        assertEquals(null, UiPreferences.decode("activity=\n").activityId)
+        assertEquals(null, UiPreferences.decode("activity=   \n").activityId)
+        assertEquals(null, UiPreferences.decode("dark=false\n").activityId)
+        assertEquals(null, UiPreferences.decode(null).activityId)
+    }
+
+    @Test fun activityOverlongValueIsTruncated() {
+        assertEquals("x".repeat(UiPreferences.MAX_ACTIVITY_ID_LENGTH), UiPreferences.decode("activity=${"x".repeat(200)}\n").activityId)
+    }
+
     @Test fun saveLoadRoundTripPreservesSettings() {
         val saved = UiSettings(darkTheme = false, redLight = true)
         UiPreferences.save(directory, saved)

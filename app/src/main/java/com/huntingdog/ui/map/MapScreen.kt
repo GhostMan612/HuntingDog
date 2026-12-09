@@ -76,12 +76,16 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit, onOpenGlobalSettings: () -> Unit = {}) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit, onOpenGlobalSettings: () -> Unit = {}, activityId: String? = null) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    var layerMode by remember { mutableStateOf(MapLayerMode.STREET) }
+    // REA 7G: the picked activity selects the default layer mode (see
+    // ActivityMapDefaults); the remember key re-applies the default when the
+    // activity changes, and a manual layer switch afterwards is kept until
+    // then. No activity (or an unparsable taxonomy) keeps today's default.
+    var layerMode by remember(activityId) { mutableStateOf(ActivityMapDefaults.defaultLayerMode(context, activityId)) }
     val (style, styleError) = remember(layerMode, pack, nightVisionMode) {
         if (layerMode == MapLayerMode.OFFLINE) {
             runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
