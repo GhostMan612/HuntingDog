@@ -428,7 +428,13 @@ class VaultRepository(
             tracks, OfflineMapPackManager.pinLimit(entitlement())
         )
     }
-    suspend fun meshExport(): List<VaultPin> = VaultPolicy.meshExport(dao.meshCandidates())
+    // REA pass 2, HuntWise 12H: the mesh pre-send gate is PinShareGate — the
+    // same permission check the marker sheet's Share Pin button uses. The DAO
+    // SQL already excludes deleted/secret/private pins; the gate re-applies
+    // the rule (plus the group cap) so the send boundary, not the query,
+    // owns the decision. Room pins never carry a groupId (@Ignore, never
+    // persisted), so the unresolved-groups default changes nothing here.
+    suspend fun meshExport(): List<VaultPin> = PinShareGate.shareablePins(dao.meshCandidates())
     val meshPeers = dao.observePeers()
     val meshLedger = dao.observeLedger()
     suspend fun meshLedgerContains(packetId: String): Boolean = dao.ledgerCount(packetId) > 0

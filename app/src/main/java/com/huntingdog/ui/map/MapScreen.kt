@@ -5,6 +5,7 @@ package com.huntingdog.ui.map
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -146,6 +147,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
+    var viewing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
     val wind = state.windText
@@ -201,7 +203,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 if (!vaultReady) model.reportVaultNotReady()
                 else { editing = null; dropLat = lat; dropLon = lon; sheet = true }
             },
-            onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
+            onSelect = { id -> viewing = state.pins.firstOrNull { it.id == id }; activeStandId = id },
             modifier = Modifier.fillMaxSize(),
             reconWaypoints = activeRecon?.waypoints ?: emptyList(),
             reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) },
@@ -399,9 +401,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onOpenRecon = { toolsSheet = false; reconSheet = true },
             onSelectPin = { id ->
                 toolsSheet = false
-                editing = state.pins.firstOrNull { it.id == id }
+                viewing = state.pins.firstOrNull { it.id == id }
                 activeStandId = id
-                sheet = true
             }
         )
     }
@@ -429,6 +430,34 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             vaultReady = vaultReady,
             onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
             error = state.actionError
+        )
+    }
+    // REA pass 2, HuntWise 12H: the tabbed marker sheet is the pin view
+    // path — both pin-tap routes (map tap, tools-sheet pin list) open it,
+    // and Edit inside it hands off to PinDropSheet.
+    val viewedPin = viewing
+    if (viewedPin != null) ModalBottomSheet(onDismissRequest = { viewing = null }) {
+        PinMarkerSheet(
+            pin = viewedPin,
+            group = null,
+            // No group source is wired to the map UI yet: a pin with no
+            // group resolves immediately, a grouped pin stays Loading until
+            // the persisted-group follow-up lands (see PinShareGate).
+            groupKnown = viewedPin.groupId == null,
+            guidance = guidance,
+            onSharePin = { shared ->
+                // Defense in depth: the sheet only offers Share while the
+                // gate allows it; re-check here before launching the intent.
+                if (PinShareGate.evaluate(shared, null, shared.groupId == null) == PinSharePermission.Allowed) {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, PinShareGate.shareText(shared))
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share pin"))
+                }
+            },
+            onEditPin = { pin -> viewing = null; editing = pin; sheet = true },
+            onDeletePin = { pin -> model.deletePin(pin.id); viewing = null }
         )
     }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
