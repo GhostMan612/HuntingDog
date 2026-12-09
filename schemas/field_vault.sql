@@ -111,6 +111,37 @@ CREATE TABLE IF NOT EXISTS delta_journal (
 CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk);
 
+-- REA wave 4, Gaia 7F (ideas-only): map presets as Room entities (vault
+-- v7). Mirrors the Migration(6, 7) SQL in VaultDatabase.kt. A preset is a
+-- saved, named, reorderable layer stack; MapPresetLayer carries the
+-- per-layer opacity (seeded from the catalog source's default_opacity)
+-- and the stack order; MapOverlay is the saved per-source opacity state.
+CREATE TABLE IF NOT EXISTS map_presets (
+    preset_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS map_preset_layers (
+    layer_id TEXT PRIMARY KEY,
+    preset_id TEXT NOT NULL REFERENCES map_presets(preset_id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    opacity REAL NOT NULL,
+    layer_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS map_overlays (
+    overlay_id TEXT PRIMARY KEY,
+    opacity REAL NOT NULL,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_preset_layer_preset ON map_preset_layers(preset_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preset_layer_order ON map_preset_layers(preset_id, layer_order);
+
 -- Defense in depth: direct SQL cannot make a secret spot mesh-shareable.
 CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
 BEFORE INSERT ON tactical_pins

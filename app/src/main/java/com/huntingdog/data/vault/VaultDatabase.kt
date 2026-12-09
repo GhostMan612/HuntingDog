@@ -267,14 +267,15 @@ interface VaultDao {
 }
 
 @Database(
-    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class],
-    version = 6,
+    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class, MapPresetEntity::class, MapPresetLayerEntity::class, MapOverlayEntity::class],
+    version = 7,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
 abstract class VaultDatabase : RoomDatabase() {
     abstract fun dao(): VaultDao
     abstract fun deltaJournalDao(): DeltaJournalDao
+    abstract fun mapPresetDao(): MapPresetDao
 
     companion object {
         const val NAME = "field_vault.db"
@@ -343,6 +344,32 @@ abstract class VaultDatabase : RoomDatabase() {
                         override fun migrate(db: SupportSQLiteDatabase) {
                             db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
                             db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted_at_utc INTEGER")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(6, 7) {
+                        // REA wave 4, Gaia 7F (ideas-only): map presets as
+                        // Room entities. Additive only — three new tables,
+                        // no existing table touched. The layer FK is
+                        // ON DELETE CASCADE; the unique (preset_id,
+                        // layer_order) index makes the stack order
+                        // well-defined, and idx_preset_layer_preset keeps
+                        // the FK child column indexed (the
+                        // field_journal_entries precedent).
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS map_presets (
+                                preset_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL,
+                                version INTEGER NOT NULL, created_at_utc INTEGER NOT NULL,
+                                updated_at_utc INTEGER NOT NULL)""")
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS map_preset_layers (
+                                layer_id TEXT NOT NULL PRIMARY KEY, preset_id TEXT NOT NULL,
+                                source_id TEXT NOT NULL, opacity REAL NOT NULL,
+                                layer_order INTEGER NOT NULL,
+                                FOREIGN KEY(preset_id) REFERENCES map_presets(preset_id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS map_overlays (
+                                overlay_id TEXT NOT NULL PRIMARY KEY, opacity REAL NOT NULL,
+                                created_at_utc INTEGER NOT NULL, updated_at_utc INTEGER NOT NULL)""")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_preset_layer_preset ON map_preset_layers(preset_id)")
+                            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_preset_layer_order ON map_preset_layers(preset_id, layer_order)")
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
