@@ -17,6 +17,7 @@ import com.huntingdog.core.mesh.SyncFlagCarrier
 import com.huntingdog.core.mesh.copySyncFlagsFrom
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
+import java.util.UUID
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -294,6 +295,130 @@ object VaultPolicy {
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
         // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
         !it.deletedFlag && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+    }
+}
+
+// Rangefinder auto-drop waypoint (REA pass 2, pattern 8D — onX Hunt,
+// proprietary, ideas-only). Fresh HuntingDog reimplementation from the
+// behavioral spec only: the observation is data — (vendor, distance,
+// heading, heading accuracy, magnetic-vs-true flag, sent point) — and a
+// Compass-Mode flow drops the pin at bearing + distance without walking
+// to the target. No onX code was copied; no BLE pairing, no vendor SDK,
+// and no deep link in this slice — the vendor is recorded on the
+// observation so a future hardware link knows what supplied it.
+//
+// Provenance: onX Hunt 26.44.0 (build 1125), package onxmaps.hunt,
+// spec in rea-pass-2-2026-12-07.md section 8 pattern 8D and
+// pass2-workers/onx-hunt-decomp.md section 8D. Correction carried over
+// from the spec: the binary has zero "binocular" hits — this is
+// rangefinder auto-drop, not binocular auto-drop.
+//
+// The observation is NOT a Room entity in this PR (same stance as the
+// PinGroup @Ignore note above): persisting it needs a schema migration
+// plus a regenerated app/schemas/.../*.json, which requires the Android
+// toolchain. The ranged pin itself IS a VaultPin (facing bearing = true
+// bearing, notes carry the observation); the full observation round-trips
+// in memory and in exchange formats via its @Serializable shape.
+// Partner vendors as a data enum only — no pairing, no SDK, no deep link.
+enum class RangefinderPartner(val displayName: String) {
+    LEUPOLD("Leupold"),
+    ONX("onX"),
+    SIG_SAUER("SIG Sauer"),
+    HORUS("Horus"),
+    REVIC("Revic"),
+    LEICA("Leica")
+}
+
+@Serializable
+data class RangefinderWaypointData(
+    /** Partner vendor that supplied the reading; null = manual / unbranded entry. */
+    val vendor: RangefinderPartner? = null,
+    /** Ranged distance in metres. */
+    val distMeters: Double,
+    /**
+     * Resolved true heading in degrees (0–360, clockwise from true north).
+     * When [usesMagneticNorth] is true this is the magnetic azimuth
+     * corrected by [declinationDegApplied].
+     */
+    val headingDeg: Double,
+    /** Heading accuracy in degrees, when the source reports one. Null = unknown. */
+    val headingAccuracyDeg: Double? = null,
+    /**
+     * The ranged (sent) point: where the pin lands. Stored as lat/lon
+     * doubles, not GeoCoordinate, so this vault model stays free of a
+     * core.map import (RemoteMarker already imports VaultModels).
+     */
+    val sentPointLat: Double,
+    val sentPointLon: Double,
+    /** True when the supplied azimuth was magnetic north; false when it was already true north. */
+    val usesMagneticNorth: Boolean,
+    val observerLat: Double,
+    val observerLon: Double,
+    /** Declination applied to a magnetic azimuth, in degrees east. Null when a true azimuth was supplied directly. */
+    val declinationDegApplied: Double? = null
+) {
+    /**
+     * Stores the ranged waypoint as a vault pin. Same provenance rule as
+     * RemoteMarkerReading.toVaultPin: the vault has no rangefinder-origin
+     * column, so the observation is recorded in the pin itself — the
+     * facing bearing is the true bearing and the notes carry the vendor,
+     * range, heading, accuracy, and observer fix.
+     */
+    fun toVaultPin(title: String, type: PinType = PinType.TRAIL_MARKER, nowUtc: Long): VaultPin {
+        RangefinderWaypointPolicy.forStorage(this)
+        val rangeText = if (distMeters >= 1000.0) {
+            "%.2f km".format(distMeters / 1000.0)
+        } else {
+            "%.0f m".format(distMeters)
+        }
+        val vendorText = vendor?.displayName ?: "manual entry"
+        val northText = if (usesMagneticNorth) "magnetic" else "true"
+        val notes = "Rangefinder drop ($vendorText): range $rangeText, $northText heading " +
+            "%.1f°".format(headingDeg) +
+            (headingAccuracyDeg?.let { ", heading accuracy ±%.1f°".format(it) } ?: "") +
+            ", observer %.6f, %.6f".format(observerLat, observerLon) +
+            (declinationDegApplied?.let { ", declination %+.1f°".format(it) } ?: "")
+        return VaultPin(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            title = title.trim().ifBlank { "Rangefinder waypoint" },
+            lat = sentPointLat,
+            lon = sentPointLon,
+            facingBearingDeg = headingDeg,
+            visibility = PinVisibility.PRIVATE_VAULT,
+            notes = notes,
+            createdAtUtc = nowUtc,
+            updatedAtUtc = nowUtc
+        )
+    }
+}
+
+object RangefinderWaypointPolicy {
+    /** Longest range accepted — matches RemoteMarker.MAX_RANGE_METERS (100 km). */
+    const val MAX_DIST_METERS = 100_000.0
+
+    /** Longest heading-accuracy window accepted (a full half-circle of doubt). */
+    const val MAX_HEADING_ACCURACY_DEG = 180.0
+
+    fun forStorage(data: RangefinderWaypointData): RangefinderWaypointData {
+        require(data.distMeters.isFinite() && data.distMeters > 0.0 && data.distMeters <= MAX_DIST_METERS) {
+            "Range must be > 0 and <= $MAX_DIST_METERS m"
+        }
+        require(data.headingDeg.isFinite() && data.headingDeg in 0.0..<360.0) {
+            "Heading must be finite and in 0–360°"
+        }
+        require(data.headingAccuracyDeg == null ||
+            (data.headingAccuracyDeg.isFinite() && data.headingAccuracyDeg in 0.0..MAX_HEADING_ACCURACY_DEG)) {
+            "Heading accuracy must be in 0–$MAX_HEADING_ACCURACY_DEG°"
+        }
+        require(data.sentPointLat.isFinite() && data.sentPointLat in -90.0..90.0) { "Invalid sent-point latitude" }
+        require(data.sentPointLon.isFinite() && data.sentPointLon in -180.0..180.0) { "Invalid sent-point longitude" }
+        require(data.observerLat.isFinite() && data.observerLat in -90.0..90.0) { "Invalid observer latitude" }
+        require(data.observerLon.isFinite() && data.observerLon in -180.0..180.0) { "Invalid observer longitude" }
+        require(data.declinationDegApplied == null || data.declinationDegApplied.isFinite()) {
+            "Declination must be finite"
+        }
+        return data
     }
 }
 
