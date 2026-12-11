@@ -69,6 +69,35 @@ class MantlePacketCodecTest {
         )
     }
 
+    // Plan D, A-P2-15: PIN_DELETE exists in the payload vocabulary as a
+    // local-only marker. It encodes with the pin_delete tag, its header
+    // round-trips, but a signed PIN_DELETE packet is rejected on decode —
+    // wire propagation awaits the CRDT-scope decision (A-P2-16).
+    @Test fun pinDeletePayloadEncodesWithLocalMarkerVocabulary() {
+        val encoded = MantlePacketCodec.encodePayload(PinDeletePayload("pin-1", 42))
+        val map = CanonicalCbor.asMap(CanonicalCbor.decode(encoded))
+        assertEquals("pin_delete", CanonicalCbor.asText(map.getValue("t")))
+        assertEquals("pin-1", CanonicalCbor.asText(map.getValue("pin")))
+        assertEquals(42L, CanonicalCbor.asLong(map.getValue("at")))
+    }
+
+    @Test fun pinDeleteHeaderRoundTripsButPayloadIsRejectedOnDecode() {
+        val bytes = encode(PinDeletePayload("pin-1", 42))
+        assertEquals(MantlePacketType.PIN_DELETE, MantlePacketCodec.decodeHeader(bytes).header.packetType)
+        assertThrows(IllegalArgumentException::class.java) {
+            MantlePacketCodec.decode(bytes, recipient, trusted)
+        }
+    }
+
+    @Test fun pinDeletePayloadValidationRejectsBadIds() {
+        assertThrows(IllegalArgumentException::class.java) {
+            MantlePacketCodec.encodePayload(PinDeletePayload("", 42))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            MantlePacketCodec.encodePayload(PinDeletePayload("pin-1", -1))
+        }
+    }
+
     @Test fun tamperedCiphertextIsRejected() {
         val tampered = mutateEnvelope(encode(TextMessagePayload("private"))) { pairs ->
             pairs.map { (key, value) ->
