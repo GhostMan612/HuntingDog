@@ -70,6 +70,16 @@ data class VaultPin(
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
 
+    // Mesh-supplied glyph (REA 1C, Meshtastic ideas-only): the single
+    // Unicode code point rendered for this pin when set — e.g. a mesh peer
+    // sharing a waypoint with an emoji icon. @Ignore, same pattern as
+    // groupId above: in-memory / exchange only, NOT a Room column yet —
+    // persisting it needs a migration, which is the follow-up, not this PR.
+    // Validated at render time by MapGlyphRegistry (invalid -> type
+    // default); do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field either — every
+    // copy() of a pin with a glyph must re-apply it, same as groupId.
+    @Ignore var glyph: String? = null
     // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
     // ideas-only). Same @Ignore body-var precedent as groupId above:
     // Room does not persist these, kotlinx does not serialize them, and
@@ -174,14 +184,168 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }.copySyncFlagsFrom(pin)
+        return pin.copy().also { it.groupId = group.id; it.glyph = pin.glyph }
+            .copySyncFlagsFrom(pin)
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }.copySyncFlagsFrom(pin)
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null; it.glyph = pin.glyph }
+        .copySyncFlagsFrom(pin)
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
         return attach(pin, newGroup)
+    }
+}
+
+// Attribution: the Hunt Area model below adapts the *behavioral shape* of
+// onX Hunt 26.44.0 (build 1125, package onxmaps.hunt), pattern 8F in
+// ~/workspace/huntingdog/rea/rea-pass-2-2026-12-07.md — ideas-only fresh
+// reimplementation (proprietary app; no source copied, no decompiled code
+// used). A Hunt Area is assembled from private land parcels, never drawn
+// freehand: "Every Hunt Area must include at least one private land
+// parcel"; parcels are added by tapping them on the map, and markups can
+// be added to an area too. HuntingDog has no parcel source yet, so
+// LandParcelRef is an opaque reference — the parcel layer's own id plus
+// the source that issued it, a display label, and an optional centroid /
+// size snapshot for offline use — until a parcel layer lands. Wiring a
+// real parcel source (and a Room table + migration for HuntArea, same
+// follow-up as PinGroup persistence) is follow-up, not this PR.
+@Serializable
+data class LandParcelRef(
+    val parcelId: String,
+    val source: String,
+    val label: String = "",
+    val centroidLat: Double? = null,
+    val centroidLon: Double? = null,
+    val areaSqM: Double? = null
+)
+
+@Serializable
+data class HuntArea(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val parcels: List<LandParcelRef> = emptyList(),
+    val markupIds: List<String> = emptyList(),
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT,
+    val createdAtUtc: Long,
+    val updatedAtUtc: Long
+)
+
+object HuntAreaPolicy {
+    const val MAX_NAME_CHARS = 256
+    const val MAX_DESCRIPTION_CHARS = 4096
+    const val MAX_PARCELS = 512
+    const val MAX_MARKUPS = 10_000
+
+    fun forStorage(area: HuntArea): HuntArea {
+        require(area.id.isNotBlank() && area.name.isNotBlank()) { "Hunt area ID and name are required" }
+        require(area.name.length <= MAX_NAME_CHARS) { "Hunt area name exceeds $MAX_NAME_CHARS characters" }
+        require(area.description.length <= MAX_DESCRIPTION_CHARS) { "Hunt area description exceeds $MAX_DESCRIPTION_CHARS characters" }
+        // Minimum-one-parcel rule: an area is a parcel collection, not a
+        // freehand shape — an area with no parcels is not an area.
+        require(area.parcels.isNotEmpty()) { "Hunt area must include at least one parcel" }
+        require(area.parcels.size <= MAX_PARCELS) { "Hunt area exceeds $MAX_PARCELS parcels" }
+        require(area.parcels.all { it.parcelId.isNotBlank() && it.source.isNotBlank() }) {
+            "Hunt area parcels need a parcel ID and a source"
+        }
+        require(area.parcels.map { it.source to it.parcelId }.distinct().size == area.parcels.size) {
+            "Duplicate parcels in hunt area"
+        }
+        area.parcels.forEach { parcel ->
+            require(parcel.centroidLat == null || parcel.centroidLat in -90.0..90.0) { "Invalid parcel centroid latitude" }
+            require(parcel.centroidLon == null || parcel.centroidLon in -180.0..180.0) { "Invalid parcel centroid longitude" }
+            require(parcel.areaSqM == null || (parcel.areaSqM.isFinite() && parcel.areaSqM > 0.0)) { "Invalid parcel area" }
+        }
+        require(area.markupIds.size <= MAX_MARKUPS) { "Hunt area exceeds $MAX_MARKUPS markups" }
+        require(area.markupIds.all { it.isNotBlank() }) { "Hunt area markup IDs must be non-blank" }
+        require(area.markupIds.distinct().size == area.markupIds.size) { "Duplicate markups in hunt area" }
+        require(area.createdAtUtc >= 0 && area.updatedAtUtc >= area.createdAtUtc)
+        return area.copy(
+            parcels = area.parcels.map { it.copy(label = it.label.trim()) },
+            markupIds = area.markupIds.map { it.trim() }
+        )
+    }
+
+    fun addParcel(area: HuntArea, parcel: LandParcelRef): HuntArea {
+        require(parcel.parcelId.isNotBlank() && parcel.source.isNotBlank()) { "Parcel needs a parcel ID and a source" }
+        require(area.parcels.none { it.source == parcel.source && it.parcelId == parcel.parcelId }) {
+            "Parcel is already in the hunt area"
+        }
+        require(area.parcels.size < MAX_PARCELS) { "Hunt area exceeds $MAX_PARCELS parcels" }
+        return forStorage(area.copy(parcels = area.parcels + parcel))
+    }
+
+    fun removeParcel(area: HuntArea, source: String, parcelId: String): HuntArea {
+        require(area.parcels.any { it.source == source && it.parcelId == parcelId }) { "Parcel is not in the hunt area" }
+        val remaining = area.parcels.filterNot { it.source == source && it.parcelId == parcelId }
+        // Removing the last parcel is refused: the minimum-one-parcel rule
+        // means an area cannot be emptied, only deleted (see offline rules).
+        require(remaining.isNotEmpty()) { "Hunt area must include at least one parcel" }
+        return forStorage(area.copy(parcels = remaining))
+    }
+
+    fun addMarkup(area: HuntArea, pinId: String): HuntArea {
+        require(pinId.isNotBlank()) { "Markup pin ID is required" }
+        require(pinId !in area.markupIds) { "Markup is already in the hunt area" }
+        require(area.markupIds.size < MAX_MARKUPS) { "Hunt area exceeds $MAX_MARKUPS markups" }
+        return forStorage(area.copy(markupIds = area.markupIds + pinId))
+    }
+
+    fun removeMarkup(area: HuntArea, pinId: String): HuntArea {
+        require(pinId in area.markupIds) { "Markup is not in the hunt area" }
+        return forStorage(area.copy(markupIds = area.markupIds - pinId))
+    }
+}
+
+// Offline-degradation ladder for shared objects (onX 8F): offline, a Hunt
+// Area degrades deliberately — creation unavailable, boundary not editable,
+// details not editable/shared/deleted — "You can still add and manage
+// content." This is the template for HuntingDog's offline rules on shared
+// objects: the ladder lives here so every shared-object type grades the
+// same way instead of inventing its own offline behavior.
+enum class HuntAreaOperation { CREATE, EDIT_BOUNDARY, EDIT_DETAILS, SHARE, DELETE, ADD_CONTENT, MANAGE_CONTENT }
+
+data class HuntAreaOfflineCapabilities(
+    val canCreate: Boolean,
+    val canEditBoundary: Boolean,
+    val canEditDetails: Boolean,
+    val canShare: Boolean,
+    val canDelete: Boolean,
+    val canAddContent: Boolean,
+    val canManageContent: Boolean
+)
+
+object HuntAreaOfflineRules {
+    fun capabilities(offline: Boolean): HuntAreaOfflineCapabilities = if (offline) {
+        HuntAreaOfflineCapabilities(
+            canCreate = false,
+            canEditBoundary = false,
+            canEditDetails = false,
+            canShare = false,
+            canDelete = false,
+            canAddContent = true,
+            canManageContent = true
+        )
+    } else {
+        HuntAreaOfflineCapabilities(true, true, true, true, true, true, true)
+    }
+
+    fun isAllowed(operation: HuntAreaOperation, offline: Boolean): Boolean {
+        val caps = capabilities(offline)
+        return when (operation) {
+            HuntAreaOperation.CREATE -> caps.canCreate
+            HuntAreaOperation.EDIT_BOUNDARY -> caps.canEditBoundary
+            HuntAreaOperation.EDIT_DETAILS -> caps.canEditDetails
+            HuntAreaOperation.SHARE -> caps.canShare
+            HuntAreaOperation.DELETE -> caps.canDelete
+            HuntAreaOperation.ADD_CONTENT -> caps.canAddContent
+            HuntAreaOperation.MANAGE_CONTENT -> caps.canManageContent
+        }
+    }
+
+    fun requireAllowed(operation: HuntAreaOperation, offline: Boolean) {
+        require(isAllowed(operation, offline)) { "Hunt Area $operation is unavailable offline" }
     }
 }
 
@@ -319,6 +483,7 @@ object VaultPolicy {
             pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
                 it.groupId = pin.groupId
                 it.idealWindDirections = idealWind
+                it.glyph = pin.glyph
             }.copySyncFlagsFrom(pin)
         } else pin
     }
