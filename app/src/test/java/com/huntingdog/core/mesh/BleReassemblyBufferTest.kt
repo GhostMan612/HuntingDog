@@ -32,6 +32,21 @@ class BleReassemblyBufferTest {
         assertEquals("XY", buffer.offer("BB", 0, 2, bytes("X"), 4L)?.toString(Charsets.UTF_8))
     }
 
+    @Test fun fullBufferRefusalIsCounted() {
+        // A-P3-12: a full buffer refused a new sender with a bare null and no
+        // signal anywhere. The refusal is now counted.
+        val buffer = BleReassemblyBuffer(maxAssemblies = 1)
+        assertEquals(0, buffer.refusedFullCount)
+        assertNull(buffer.offer("AA", 0, 2, bytes("A"), 0L))
+        assertNull(buffer.offer("BB", 0, 2, bytes("X"), 1L))
+        assertEquals(1, buffer.refusedFullCount)
+        assertNull(buffer.offer("CC", 0, 2, bytes("Y"), 2L))
+        assertEquals(2, buffer.refusedFullCount)
+        // An invalid offer (bad sequence) is not a full-buffer refusal.
+        assertNull(buffer.offer("DD", 2, 2, bytes("Z"), 3L))
+        assertEquals(2, buffer.refusedFullCount)
+    }
+
     @Test fun staleAssembliesAreDropped() {
         val buffer = BleReassemblyBuffer(ttlNanos = 100L)
         assertNull(buffer.offer("AA", 0, 2, bytes("A"), 0L))

@@ -48,7 +48,9 @@ import com.huntingdog.core.mesh.MantleTrustCardCodec
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshIdentity
 import com.huntingdog.core.mesh.PeerTrust
+import com.huntingdog.core.mesh.PinDeletePayload
 import com.huntingdog.core.mesh.PinSharePayload
+import com.huntingdog.core.mesh.PendingMeshPack
 import com.huntingdog.core.mesh.QrPinPackCodec
 import com.huntingdog.core.mesh.SosActivationComposer
 import com.huntingdog.core.mesh.SosBeaconPayload
@@ -217,7 +219,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private var meshIdentity: MeshIdentity? = null
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
     private val reconBridge: ReconAircraftBridge = DjiMobileSdkBridge()
-    private var pendingMeshBytes: ByteArray? = null
+    // Plan D, A-P2-4: the single pack awaiting radio send. Cleared after a
+    // successful send so the same signed bytes can never be re-sent (the
+    // peer would reject the replayed packetId while the UI reported success).
+    private val pendingPack = PendingMeshPack()
     // REA 8I: one generated SOS pack per paired peer, keyed by recipient peer
     // id. Created by activateMeshSos(), sent by sendSosPackViaRadio().
     private var pendingSosPacks: Map<String, ByteArray> = emptyMap()
@@ -307,6 +312,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             meshTransport.capabilityMessage.collect { message ->
                 meshMutable.update { it.copy(transportMessage = message) }
+            }
+        }
+        // A-P3-10: collect the receive-queue drop count alongside the message.
+        viewModelScope.launch {
+            meshTransport.droppedPackets.collect { count ->
+                meshMutable.update { it.copy(droppedPackets = count) }
             }
         }
         viewModelScope.launch {
@@ -406,7 +417,6 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                launch { repository.meshLedger.collect { ledger -> meshMutable.update { it.copy(ledger = ledger) } } }
                 launch {
                     repository.droneMissions.collect { missions ->
                         mutable.update { current ->
@@ -1516,34 +1526,69 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
-        if (identity != null && vault != null) refreshDecodedLedger()
+        if (identity != null && vault != null) refreshLedgerPage()
     }
 
-    private fun refreshDecodedLedger() {
+    /**
+     * Plan D, A-P2-1/A-P2-9: the ledger decode path loads one bounded page,
+     * never the whole table. The VM no longer subscribes to the ledger Flow
+     * (which re-emitted up to the retention cap on every receive); pages are
+     * reloaded explicitly after a receive and on page navigation. Entries
+     * whose payload fails to decode are recorded in [MeshUiState.undecodableLedgerIds]
+     * and rendered as "stored but undecodable" instead of being silently
+     * swallowed.
+     */
+    private fun refreshLedgerPage(page: Int = meshMutable.value.ledgerPage) {
         val identity = meshIdentity ?: return
         val repository = vault ?: return
         viewModelScope.launch {
             try {
-                val entries = withContext(Dispatchers.IO) { repository.ledgerEntries() }
+                val total = withContext(Dispatchers.IO) { repository.ledgerTotalCount() }
+                val maxPage = if (total <= 0) 0 else (total - 1) / MESH_LEDGER_PAGE_SIZE
+                val clampedPage = page.coerceIn(0, maxPage)
+                val entries = withContext(Dispatchers.IO) {
+                    repository.ledgerPage(MESH_LEDGER_PAGE_SIZE, clampedPage * MESH_LEDGER_PAGE_SIZE)
+                }
                 val peers = withContext(Dispatchers.IO) { repository.meshPeers.first() }
                     .associateBy({ it.peerId }, { it.toTrust() })
                 val decoded = mutableMapOf<String, String>()
-                for (entry in entries.take(20)) {
+                val undecodable = mutableSetOf<String>()
+                for (entry in entries) {
                     try {
                         val payload = MantlePacketCodec.decode(entry.cborPayload, identity, peers) { false }.payload
                         decoded[entry.packetId] = meshPayloadSummary(payload)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        Unit
+                        undecodable += entry.packetId
                     }
                 }
-                meshMutable.update { it.copy(decodedLedger = decoded) }
+                meshMutable.update {
+                    it.copy(
+                        ledger = entries,
+                        ledgerTotal = total,
+                        ledgerPage = clampedPage,
+                        decodedLedger = decoded,
+                        undecodableLedgerIds = undecodable
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 meshMutable.update { it.copy(message = "Mesh history is unavailable; the encrypted ledger was not changed.") }
             }
+        }
+    }
+
+    /** Plan D, A-P2-9: move the ledger UI one page newer (towards page 0). */
+    fun ledgerPreviousPage() {
+        if (meshMutable.value.ledgerPage > 0) refreshLedgerPage(meshMutable.value.ledgerPage - 1)
+    }
+
+    /** Plan D, A-P2-9: move the ledger UI one page older. */
+    fun ledgerNextPage() {
+        if ((meshMutable.value.ledgerPage + 1) * MESH_LEDGER_PAGE_SIZE < meshMutable.value.ledgerTotal) {
+            refreshLedgerPage(meshMutable.value.ledgerPage + 1)
         }
     }
 
@@ -1556,7 +1601,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 message = "Verified packet recorded in encrypted mesh ledger. Replay is rejected."
             )
         }
-        refreshDecodedLedger()
+        refreshLedgerPage(0)
     }
 
     fun pairMeshPeer(card: String) = meshAction {
@@ -1667,7 +1712,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun createMeshBytes(bytes: ByteArray, peerId: String, note: String? = null) {
-        pendingMeshBytes = bytes.copyOf()
+        pendingPack.create(bytes, peerId)
         meshMutable.update {
             it.copy(
                 generatedPack = QrPinPackCodec.encodeText(bytes),
@@ -1715,19 +1760,25 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
-        val bytes = pendingMeshBytes ?: throw IllegalStateException("Create a mesh packet first")
-        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed)
+        val bytes = pendingPack.bytesOrThrow()
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = true)
     }
 
     // REA 8I: send one fan-out SOS pack by radio. The pack bytes were created
-    // by activateMeshSos() and are keyed by recipient peer id.
+    // by activateMeshSos() and are keyed by recipient peer id. The shared
+    // pending pack is NOT consumed: SOS sends do not own it.
     fun sendSosPackViaRadio(packPeerId: String, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
         val bytes = pendingSosPacks[packPeerId]
             ?: throw IllegalStateException("Activate SOS first — no SOS pack exists for that peer")
-        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed)
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = false)
     }
 
-    private suspend fun sendMeshBytesViaRadio(bytes: ByteArray, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean) {
+    private suspend fun sendMeshBytesViaRadio(
+        bytes: ByteArray,
+        peer: DiscoveredMeshPeer,
+        recipientConfirmed: Boolean,
+        consumePending: Boolean
+    ) {
         val header = MantlePacketCodec.decodeHeader(bytes).header
         require(RadioRecipientBinding.canSendViaRadio(peer.bearer, peer.key, header.recipientPeerId, recipientConfirmed)) {
             if (peer.bearer == MeshBearer.WIFI_DIRECT) {
@@ -1740,7 +1791,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         val target = if (peer.bearer == MeshBearer.WIFI_DIRECT) peer.key else header.recipientPeerId
         require(target.isNotBlank()) { "No recipient is selected for radio sending" }
         meshTransport.sendEncrypted(target, packet).getOrThrow()
-        meshMutable.update { it.copy(message = "Packet handed to ${peer.bearer} for ${peer.label}.") }
+        // Plan D, A-P2-4: clear the sent pack so it can never be re-sent.
+        // The peer rejects a replayed packetId; without this the UI reported
+        // success for a packet the peer dropped. The send button stays
+        // disabled until a new pack is created.
+        if (consumePending) pendingPack.clearAfterSend()
+        meshMutable.update {
+            it.copy(
+                generatedPack = "",
+                generatedForPeerId = "",
+                message = "Packet handed to ${peer.bearer} for ${peer.label}."
+            )
+        }
         // G5: lastSeenUtc was only updated on receive. A successful send is
         // contact too — record it best-effort so a failure here cannot rewrite
         // the success message above.
@@ -1763,6 +1825,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         is SosBeaconPayload -> "SOS_BEACON: ${payload.message}" +
             if (payload.latitude != null && payload.longitude != null) " at ${payload.latitude}, ${payload.longitude}" else " (no GPS coordinates)"
         is StandStatusPayload -> "STAND_STATUS: ${payload.status} until ${payload.expiresAtUtc}"
+        is PinDeletePayload -> "PIN_DELETE: ${payload.pinId} (local marker; not propagated)"
     }
 
     private fun MeshPeerEntity.toTrust(): PeerTrust = PeerTrust(
