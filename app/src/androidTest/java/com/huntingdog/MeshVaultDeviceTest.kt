@@ -144,17 +144,18 @@ class MeshVaultDeviceTest {
             repository.pairMeshPeer(sender.trust.toEntity())
             assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, encoded), listOf(sharedPin)))
             repository.deletePin(sharedPin.id)
-            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().pins().single().deletedFlag)
             val reshare = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
             assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, reshare), listOf(sharedPin)))
             assertEquals(1, db.dao().pins().size)
-            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().pins().single().deletedFlag)
             assertTrue(db.dao().observePins().first().isEmpty())
             assertEquals(2, db.dao().ledger().size)
         }
     }
 
     @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
+        compose.waitForAppContent()
         compose.onNodeWithText("Vault").performClick()
         compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()

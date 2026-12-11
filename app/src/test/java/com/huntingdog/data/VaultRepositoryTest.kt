@@ -132,10 +132,10 @@ class VaultRepositoryTest {
         override suspend fun pinCount() = pinFlow.value.size
         override suspend fun deletePin(id: String, deletedAtUtc: Long) {
             pinFlow.value = pins().map {
-                if (it.id == id) it.copy(deleted = true, deletedAtUtc = deletedAtUtc) else it
+                if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it
             }
         }
-        override suspend fun deletedPinIds() = pins().filter { it.deleted }.map { it.id }
+        override suspend fun deletedPinIds() = pins().filter { it.deletedFlag }.map { it.id }
         override suspend fun ledgerPage(limit: Int, offset: Int) =
             ledgerList.sortedWith(
                 compareByDescending<MeshLedgerEntity> { it.receivedAtUtc }.thenBy { it.packetId }

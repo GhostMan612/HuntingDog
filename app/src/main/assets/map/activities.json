@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "hunting",
+      "name": "Hunting"
+    },
+    {
+      "id": "fishing",
+      "name": "Fishing"
+    },
+    {
+      "id": "scouting",
+      "name": "Scouting"
+    },
+    {
+      "id": "trapping",
+      "name": "Trapping"
+    },
+    {
+      "id": "outdoors",
+      "name": "Outdoors"
+    }
+  ],
+  "activities": [
+    {
+      "id": "hunting.deer-stand",
+      "name": "Deer stand",
+      "category": "hunting",
+      "old_ids": [],
+      "onboarding": true,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "hunting.waterfowl",
+      "name": "Waterfowl",
+      "category": "hunting",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "SATELLITE"
+    },
+    {
+      "id": "hunting.upland",
+      "name": "Upland bird",
+      "category": "hunting",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "hunting.turkey",
+      "name": "Turkey",
+      "category": "hunting",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "hunting.small-game",
+      "name": "Small game",
+      "category": "hunting",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "fishing.open-water",
+      "name": "Open-water fishing",
+      "category": "fishing",
+      "old_ids": [],
+      "onboarding": true,
+      "track": true,
+      "default_layer_mode": "SATELLITE"
+    },
+    {
+      "id": "fishing.ice",
+      "name": "Ice fishing",
+      "category": "fishing",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "SATELLITE"
+    },
+    {
+      "id": "fishing.stream",
+      "name": "Stream fishing",
+      "category": "fishing",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "scouting.scout",
+      "name": "Scout",
+      "category": "scouting",
+      "old_ids": [],
+      "onboarding": true,
+      "track": true,
+      "default_layer_mode": "SATELLITE"
+    },
+    {
+      "id": "trapping.trap-line",
+      "name": "Trap line",
+      "category": "trapping",
+      "old_ids": [],
+      "onboarding": true,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "outdoors.hike",
+      "name": "Hike",
+      "category": "outdoors",
+      "old_ids": [],
+      "onboarding": true,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    },
+    {
+      "id": "outdoors.camp",
+      "name": "Camp",
+      "category": "outdoors",
+      "old_ids": [],
+      "onboarding": false,
+      "track": true,
+      "default_layer_mode": "TOPO"
+    }
+  ]
+}
