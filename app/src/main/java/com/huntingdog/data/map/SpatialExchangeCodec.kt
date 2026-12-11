@@ -4,6 +4,7 @@
 package com.huntingdog.data.map
 
 import com.huntingdog.core.map.GeoCoordinate
+import com.huntingdog.core.mesh.SyncFlagCarrier
 import com.huntingdog.data.vault.*
 import java.io.StringReader
 import java.time.Instant
@@ -26,6 +27,17 @@ object SpatialExchangeCodec {
     private const val KML_NS = "http://www.opengis.net/kml/2.2"
     private const val HD_NS = "urn:huntingdog:spatial:1"
 
+    // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
+    // ideas-only) rides GeoJSON as a Feature-level "sync" member, NOT
+    // inside "properties": properties decode as a whole VaultPin /
+    // BreadcrumbTrack and the default Json rejects unknown keys, so a
+    // "sync" key there would break import of our own exports. GPX/KML
+    // do NOT carry sync position in this PR (their embedded JSON has the
+    // same strict-decode constraint); imports from those formats start
+    // ahead-of-mesh like any other import. Export never emits a pin or
+    // track with a deletion staged by sync (see permitted() /
+    // permittedTracks()): the staged deletion itself travels via the
+    // delta journal, not file export.
     fun exportGeoJson(pins: List<VaultPin>, includePrivateVault: Boolean = false, tracks: List<BreadcrumbTrack> = emptyList()): String {
         require(pins.size + tracks.size <= MAX_ITEMS)
         validateIds(pins, tracks)
@@ -37,17 +49,19 @@ object SpatialExchangeCodec {
                     add(buildJsonObject {
                         put("type", "Feature")
                         put("properties", Json.encodeToJsonElement(pin))
+                        put("sync", syncJson(pin))
                         put("geometry", buildJsonObject {
                             put("type", "Point")
                             put("coordinates", coordinate(pin.lon, pin.lat, pin.altitudeM))
                         })
                     })
                 }
-                tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+                permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                     validateTrack(track)
                     add(buildJsonObject {
                         put("type", "Feature")
                         put("properties", Json.encodeToJsonElement(track))
+                        put("sync", syncJson(track))
                         put("geometry", buildJsonObject {
                             put("type", "LineString")
                             put("coordinates", buildJsonArray { track.points.forEach { add(coordinate(it.lon, it.lat, it.altitudeM)) } })
@@ -81,7 +95,9 @@ object SpatialExchangeCodec {
                         Json.decodeFromJsonElement<VaultPin>(props)
                     } else VaultPin(id, PinType.TRAIL_MARKER, props["name"]?.jsonPrimitive?.content ?: "Imported waypoint",
                         point.lat, point.lon, createdAtUtc = 0, updatedAtUtc = 0)
-                    pins += VaultPolicy.forStorage(pin.copy(lat = point.lat, lon = point.lon, altitudeM = point.altitudeM))
+                    val stored = VaultPolicy.forStorage(pin.copy(lat = point.lat, lon = point.lon, altitudeM = point.altitudeM))
+                    applyImportedSync(stored, feature["sync"]?.jsonObject)
+                    pins += stored
                 }
                 "LineString" -> {
                     require(coordinates.size in 2..MAX_ITEMS)
@@ -90,6 +106,7 @@ object SpatialExchangeCodec {
                         else BreadcrumbTrack(id, props["name"]?.jsonPrimitive?.content ?: "Imported track", points, 0)
                     require(track.points.size == points.size)
                     val merged = track.copy(points = points.mapIndexed { i, p -> p.copy(atUtc = track.points[i].atUtc) })
+                    applyImportedSync(merged, feature["sync"]?.jsonObject)
                     validateTrack(merged)
                     tracks += merged
                 }
@@ -111,7 +128,7 @@ object SpatialExchangeCodec {
                 append("<name>${xml(pin.title)}</name><desc>${xml(pin.notes)}</desc>")
                 append("<extensions><hd:data>${xml(Json.encodeToString(pin))}</hd:data></extensions></wpt>")
             }
-            tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+            permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                 validateTrack(track)
                 append("<trk><name>${xml(track.name)}</name><extensions><hd:data>${xml(Json.encodeToString(track))}</hd:data></extensions><trkseg>")
                 track.points.forEach {
@@ -219,7 +236,7 @@ object SpatialExchangeCodec {
             exportedPins.filter { it.groupId == null || it.groupId !in groupsById }.sortedBy { it.id }.forEach { pin ->
                 append(kmlPlacemark(pin))
             }
-            tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+            permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                 validateTrack(track)
                 append("<Placemark><name>${xml(track.name)}</name>")
                 append("""<ExtendedData><Data name="huntingdog"><value>${xml(Json.encodeToString(track))}</value></Data></ExtendedData>""")
@@ -327,8 +344,41 @@ object SpatialExchangeCodec {
         }
     }
 
+    // UCC sync (REA pass 2, pattern 8H): a pin with a deletion staged by
+    // sync stays in the vault but never leaves the device again — the
+    // staged deletion itself travels via the delta journal, not file
+    // export. Filtering here (not in VaultPolicy.meshExport) keeps the
+    // rule on the exchange boundary, where leaving the device happens.
     private fun permitted(pins: List<VaultPin>, unlocked: Boolean): List<VaultPin> =
-        (if (unlocked) pins else VaultPolicy.meshExport(pins)).map(VaultPolicy::forStorage)
+        (if (unlocked) pins else VaultPolicy.meshExport(pins)).map(VaultPolicy::forStorage).filter { !it.isDeleted }
+
+    // Same staged-deletion rule for tracks (routes).
+    private fun permittedTracks(tracks: List<BreadcrumbTrack>, unlocked: Boolean): List<BreadcrumbTrack> =
+        tracks.filter { (unlocked || it.visibility != PinVisibility.PRIVATE_VAULT) && !it.isDeleted }
+
+    // The Feature-level "sync" member for GeoJSON export (see the note on
+    // exportGeoJson): the four sync-position flags, with
+    // lastUpdatedOnServer omitted when no peer has confirmed the object.
+    private fun syncJson(carrier: SyncFlagCarrier): JsonObject = buildJsonObject {
+        put("isOnServer", carrier.isOnServer)
+        put("isAheadOfServer", carrier.isAheadOfServer)
+        put("isDeleted", carrier.isDeleted)
+        carrier.lastUpdatedOnServer?.let { put("lastUpdatedOnServer", it) }
+    }
+
+    // Import never trusts foreign sync position: an imported pin or track
+    // exists only on this device until a mesh peer confirms it, so it is
+    // ahead-of-mesh and not on any peer — whatever the file claims. A
+    // foreign isDeleted must never delete local content: staged deletions
+    // travel via the delta journal, not file import. Only
+    // lastUpdatedOnServer is carried over, as the last peer-confirmed
+    // update timestamp the exporter knew.
+    private fun applyImportedSync(carrier: SyncFlagCarrier, sync: JsonObject?) {
+        carrier.isOnServer = false
+        carrier.isAheadOfServer = true
+        carrier.isDeleted = false
+        carrier.lastUpdatedOnServer = sync?.get("lastUpdatedOnServer")?.jsonPrimitive?.longOrNull
+    }
 
     private fun coordinate(lon: Double, lat: Double, altitude: Double?) = buildJsonArray {
         add(lon); add(lat); altitude?.let { add(it) }

@@ -33,7 +33,7 @@ class VaultPolicyTest(private val type: PinType, private val visibility: PinVisi
     // Plan D, A-P2-15: a tombstoned pin never leaves the device, whatever its
     // type and visibility were before deletion.
     @Test fun meshBoundaryExcludesDeletedPins() {
-        val deleted = pin().copy(visibility = PinVisibility.TRUSTED_MESH, deleted = true)
+        val deleted = pin().copy(visibility = PinVisibility.TRUSTED_MESH, deletedFlag = true)
         assertTrue(VaultPolicy.meshExport(listOf(deleted)).isEmpty())
     }
 

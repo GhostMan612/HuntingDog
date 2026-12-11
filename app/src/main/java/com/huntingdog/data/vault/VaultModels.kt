@@ -13,6 +13,8 @@ import androidx.room.TypeConverter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.huntingdog.core.mesh.SyncFlagCarrier
+import com.huntingdog.core.mesh.copySyncFlagsFrom
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
 
@@ -49,9 +51,9 @@ data class VaultPin(
      * CRDT-scope decision (A-P2-16). Until then one-shot shares never
      * delete on the peer.
      */
-    @ColumnInfo(name = "deleted") val deleted: Boolean = false,
+    @ColumnInfo(name = "deleted") val deletedFlag: Boolean = false,
     @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null
-) {
+) : SyncFlagCarrier {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
     // @Ignore, declared in the class body (NOT the constructor): Room's
     // KSP processor rejects @Ignore constructor parameters ("param ...
@@ -65,6 +67,23 @@ data class VaultPin(
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
+
+    // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
+    // ideas-only). Same @Ignore body-var precedent as groupId above:
+    // Room does not persist these, kotlinx does not serialize them, and
+    // copy() does not carry them — re-apply with copySyncFlagsFrom()
+    // after every copy(). The sync peer is the mesh, not a server:
+    // isOnServer means a mesh peer has confirmed the pin, isAheadOfServer
+    // means this device holds a newer version than any peer has confirmed,
+    // isDeleted means deletion STAGED by sync (retained in the vault until
+    // a peer confirms; staging never deletes), lastUpdatedOnServer is the
+    // last peer-confirmed update timestamp. Persisting sync position needs
+    // a Room migration plus a regenerated app/schemas/... JSON — follow-up.
+    // Do not remove @Ignore without landing that migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -92,7 +111,17 @@ data class PinGroup(
     val colorArgb: Int? = null,
     val createdAtUtc: Long,
     val updatedAtUtc: Long
-)
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Body vars, not constructor properties, so
+    // kotlinx does not serialize them and copy() does not carry them —
+    // re-apply with copySyncFlagsFrom() after every copy(). Not a Room
+    // entity, so no @Ignore is needed here.
+    override var isOnServer: Boolean = false
+    override var isAheadOfServer: Boolean = false
+    override var isDeleted: Boolean = false
+    override var lastUpdatedOnServer: Long? = null
+}
 
 object PinGroupPolicy {
     const val MAX_NAME_CHARS = 256
@@ -124,10 +153,10 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }
+        return pin.copy().also { it.groupId = group.id }.copySyncFlagsFrom(pin)
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }.copySyncFlagsFrom(pin)
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
@@ -216,7 +245,17 @@ data class BreadcrumbTrack(
     @ColumnInfo(name = "started_at_utc") val startedAtUtc: Long,
     @ColumnInfo(name = "ended_at_utc") val endedAtUtc: Long? = null,
     val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT
-)
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Same @Ignore body-var precedent: Room does
+    // not persist these, kotlinx does not serialize them, copy() does not
+    // carry them — re-apply with copySyncFlagsFrom() after every copy().
+    // Do not remove @Ignore without landing the Room migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
+}
 
 class VaultConverters {
     @TypeConverter fun trackPoints(value: String): List<TrackPoint> = Json.decodeFromString(value)
@@ -248,13 +287,13 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }.copySyncFlagsFrom(pin)
         } else pin
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
         // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
-        !it.deleted && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+        !it.deletedFlag && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
     }
 }
 
