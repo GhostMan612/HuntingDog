@@ -1,9 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- App theme (unchanged from main). -->
     <style name="Theme.HuntingDog" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_hound</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_background</item>
+    </style>
+    <!-- P6 layers 1+2: the launch theme on API 31+. Inherits Theme.SplashScreen
+         (androidx.core.splashscreen) so the system splash uses the branded
+         icon; windowBackground is the static startup image (layer 1), and
+         windowSplashScreenBrandingImage is the title art at the bottom. -->
+    <style name="Theme.HuntingDog.Launch" parent="Theme.SplashScreen">
+        <item name="android:windowBackground">@drawable/bg_launch</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_hound</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_background</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/bg_splash_title_night</item>
+    </style>
+    <!-- P6 layers 1+2, red-light variant: red-on-dark throughout. Selected in
+         MainActivity.onCreate from the stored red-light preference, before
+         super.onCreate(). -->
+    <style name="Theme.HuntingDog.Launch.Red" parent="Theme.SplashScreen">
+        <item name="android:windowBackground">@drawable/bg_launch_red</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_background_red</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_hound_red</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_background_red</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/bg_splash_title_night</item>
     </style>
 </resources>

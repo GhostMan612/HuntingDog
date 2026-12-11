@@ -6,6 +6,7 @@ package com.huntingdog.ui.map
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.opengl.EGL14
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,12 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.*
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
+import kotlin.math.roundToInt
+
+// A-P3-22: bottom-sheet camera padding, in dp. The sheet height is not
+// measurable from the canvas; 320 dp is the documented default — tune if the
+// pin sheet grows.
+private const val SHEET_PADDING_DP = 320
 
 object MapGlSupport {
     fun available(context: Context): Boolean {
@@ -65,7 +72,10 @@ fun NativeMapCanvas(
     guidanceTarget: GeoCoordinate? = null,
     centerSignal: Long = 0L,
     northUpSignal: Long = 0L,
-    allowLiveTiles: Boolean = true
+    allowLiveTiles: Boolean = true,
+    // A-P3-22: true while any bottom sheet is open, so the camera focal point
+    // moves up and a selected pin does not sit under the sheet.
+    sheetOpen: Boolean = false
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -118,7 +128,13 @@ fun NativeMapCanvas(
             ready.uiSettings.isLogoEnabled = false
             ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }
             ready.addOnMapClickListener { point ->
-                val hit = ready.queryRenderedFeatures(ready.projection.toScreenLocation(point), "tactical-pins").firstOrNull()
+                // A-P3-21: 48 dp touch slop — query a box around the tap, not
+                // the exact point. Glove/field taps on the 8 dp pin circles
+                // missed with exact-point hit-testing.
+                val screen = ready.projection.toScreenLocation(point)
+                val slop = 24f * context.resources.displayMetrics.density
+                val box = RectF(screen.x - slop, screen.y - slop, screen.x + slop, screen.y + slop)
+                val hit = ready.queryRenderedFeatures(box, "tactical-pins").firstOrNull()
                 hit?.getStringProperty("id")?.let(select)
                 hit != null
             }
@@ -134,9 +150,20 @@ fun NativeMapCanvas(
     LaunchedEffect(map, styleJson) {
         loaded = null
         map?.setStyle(Style.Builder().fromJson(styleJson)) { style ->
-            PinType.entries.forEach { type ->
-                val bitmap = BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))
-                if (bitmap != null) style.addImage(PinIconCatalog.symbolImageId(type), bitmap)
+            // Glyph-per-layer pin symbols (REA 1C, Meshtastic ideas-only):
+            // one SymbolLayer per distinct glyph, ids derived from the
+            // glyph's code points so they stay id-safe. Built-in pin types
+            // keep their bundled drawables — the drawable is registered
+            // under the glyph's image id, so the rendered pin is unchanged;
+            // arbitrary (mesh-supplied) glyphs are rasterized on demand in
+            // the pins effect below.
+            MapGlyphRegistry.defaultGlyphsByType().forEach { (type, glyph) ->
+                val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
+                if (style.getImage(imageId) == null) {
+                    BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))?.let {
+                        style.addImage(imageId, it)
+                    }
+                }
             }
             BitmapFactory.decodeResource(context.resources, R.drawable.ic_pin_drone)?.let {
                 style.addImage("recon-drone", it)
@@ -161,8 +188,14 @@ fun NativeMapCanvas(
                 circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
             style.addLayer(LineLayer("recon-path-line", "recon-path").withProperties(
                 lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(3f)))
-            style.addLayer(SymbolLayer("tactical-pin-symbols", "vault-pins").withProperties(
-                iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            // One SymbolLayer per glyph, in deterministic code-point order,
+            // each filtered to the features carrying that glyph. MapLibre
+            // binds one image per layer, so the glyphs are grouped.
+            GlyphLayerPlan.plan(MapGlyphLayer.TACTICAL_PINS, MapGlyphRegistry.defaultGlyphs()).forEach { spec ->
+                style.addLayer(SymbolLayer(spec.layerId, spec.sourceId).withProperties(
+                    iconImage(spec.imageId), iconSize(0.16f), iconAllowOverlap(true))
+                    .withFilter(Expression.eq(Expression.get("glyph"), Expression.literal(spec.glyph))))
+            }
             style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             style.addLayer(CircleLayer("location-accuracy", "user-location").withProperties(
@@ -193,7 +226,7 @@ fun NativeMapCanvas(
                 TrapState.OK -> "#66BB6A"; TrapState.DUE_SOON -> "#FFB300"; TrapState.OVERDUE -> "#EF5350"
             } else "#90CAF9"
             feature(point(pin.lat, pin.lon), buildJsonObject {
-                put("id", pin.id); put("color", color); put("icon", PinIconCatalog.symbolImageId(pin.type))
+                put("id", pin.id); put("color", color); put("glyph", MapGlyphRegistry.glyphForPin(pin))
             })
         }))
         style.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(collection(lands.map {
@@ -208,6 +241,25 @@ fun NativeMapCanvas(
         val stand = pins.firstOrNull { it.id == activeStandId && it.type == PinType.STAND_BLIND }
         style.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(
             if (stand != null && wind != null && wind.isFinite()) WindConeGeometry.geoJson(stand.lat, stand.lon, wind) else collection(emptyList()))
+        // Arbitrary (mesh-supplied) glyphs: rasterize each new glyph into a
+        // style image and add one SymbolLayer per glyph, the same shape as
+        // the defaults above. Guarded by getImage/getLayer so re-runs are
+        // no-ops; the style-load effect re-adds the defaults on style
+        // change and this effect re-runs on `loaded`, so dynamic layers
+        // come back with them.
+        val dynamicGlyphs = pins.map { MapGlyphRegistry.glyphForPin(it) }.toSet() - MapGlyphRegistry.defaultGlyphs()
+        dynamicGlyphs.forEach { glyph ->
+            val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
+            if (style.getImage(imageId) == null) {
+                style.addImage(imageId, GlyphRasterizer.rasterize(glyph))
+            }
+            val spec = GlyphLayerPlan.specFor(MapGlyphLayer.TACTICAL_PINS, glyph)
+            if (style.getLayer(spec.layerId) == null) {
+                style.addLayer(SymbolLayer(spec.layerId, spec.sourceId).withProperties(
+                    iconImage(spec.imageId), iconSize(0.16f), iconAllowOverlap(true))
+                    .withFilter(Expression.eq(Expression.get("glyph"), Expression.literal(glyph))))
+            }
+        }
     }
     LaunchedEffect(loaded, reconWaypoints, reconHome) {
         val style = loaded ?: return@LaunchedEffect
@@ -286,6 +338,15 @@ fun NativeMapCanvas(
         style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
+    // A-P3-22: camera padding for the bottom sheet. When a sheet is open the
+    // camera focal point moves up so a selected pin (or the user location)
+    // does not sit under the sheet; when no sheet is open the padding is 0
+    // and behaviour is unchanged.
+    LaunchedEffect(map, sheetOpen) {
+        val readyMap = map ?: return@LaunchedEffect
+        val bottomPx = if (sheetOpen) (SHEET_PADDING_DP * context.resources.displayMetrics.density).roundToInt() else 0
+        readyMap.setPadding(0, 0, 0, bottomPx)
+    }
     LaunchedEffect(map, northUpSignal) {
         val readyMap = map ?: return@LaunchedEffect
         if (northUpSignal > 0 && northUpSignal != lastNorthUpSignal) {
