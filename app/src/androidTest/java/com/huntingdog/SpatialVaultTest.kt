@@ -140,6 +140,9 @@ class SpatialVaultTest {
             db.dao().insertPin(pin("retained"))
             db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
             db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
+            // The forge opens a current (v8) DB: columns added after v4 must
+            // also go, or the replay hits "duplicate column" at their ADD.
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN geofence_json")
             db.openHelper.writableDatabase.execSQL("PRAGMA user_version=4")
             db.openHelper.writableDatabase.execSQL(
                 "UPDATE room_master_table SET identity_hash='03d9e36633e15ae02bfac5336668da85' WHERE id=42"
