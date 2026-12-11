@@ -85,4 +85,13 @@ class AcceptFixTest {
         // 11 m in 60 s = 0.18 m/s — a genuine slow walk, not a spike.
         assertTrue(acceptFix(origin, northOfOrigin(11.0, elapsedRealtimeNanos = 61_000_000_000L)))
     }
+
+    @Test fun coarseCeilingAcceptsNetworkAccuracy() {
+        // P3-j: the coarse (network-provider) path uses the 500 m ceiling;
+        // the default 25 m gate still rejects the same fix.
+        val coarse = origin.copy(accuracyMeters = 200f)
+        assertFalse(acceptFix(null, coarse))
+        assertTrue(acceptFix(null, coarse, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS))
+        assertFalse(acceptFix(null, origin.copy(accuracyMeters = 501f), ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS))
+    }
 }

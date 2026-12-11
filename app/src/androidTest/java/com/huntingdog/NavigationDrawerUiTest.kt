@@ -18,6 +18,7 @@ class NavigationDrawerUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun fourTabsReachableInOrderAndSettingsDrawerOpensAndCloses() {
+        compose.waitForAppContent()
         for (tab in listOf("Map", "Atlas", "Survival", "Vault")) {
             compose.onNodeWithText(tab).performClick()
             compose.onNodeWithText("Hunting Dog • $tab").assertIsDisplayed()
