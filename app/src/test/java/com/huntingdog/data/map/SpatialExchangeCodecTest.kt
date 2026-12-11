@@ -124,6 +124,46 @@ class SpatialExchangeCodecTest {
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<!DOCTYPE gpx [<!ENTITY x SYSTEM "file:///secret">]><gpx/>""") }
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<gpx version="1.0"/>""") }
     }
+    @Test fun geoJsonSyncFlagsRoundTrip() {
+        val pin = pin().also { it.isAheadOfServer = true; it.lastUpdatedOnServer = 123L }
+        val track = track().also { it.isAheadOfServer = true; it.lastUpdatedOnServer = 456L }
+        val parsed = SpatialExchangeCodec.importGeoJson(
+            SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track)))
+        val importedPin = parsed.pins.single()
+        assertTrue(importedPin.isAheadOfServer)
+        assertFalse(importedPin.isOnServer)
+        assertFalse(importedPin.isDeleted)
+        assertEquals(123L, importedPin.lastUpdatedOnServer)
+        val importedTrack = parsed.tracks.single()
+        assertTrue(importedTrack.isAheadOfServer)
+        assertFalse(importedTrack.isOnServer)
+        assertFalse(importedTrack.isDeleted)
+        assertEquals(456L, importedTrack.lastUpdatedOnServer)
+    }
+    @Test fun geoJsonImportNeverTrustsForeignSyncPosition() {
+        // A foreign file claims the pin is on a server and deleted. Both
+        // claims are ignored: the import exists only on this device until
+        // a mesh peer confirms it, and deletions travel via the delta
+        // journal, not file import. Only lastUpdatedOnServer carries over.
+        val json = """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"x","type":"CAMP","title":"Foreign","lat":45.0,"lon":-93.0,"createdAtUtc":1,"updatedAtUtc":2},"geometry":{"type":"Point","coordinates":[-93,45]},"sync":{"isOnServer":true,"isAheadOfServer":false,"isDeleted":true,"lastUpdatedOnServer":999}}]}"""
+        val imported = SpatialExchangeCodec.importGeoJson(json).pins.single()
+        assertFalse(imported.isOnServer)
+        assertTrue(imported.isAheadOfServer)
+        assertFalse(imported.isDeleted)
+        assertEquals(999L, imported.lastUpdatedOnServer)
+    }
+    @Test fun stagedDeletedPinsAndTracksNeverExport() {
+        val pin = pin().also { it.isDeleted = true }
+        val track = track().also { it.isDeleted = true }
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGpx(SpatialExchangeCodec.exportGpx(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGpx(SpatialExchangeCodec.exportGpx(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        assertTrue(SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        // Even an explicit local unlock does not export a staged deletion.
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), true, listOf(track))).pins.isEmpty())
+    }
     @Test fun duplicateIdsAndUnsupportedGeometryFail() {
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.exportGeoJson(listOf(pin(), pin())) }
         assertThrows(IllegalArgumentException::class.java) {
