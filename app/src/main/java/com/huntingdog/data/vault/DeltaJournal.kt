@@ -234,7 +234,7 @@ class VaultDeltaFeatureStore(private val dao: VaultDao) : DeltaFeatureStore {
     }
 
     override suspend fun delete(layerId: String, localPk: String) = when (layerId) {
-        LAYER_PINS -> dao.deletePin(localPk)
+        LAYER_PINS -> dao.deletePin(localPk, System.currentTimeMillis())
         LAYER_TRACKS -> dao.deleteTrack(localPk)
         else -> throw IllegalArgumentException("Unknown delta layer: $layerId")
     }

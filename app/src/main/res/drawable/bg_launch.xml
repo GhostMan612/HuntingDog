@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cyberdeck theme pack (P6, layer 1): the launch window background.
+     The existing night title art, centred, over the dark splash colour —
+     so a cold start never shows a flat colour. The art is drawn at
+     intrinsic size (no distortion); the solid behind it fills the rest. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+    <item>
+        <bitmap
+            android:src="@drawable/bg_splash_title_night"
+            android:gravity="center" />
+    </item>
+</layer-list>

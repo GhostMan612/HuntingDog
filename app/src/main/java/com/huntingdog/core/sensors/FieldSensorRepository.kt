@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
@@ -23,6 +24,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -50,10 +52,13 @@ internal fun deriveGnssState(
     hasLocation: Boolean,
     fresh: Boolean
 ): String = when {
-    !fine && !coarse -> "PERMISSION_REQUIRED"
-    !fine -> "COARSE_ONLY"
+    // A-P3-9: provider state is evaluated before the permission tier. The old
+    // order reported coarse-only + GPS disabled as COARSE_ONLY rather than
+    // DISABLED/NO_GPS_PROVIDER — a diagnostic mislabel.
     !hasGps -> "NO_GPS_PROVIDER"
     !gpsEnabled -> "DISABLED"
+    !fine && !coarse -> "PERMISSION_REQUIRED"
+    !fine -> "COARSE_ONLY"
     !hasLocation -> "SEARCHING"
     !fresh -> "STALE"
     else -> "FIX"
@@ -74,6 +79,10 @@ internal data class FixSample(
 internal const val ACCEPT_FIX_MAX_ACCURACY_METERS = 25f
 internal const val ACCEPT_FIX_MIN_DISTANCE_METERS = 5.0
 internal const val ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND = 55.0
+// P3-j: the accuracy ceiling for a coarse (network-provider) fix. Network
+// fixes are far less accurate than GPS; 500 m keeps them usable for the map
+// and telemetry while the distance/speed plausibility gates still apply.
+internal const val ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS = 500f
 
 internal fun haversineDistanceMeters(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): Double {
     val earthRadiusMeters = 6_371_000.0
@@ -84,11 +93,11 @@ internal fun haversineDistanceMeters(fromLat: Double, fromLon: Double, toLat: Do
     return 2 * earthRadiusMeters * asin(sqrt(a.coerceIn(0.0, 1.0)))
 }
 
-internal fun acceptFix(previous: FixSample?, candidate: FixSample): Boolean {
+internal fun acceptFix(previous: FixSample?, candidate: FixSample, maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS): Boolean {
     if (!candidate.latitude.isFinite() || candidate.latitude !in -90.0..90.0 ||
         !candidate.longitude.isFinite() || candidate.longitude !in -180.0..180.0) return false
     val accuracy = candidate.accuracyMeters ?: return false
-    if (!accuracy.isFinite() || accuracy > ACCEPT_FIX_MAX_ACCURACY_METERS) return false
+    if (!accuracy.isFinite() || accuracy > maxAccuracyMeters) return false
     val prev = previous ?: return true
     val dtSeconds = (candidate.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1_000_000_000.0
     if (dtSeconds <= 0.0) return false
@@ -96,6 +105,20 @@ internal fun acceptFix(previous: FixSample?, candidate: FixSample): Boolean {
     if (distanceMeters < ACCEPT_FIX_MIN_DISTANCE_METERS) return false
     if (distanceMeters / dtSeconds > ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND) return false
     return true
+}
+
+// A-P3-37: the book's circular EMA. Heading is an angle — naive linear
+// averaging of 359° and 1° snaps to 180°. Average on the unit circle (atan2
+// of the blended sin/cos) so the wrap is handled; the wind-cone bearing
+// inherits the smoothed heading instead of the jitter.
+internal const val HEADING_EMA_ALPHA = 0.2
+
+internal fun circularEmaHeading(previous: Double?, degrees: Double, alpha: Double = HEADING_EMA_ALPHA): Double {
+    val current = (degrees + 360) % 360
+    val prev = previous ?: return current
+    val s = (1 - alpha) * sin(Math.toRadians(prev)) + alpha * sin(Math.toRadians(current))
+    val c = (1 - alpha) * cos(Math.toRadians(prev)) + alpha * cos(Math.toRadians(current))
+    return (Math.toDegrees(atan2(s, c)) + 360) % 360
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -200,7 +223,8 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             if (SensorManager.remapCoordinateSystem(matrix, axes.first, axes.second, remapped)) {
                 val radians = SensorManager.getOrientation(remapped, FloatArray(3))[0]
                 val degrees = Math.toDegrees(radians.toDouble())
-                if (degrees.isFinite()) heading = (degrees + 360) % 360
+                // A-P3-37: circular EMA, not the raw per-event heading.
+                if (degrees.isFinite()) heading = circularEmaHeading(heading, degrees)
             }
         }
         val listener = object : SensorEventListener {
@@ -241,8 +265,12 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             override fun onLocationChanged(location: Location) {
                 @Suppress("DEPRECATION")
                 val mock = if (Build.VERSION.SDK_INT >= 31) location.isMock else location.isFromMockProvider
+                // P3-j: a coarse-only grant never yielded a fix — only GPS was
+                // requested and the listener filtered to GPS_PROVIDER. Accept
+                // the network provider too when there is no fine grant.
+                val coarseFix = !fine && coarse && location.provider == LocationManager.NETWORK_PROVIDER
                 if (!mock && location.elapsedRealtimeNanos >= sessionStartedNanos &&
-                    location.provider == LocationManager.GPS_PROVIDER && location.latitude.isFinite() &&
+                    (location.provider == LocationManager.GPS_PROVIDER || coarseFix) && location.latitude.isFinite() &&
                     location.latitude in -90.0..90.0 && location.longitude.isFinite() && location.longitude in -180.0..180.0) {
                     val sample = FixSample(
                         location.latitude, location.longitude,
@@ -251,7 +279,13 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                     )
                     // A-P2-14: reject spike / jitter / implausible fixes here, before
                     // they can become the coordinates an SOS pack carries.
-                    if (acceptFix(lastAcceptedFix, sample)) {
+                    // P3-j: network fixes use the coarse accuracy ceiling; the
+                    // distance/speed plausibility gates still apply. A coarse
+                    // fix can never enter an SOS pack: createMeshSos requires
+                    // gnssState FIX, which a coarse-only grant cannot reach.
+                    val accepted = if (coarseFix) acceptFix(lastAcceptedFix, sample, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS)
+                        else acceptFix(lastAcceptedFix, sample)
+                    if (accepted) {
                         lastAcceptedFix = sample
                         fix = Location(location)
                         publish(true)
@@ -261,6 +295,10 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             override fun onProviderEnabled(provider: String) { publish(true) }
             override fun onProviderDisabled(provider: String) {
                 if (provider == LocationManager.GPS_PROVIDER) { fix = null; lastAcceptedFix = null; satellites = 0 }
+                // P3-j: same for a coarse (network) fix when its provider dies.
+                if (provider == LocationManager.NETWORK_PROVIDER && fix?.provider == LocationManager.NETWORK_PROVIDER) {
+                    fix = null; lastAcceptedFix = null
+                }
                 publish(true)
             }
             @Deprecated("Legacy location callback")
@@ -283,6 +321,14 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                     locationRegistered = true
                     gnssRegistered = locations.registerGnssStatusCallback(gnss, handler)
                 } catch (_: SecurityException) { }
+            } else if (coarse) {
+                // P3-j: a coarse-only grant never yielded a fix — only GPS was
+                // requested. Request the network provider so a coarse grant
+                // produces a (coarse) fix for the map and telemetry.
+                try {
+                    locations.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, locationListener, Looper.getMainLooper())
+                    locationRegistered = true
+                } catch (_: SecurityException) { }
             }
             registrationsMutable.value = SensorRegistrations(true, registeredSensors, locationRegistered, gnssRegistered)
             publish(true)
@@ -298,13 +344,24 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             awaitClose {
                 ticker.cancel()
                 sensors.unregisterListener(listener)
-                if (locationRegistered) runCatching { locations.removeUpdates(locationListener) }
+                if (locationRegistered) {
+                    // P3-i: the old code swallowed removeUpdates failures in
+                    // runCatching, so a listener that was never removed was
+                    // invisible. Log the failure instead.
+                    runCatching { locations.removeUpdates(locationListener) }
+                        .onFailure { Log.w("FieldSensors", "removeUpdates failed during sensor stop", it) }
+                }
                 if (gnssRegistered) runCatching { locations.unregisterGnssStatusCallback(gnss) }
                 registrationsMutable.value = SensorRegistrations()
             }
         } finally {
             sensors.unregisterListener(listener)
-            if (locationRegistered) runCatching { locations.removeUpdates(locationListener) }
+            if (locationRegistered) {
+                // P3-i: see awaitClose above — a failed removeUpdates must not
+                // be silent.
+                runCatching { locations.removeUpdates(locationListener) }
+                    .onFailure { Log.w("FieldSensors", "removeUpdates failed during sensor stop", it) }
+            }
             if (gnssRegistered) runCatching { locations.unregisterGnssStatusCallback(gnss) }
             registrationsMutable.value = SensorRegistrations()
         }

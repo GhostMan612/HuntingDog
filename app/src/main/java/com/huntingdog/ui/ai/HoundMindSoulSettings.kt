@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +55,7 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                     Text("Stored GGUF models (removal is always available)", style = MaterialTheme.typography.titleMedium)
                     state.models.forEach { spec ->
                         Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
-                        TextButton(enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
                     }
                 }
             } else {
@@ -64,7 +66,7 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 OutlinedTextField(soul, { soul = it.take(65_536) }, label = { Text("soul.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(intent, { intent = it.take(65_536) }, label = { Text("intent.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(memory, { memory = it.take(65_536) }, label = { Text("memory.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
-                Button(enabled = state.ready && !state.busy, onClick = {
+                CyberdeckButton(enabled = state.ready && !state.busy, onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     model.applyHoundPersona(PersonaStack(soul, intent, memory))
                 }) {
@@ -92,26 +94,26 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 OutlinedTextField(sha, { sha = it }, label = { Text("Expected SHA-256") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                 OutlinedTextField(size, { size = it }, label = { Text("Expected model bytes") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                 val valid = sha.matches(Regex("[a-f0-9]{64}")) && (size.toLongOrNull() ?: 0) >= 8
-                Button(enabled = valid && !state.busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import local GGUF") }
+                CyberdeckButton(enabled = valid && !state.busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import local GGUF") }
                 OutlinedTextField(address, { address = it }, label = { Text("Publisher HTTPS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                 OutlinedTextField(weightLicense, { weightLicense = it }, label = { Text("Weight licence") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = commercialOk, onCheckedChange = { commercialOk = it }, enabled = !state.busy)
                     Text("This licence permits commercial use")
                 }
-                Button(enabled = valid && address.isNotBlank() && weightLicense.isNotBlank() && !state.busy,
+                CyberdeckButton(enabled = valid && address.isNotBlank() && weightLicense.isNotBlank() && !state.busy,
                     onClick = { model.downloadHoundModel(address, sha, size, weightLicense.trim(), commercialOk) }) { Text("Download verified GGUF") }
                 state.transfer?.let { Text("Received ${it.receivedBytes} / ${it.contentLength ?: "unknown Content-Length"} bytes") }
                 state.models.forEach { spec ->
                     Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
                     if (state.loadedModel == spec.filename) {
                         Text("Loaded • GGUF native tokenizer")
-                        TextButton(enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
                     } else {
                         Text("Not loaded • Offline UTF-8 byte tokenizer")
-                        TextButton(enabled = !state.busy, onClick = { model.loadHoundModel(spec) }) { Text("Load model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadHoundModel(spec) }) { Text("Load model") }
                     }
-                    TextButton(enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
                 }
                 Text(state.message)
             }
@@ -121,8 +123,8 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
         AlertDialog(onDismissRequest = { removal = null },
             title = { Text("Remove verified model?") },
             text = { Text("Remove ${spec.tier} weights from this app. Persona and encrypted vault data are not removed.") },
-            confirmButton = { TextButton(onClick = { model.removeHoundModel(spec); removal = null }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } })
+            confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.removeHoundModel(spec); removal = null }) { Text("Remove") } },
+            dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { removal = null }) { Text("Cancel") } })
     }
 }
 
@@ -166,12 +168,12 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
     when {
         state.sharedFolderName == null && !state.sharedGrantLost -> {
             Text("Your Sovereign apps share one model folder — Documents/$SHARED_GGUF_FOLDER_NAME — so you download each model once. In the picker, pick Documents and we'll create or adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it.")
-            Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder") }
+            CyberdeckButton(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder") }
             Text("Without a shared folder there is nowhere to load a shared model from. Models are never downloaded into this app privately.")
         }
         state.sharedGrantLost -> {
             Text("Access to the shared model folder was revoked (or app data was cleared). Pick Documents again and we'll re-adopt the hidden $SHARED_GGUF_FOLDER_NAME folder inside it. Models are never downloaded into this app privately.")
-            Button(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder again") }
+            CyberdeckButton(enabled = !state.busy, onClick = { folderPicker.launch(null) }) { Text("Choose shared folder again") }
         }
         else -> {
             Text("Shared folder: ${state.sharedFolderName} / $SHARED_GGUF_FOLDER_NAME")
@@ -193,33 +195,33 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                         status == SharedVerificationState.UNRECOGNIZED -> Text("Unrecognized file: listed only, never suggested or loaded.")
                         state.sharedLoadedModel == info.file -> {
                             Text("Loaded from the shared folder • GGUF native tokenizer")
-                            TextButton(enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
                         }
                         status == SharedVerificationState.FAILED -> {
                             Text("Failed verification — will not load")
-                            TextButton(enabled = !state.busy, onClick = { deleteTarget = info.file }) { Text("Delete file") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { deleteTarget = info.file }) { Text("Delete file") }
                             if (SharedModelCatalog.entries.any { it.file.equals(info.file, ignoreCase = true) }) {
-                                TextButton(enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = SharedModelCatalog.entries.first { it.file.equals(info.file, ignoreCase = true) } }) { Text("Re-download") }
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = SharedModelCatalog.entries.first { it.file.equals(info.file, ignoreCase = true) } }) { Text("Re-download") }
                             }
                         }
                         status == SharedVerificationState.INDEX_CATALOG_MISMATCH -> {
                             val result = state.sharedVerification[info.file]
                             Text("Index/catalog disagreement — index SHA-256 ${SharedGgufVerificationStatus.shortSha256(result?.indexSha256 ?: "")}…, catalog SHA-256 ${SharedGgufVerificationStatus.shortSha256(result?.catalogSha256 ?: "")}…. The loader trusts the index hash.")
-                            TextButton(enabled = !state.busy, onClick = { model.reverifySharedModelAgainstCatalog(info.file) }) { Text("Re-verify against catalog hash") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.reverifySharedModelAgainstCatalog(info.file) }) { Text("Re-verify against catalog hash") }
                         }
                         status == SharedVerificationState.VERIFIED -> {
                             Text("Verified • SHA-256 $shortSha…")
-                            TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
                         }
                         status == SharedVerificationState.UNVERIFIED && info.file !in state.sharedUnconfirmedFiles -> {
                             // Known to a catalog/index (the loader verifies
                             // against that hash): load directly.
                             Text("Unverified • SHA-256 $shortSha…")
-                            TextButton(enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
                         }
                         status == SharedVerificationState.UNVERIFIED -> {
                             Text("Not verified • SHA-256 $shortSha…")
-                            TextButton(enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
                         }
                         else -> {
                             Text("Load unavailable: this file could not be hashed, so it cannot be verified. Rescan to try again.")
@@ -228,7 +230,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     // Deletion guard (spec D13): the check runs first and
                     // decides the prompt — a live lease or a sole copy is
                     // never deleted silently.
-                    TextButton(enabled = !state.busy, onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
                 }
             }
             state.sharedSuggestion?.let { suggestion ->
@@ -244,7 +246,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     if (suggestion.info == null) {
                         Text("This model is not in the shared folder yet — download it from the missing-models list below, or here. A model placed here by another Sovereign app appears after Rescan.")
                         suggestion.catalog?.let { entry ->
-                            Button(enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = entry }) { Text("Download ${entry.name}") }
+                            CyberdeckButton(enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = entry }) { Text("Download ${entry.name}") }
                         }
                     }
                 } else {
@@ -280,11 +282,11 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                         !missing.fits -> Text("Download unavailable: this model does not fit this device.")
                         !downloadable -> {
                             Text("No verified publisher build is pinned for this model yet — download it into the shared folder with a publisher URL and SHA-256 you verified.")
-                            TextButton(enabled = !state.busy, onClick = { downloadTarget = entry }) {
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { downloadTarget = entry }) {
                                 Text("Download into shared folder with your URL and hash")
                             }
                         }
-                        else -> TextButton(enabled = !state.busy, onClick = { downloadTarget = entry }) {
+                        else -> CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { downloadTarget = entry }) {
                             Text("Download into shared folder")
                         }
                     }
@@ -293,16 +295,16 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             // In-flight shared download (Part D): progress + cancel.
             state.sharedDownload?.let { download ->
                 Text("Downloading ${download.file}: ${download.phase} • ${formatSharedBytes(download.receivedBytes)} / ${download.totalBytes?.let { formatSharedBytes(it) } ?: "unknown size"}")
-                TextButton(onClick = { model.cancelSharedDownload() }) { Text("Cancel download") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.cancelSharedDownload() }) { Text("Cancel download") }
             }
             Row {
-                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { folderPicker.launch(null) }) { Text("Change folder") }
-                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { model.refreshSharedStore() }) { Text("Rescan") }
-                TextButton(enabled = !state.busy && !state.sharedVerifying, onClick = { model.verifySharedModels() }) { Text("Verify installed models") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && !state.sharedVerifying, onClick = { folderPicker.launch(null) }) { Text("Change folder") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && !state.sharedVerifying, onClick = { model.refreshSharedStore() }) { Text("Rescan") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && !state.sharedVerifying, onClick = { model.verifySharedModels() }) { Text("Verify installed models") }
             }
             if (state.sharedVerifying) {
                 state.sharedVerifyProgress?.let { Text(it) }
-                TextButton(onClick = { model.cancelSharedVerification() }) { Text("Cancel verification") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.cancelSharedVerification() }) { Text("Cancel verification") }
             }
             Text("Picking a different parent creates a second $SHARED_GGUF_FOLDER_NAME folder; Documents keeps all Sovereign apps on the same one.")
         }
@@ -315,20 +317,20 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             val choice = choices[candidate.file.absolutePath]
             Text("${candidate.name} • ${formatSharedBytes(candidate.bytes)}${if (candidate.alreadyInSharedFolder) " • already in the shared folder" else ""}")
             Row {
-                TextButton(enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.MOVE }) {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.MOVE }) {
                     Text(if (choice == MigrationChoice.MOVE) "✓ Move" else "Move")
                 }
-                TextButton(enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.SKIP }) {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.SKIP }) {
                     Text(if (choice == MigrationChoice.SKIP) "✓ Skip" else "Skip")
                 }
             }
         }
         Row {
-            Button(enabled = !state.busy && choices.isNotEmpty(),
+            CyberdeckButton(enabled = !state.busy && choices.isNotEmpty(),
                 onClick = { model.runSharedMigration(plan, choices.toMap(), moveAll = false) }) { Text("Apply choices") }
-            TextButton(enabled = !state.busy,
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy,
                 onClick = { model.runSharedMigration(plan, emptyMap(), moveAll = true) }) { Text("Move all") }
-            TextButton(enabled = !state.busy, onClick = { model.dismissSharedMigration() }) { Text("Decide later") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.dismissSharedMigration() }) { Text("Decide later") }
         }
     }
     if (state.sharedMigrationResults.isNotEmpty()) {
@@ -341,16 +343,16 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 is MigrationOutcome.Failed -> "${outcome.candidate.name}: ${outcome.reason}"
             })
         }
-        TextButton(onClick = { model.dismissSharedMigrationResults() }) { Text("Dismiss") }
+        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.dismissSharedMigrationResults() }) { Text("Dismiss") }
     }
     confirmLoad?.let { info ->
         AlertDialog(onDismissRequest = { confirmLoad = null },
             title = { Text("Load an unverified model?") },
             text = { Text("${info.file} is not in any catalog or index. Its SHA-256 is ${info.sha256}. Load it only if you obtained this file from a source you trust.") },
             confirmButton = {
-                TextButton(onClick = { model.loadSharedModel(info, confirmedSha256 = info.sha256); confirmLoad = null }) { Text("Load anyway") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.loadSharedModel(info, confirmedSha256 = info.sha256); confirmLoad = null }) { Text("Load anyway") }
             },
-            dismissButton = { TextButton(onClick = { confirmLoad = null }) { Text("Cancel") } })
+            dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { confirmLoad = null }) { Text("Cancel") } })
     }
     // Deletion guard (spec D13): the prompt wording comes from the check —
     // a live lease names the leasing app, a sole copy names the file.
@@ -369,9 +371,9 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 })
             },
             confirmButton = {
-                TextButton(onClick = { model.deleteSharedModel(info) }) { Text("Delete") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deleteSharedModel(info) }) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { model.dismissSharedDeletion() }) { Text("Cancel") } })
+            dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.dismissSharedDeletion() }) { Text("Cancel") } })
     }
     // Missing-model download (spec D14/D6): the catalog pins the
     // licence name; the user confirms commercial use, as in the manual
@@ -411,7 +413,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 }
             },
             confirmButton = {
-                TextButton(
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost,
                     enabled = !state.busy && (!BuildConfig.IS_PRO_EDITION || licenceCommercialOk) && suppliedValid,
                     onClick = {
                         if (unpinned) {
@@ -435,7 +437,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                 ) { Text("Download") }
             },
             dismissButton = {
-                TextButton(onClick = { downloadTarget = null; licenceCommercialOk = false; suppliedUrl = ""; suppliedSha = ""; suppliedSize = ""; suppliedLicence = "" }) { Text("Cancel") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { downloadTarget = null; licenceCommercialOk = false; suppliedUrl = ""; suppliedSha = ""; suppliedSize = ""; suppliedLicence = "" }) { Text("Cancel") }
             })
     }
     deleteTarget?.let { file ->
@@ -443,9 +445,9 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             title = { Text("Delete failed model?") },
             text = { Text("$file failed verification and will not load. Delete it from the shared folder? Its index entry is removed too.") },
             confirmButton = {
-                TextButton(onClick = { model.deleteSharedModel(file); deleteTarget = null }) { Text("Delete") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deleteSharedModel(file); deleteTarget = null }) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } })
+            dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { deleteTarget = null }) { Text("Cancel") } })
     }
 }
 
