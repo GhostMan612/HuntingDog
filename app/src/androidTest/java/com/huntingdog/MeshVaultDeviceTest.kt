@@ -133,7 +133,29 @@ class MeshVaultDeviceTest {
         }
     }
 
+    // Plan D, A-P2-15: a tombstone wins locally. A second PIN_SHARE of the
+    // same pin from the peer (new packetId, so not a replay) is recorded in
+    // the ledger but the pin itself is dropped, not resurrected.
+    @Test fun deletedPinIsNotResurrectedByReshare() = runBlocking {
+        val name = "tombstone_reshare_${UUID.randomUUID()}.db"
+        val encoded = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.pairMeshPeer(sender.trust.toEntity())
+            assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, encoded), listOf(sharedPin)))
+            repository.deletePin(sharedPin.id)
+            assertTrue(db.dao().pins().single().deletedFlag)
+            val reshare = MantlePacketCodec.encodePinShare(listOf(sharedPin), sender, recipient.trust)
+            assertTrue(repository.recordReceivedMeshPacket(ledgerFor(sharedPin, reshare), listOf(sharedPin)))
+            assertEquals(1, db.dao().pins().size)
+            assertTrue(db.dao().pins().single().deletedFlag)
+            assertTrue(db.dao().observePins().first().isEmpty())
+            assertEquals(2, db.dao().ledger().size)
+        }
+    }
+
     @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
+        compose.waitForAppContent()
         compose.onNodeWithText("Vault").performClick()
         compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()

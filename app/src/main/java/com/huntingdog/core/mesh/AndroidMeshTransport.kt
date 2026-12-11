@@ -117,6 +117,15 @@ internal class BleReassemblyBuffer(
 
     private val assemblies = mutableMapOf<String, Assembly>()
 
+    /**
+     * Assemblies refused because all [maxAssemblies] slots were busy (A-P3-12).
+     * The old code returned a bare null, so a legitimate peer's first chunk
+     * could be dropped for up to 30 s with no message and no telemetry. The
+     * transport reads this to surface the refusal.
+     */
+    var refusedFullCount: Int = 0
+        private set
+
     @Synchronized
     fun clear() {
         assemblies.clear()
@@ -132,7 +141,10 @@ internal class BleReassemblyBuffer(
         dropStale(nowNanos)
         if (total !in 1..4096 || sequence !in 0 until total || chunk.isEmpty()) return null
         val existing = assemblies[address]
-        if (existing == null && assemblies.size >= maxAssemblies) return null
+        if (existing == null && assemblies.size >= maxAssemblies) {
+            refusedFullCount++
+            return null
+        }
         val assembly = existing ?: Assembly(total, nowNanos).also { assemblies[address] = it }
         if (assembly.total != total) {
             assembly.total = total
@@ -356,6 +368,18 @@ class AndroidMeshTransport(
     val activeBearers = activeMutable.asStateFlow()
     private val messageMutable = MutableStateFlow("Mesh radios are stopped. Discovery is foreground-only and user initiated.")
     val capabilityMessage = messageMutable.asStateFlow()
+
+    // A-P3-10: the receive-queue drop signal was a single overwritten status
+    // string — repeated drops were indistinguishable from one. Count them and
+    // surface the count in MeshUiState (via droppedPackets) and in the message.
+    private val droppedPacketsMutable = MutableStateFlow(0)
+    val droppedPackets = droppedPacketsMutable.asStateFlow()
+
+    private fun recordQueueDrop() {
+        val count = droppedPacketsMutable.value + 1
+        droppedPacketsMutable.value = count
+        messageMutable.value = "Incoming mesh packet dropped: receive queue is full. ($count dropped so far.)"
+    }
 
     // Plan C (A-P3-5): generation is written on Main (start/stopDiscovery)
     // but read on Binder threads (onScanResult) and the IO server job, and
@@ -613,7 +637,12 @@ class AndroidMeshTransport(
                         DiscoveredMeshPeer(
                             key = key,
                             bearer = MeshBearer.BLE,
-                            label = scanResult.device?.name?.takeIf { it.isNotBlank() } ?: "Bluetooth partner",
+                            // A-P3-8: a device advertising the service UUID without our
+                            // manufacturer key is not a known peer — listing it as
+                            // "Bluetooth partner" is misleading. No send impact: the
+                            // BLE binding already requires the advertised key.
+                            label = if (advertised.isBlank()) "Unidentified BLE device"
+                                else scanResult.device?.name?.takeIf { it.isNotBlank() } ?: "Bluetooth partner",
                             detail = "BLE ${scanResult.rssi} dBm"
                         )
                     )
@@ -911,13 +940,23 @@ class AndroidMeshTransport(
         } ?: return
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
+        // A-P3-12: a full buffer refused a new sender with a bare null — no
+        // message, no telemetry — for up to 30 s. Surface the refusal count.
+        val refusedBefore = bleReassemblyBuffer.refusedFullCount
         val complete = bleReassemblyBuffer.offer(
             reassemblyKey, sequence, total, value.copyOfRange(4, value.size), SystemClock.elapsedRealtimeNanos()
-        ) ?: return
+        )
+        if (complete == null) {
+            if (bleReassemblyBuffer.refusedFullCount > refusedBefore) {
+                messageMutable.value = "BLE reassembly buffer full: a chunk from a new sender was refused " +
+                    "(${bleReassemblyBuffer.refusedFullCount} refused). It will retry after a slot frees."
+            }
+            return
+        }
         runCatching { QrPinPackCodec.encode(complete, MeshBearer.BLE) }
             .onSuccess { packet ->
                 if (!incomingMutable.tryEmit(packet)) {
-                    messageMutable.value = "Incoming mesh packet dropped: receive queue is full."
+                    recordQueueDrop()
                 }
             }
     }
@@ -1199,7 +1238,7 @@ class AndroidMeshTransport(
                     runCatching { QrPinPackCodec.encode(bytes, MeshBearer.WIFI_DIRECT) }
                         .onSuccess { packet ->
                             if (!incomingMutable.tryEmit(packet)) {
-                                messageMutable.value = "Incoming mesh packet dropped: receive queue is full."
+                                recordQueueDrop()
                             }
                         }
                 }

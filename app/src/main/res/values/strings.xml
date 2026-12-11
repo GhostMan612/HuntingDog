@@ -10,4 +10,10 @@
     <string name="track_recording_partial_name">Breadcrumb track (partial %1$d)</string>
     <string name="track_recording_partial_saved">Partial track saved</string>
     <string name="track_recording_save_in_progress">A track save is already in progress</string>
+    <!-- REA Gaia 7D: offline routing degradation (see docs/rea/gaia-routing-packs.md).
+         offline_snapping_unavailable is adapted from the copy Gaia GPS shows when
+         snapping is requested in an area with no offline routing data; keep in sync
+         with SnappingMessages.OFFLINE_UNAVAILABLE. -->
+    <string name="offline_snapping_unavailable">Snapping is unavailable in this area while offline. Download this area when you have internet access to enable offline routing.</string>
+    <string name="offline_routing_data_missing">Offline routing data is not downloaded for this area yet.</string>
 </resources>
