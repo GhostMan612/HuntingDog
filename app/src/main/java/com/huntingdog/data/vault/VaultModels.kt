@@ -14,8 +14,11 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.huntingdog.core.mesh.SyncFlagCarrier
+import com.huntingdog.core.mesh.copySyncFlagsFrom
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
+import java.util.UUID
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -50,7 +53,7 @@ data class VaultPin(
      * CRDT-scope decision (A-P2-16). Until then one-shot shares never
      * delete on the peer.
      */
-    @ColumnInfo(name = "deleted") val deleted: Boolean = false,
+    @ColumnInfo(name = "deleted") val deletedFlag: Boolean = false,
     @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null,
     // Geofence (REA auto-copy wave 2, item 02; spec docs/rea/specs/geofence-model.md):
     // one optional geofence per pin — circle radius in whole metres centred
@@ -64,7 +67,7 @@ data class VaultPin(
     // before this field existed, and old clients can still import them.
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @ColumnInfo(name = "geofence_json") val geofence: PinGeofence? = null
-) {
+) : SyncFlagCarrier {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
     // @Ignore, declared in the class body (NOT the constructor): Room's
     // KSP processor rejects @Ignore constructor parameters ("param ...
@@ -78,6 +81,23 @@ data class VaultPin(
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
+
+    // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
+    // ideas-only). Same @Ignore body-var precedent as groupId above:
+    // Room does not persist these, kotlinx does not serialize them, and
+    // copy() does not carry them — re-apply with copySyncFlagsFrom()
+    // after every copy(). The sync peer is the mesh, not a server:
+    // isOnServer means a mesh peer has confirmed the pin, isAheadOfServer
+    // means this device holds a newer version than any peer has confirmed,
+    // isDeleted means deletion STAGED by sync (retained in the vault until
+    // a peer confirms; staging never deletes), lastUpdatedOnServer is the
+    // last peer-confirmed update timestamp. Persisting sync position needs
+    // a Room migration plus a regenerated app/schemas/... JSON — follow-up.
+    // Do not remove @Ignore without landing that migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -105,7 +125,17 @@ data class PinGroup(
     val colorArgb: Int? = null,
     val createdAtUtc: Long,
     val updatedAtUtc: Long
-)
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Body vars, not constructor properties, so
+    // kotlinx does not serialize them and copy() does not carry them —
+    // re-apply with copySyncFlagsFrom() after every copy(). Not a Room
+    // entity, so no @Ignore is needed here.
+    override var isOnServer: Boolean = false
+    override var isAheadOfServer: Boolean = false
+    override var isDeleted: Boolean = false
+    override var lastUpdatedOnServer: Long? = null
+}
 
 object PinGroupPolicy {
     const val MAX_NAME_CHARS = 256
@@ -137,10 +167,10 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }
+        return pin.copy().also { it.groupId = group.id }.copySyncFlagsFrom(pin)
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }.copySyncFlagsFrom(pin)
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
@@ -229,7 +259,17 @@ data class BreadcrumbTrack(
     @ColumnInfo(name = "started_at_utc") val startedAtUtc: Long,
     @ColumnInfo(name = "ended_at_utc") val endedAtUtc: Long? = null,
     val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT
-)
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Same @Ignore body-var precedent: Room does
+    // not persist these, kotlinx does not serialize them, copy() does not
+    // carry them — re-apply with copySyncFlagsFrom() after every copy().
+    // Do not remove @Ignore without landing the Room migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
+}
 
 class VaultConverters {
     @TypeConverter fun trackPoints(value: String): List<TrackPoint> = Json.decodeFromString(value)
@@ -242,6 +282,8 @@ class VaultConverters {
     // whole PinGeofence; NULL reads back as "no geofence".
     @TypeConverter fun geofence(value: String?): PinGeofence? = value?.let { Json.decodeFromString(it) }
     @TypeConverter fun geofenceJson(value: PinGeofence?): String? = value?.let { Json.encodeToString(it) }
+    @TypeConverter fun recordingStatus(value: String): RecordingSessionStatus = RecordingSessionStatus.valueOf(value)
+    @TypeConverter fun recordingStatusName(value: RecordingSessionStatus): String = value.name
 }
 
 object VaultPolicy {
@@ -274,16 +316,146 @@ object VaultPolicy {
         var result = pin
         val normalizedGeofence = GeofenceModel.normalizeStored(pin.geofence)
         if (normalizedGeofence !== pin.geofence) {
-            result = result.copy(geofence = normalizedGeofence).also { it.groupId = pin.groupId }
+            result = result.copy(geofence = normalizedGeofence).also {
+                it.groupId = pin.groupId
+                it.copySyncFlagsFrom(pin)
+            }
         }
         return if (result.type == PinType.SECRET_FISHING_SPOT) {
-            result.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+            result.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
+                it.groupId = pin.groupId
+                it.copySyncFlagsFrom(pin)
+            }
         } else result
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
         // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
-        !it.deleted && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+        !it.deletedFlag && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+    }
+}
+
+// Rangefinder auto-drop waypoint (REA pass 2, pattern 8D — onX Hunt,
+// proprietary, ideas-only). Fresh HuntingDog reimplementation from the
+// behavioral spec only: the observation is data — (vendor, distance,
+// heading, heading accuracy, magnetic-vs-true flag, sent point) — and a
+// Compass-Mode flow drops the pin at bearing + distance without walking
+// to the target. No onX code was copied; no BLE pairing, no vendor SDK,
+// and no deep link in this slice — the vendor is recorded on the
+// observation so a future hardware link knows what supplied it.
+//
+// Provenance: onX Hunt 26.44.0 (build 1125), package onxmaps.hunt,
+// spec in rea-pass-2-2026-12-07.md section 8 pattern 8D and
+// pass2-workers/onx-hunt-decomp.md section 8D. Correction carried over
+// from the spec: the binary has zero "binocular" hits — this is
+// rangefinder auto-drop, not binocular auto-drop.
+//
+// The observation is NOT a Room entity in this PR (same stance as the
+// PinGroup @Ignore note above): persisting it needs a schema migration
+// plus a regenerated app/schemas/.../*.json, which requires the Android
+// toolchain. The ranged pin itself IS a VaultPin (facing bearing = true
+// bearing, notes carry the observation); the full observation round-trips
+// in memory and in exchange formats via its @Serializable shape.
+// Partner vendors as a data enum only — no pairing, no SDK, no deep link.
+enum class RangefinderPartner(val displayName: String) {
+    LEUPOLD("Leupold"),
+    ONX("onX"),
+    SIG_SAUER("SIG Sauer"),
+    HORUS("Horus"),
+    REVIC("Revic"),
+    LEICA("Leica")
+}
+
+@Serializable
+data class RangefinderWaypointData(
+    /** Partner vendor that supplied the reading; null = manual / unbranded entry. */
+    val vendor: RangefinderPartner? = null,
+    /** Ranged distance in metres. */
+    val distMeters: Double,
+    /**
+     * Resolved true heading in degrees (0–360, clockwise from true north).
+     * When [usesMagneticNorth] is true this is the magnetic azimuth
+     * corrected by [declinationDegApplied].
+     */
+    val headingDeg: Double,
+    /** Heading accuracy in degrees, when the source reports one. Null = unknown. */
+    val headingAccuracyDeg: Double? = null,
+    /**
+     * The ranged (sent) point: where the pin lands. Stored as lat/lon
+     * doubles, not GeoCoordinate, so this vault model stays free of a
+     * core.map import (RemoteMarker already imports VaultModels).
+     */
+    val sentPointLat: Double,
+    val sentPointLon: Double,
+    /** True when the supplied azimuth was magnetic north; false when it was already true north. */
+    val usesMagneticNorth: Boolean,
+    val observerLat: Double,
+    val observerLon: Double,
+    /** Declination applied to a magnetic azimuth, in degrees east. Null when a true azimuth was supplied directly. */
+    val declinationDegApplied: Double? = null
+) {
+    /**
+     * Stores the ranged waypoint as a vault pin. Same provenance rule as
+     * RemoteMarkerReading.toVaultPin: the vault has no rangefinder-origin
+     * column, so the observation is recorded in the pin itself — the
+     * facing bearing is the true bearing and the notes carry the vendor,
+     * range, heading, accuracy, and observer fix.
+     */
+    fun toVaultPin(title: String, type: PinType = PinType.TRAIL_MARKER, nowUtc: Long): VaultPin {
+        RangefinderWaypointPolicy.forStorage(this)
+        val rangeText = if (distMeters >= 1000.0) {
+            "%.2f km".format(distMeters / 1000.0)
+        } else {
+            "%.0f m".format(distMeters)
+        }
+        val vendorText = vendor?.displayName ?: "manual entry"
+        val northText = if (usesMagneticNorth) "magnetic" else "true"
+        val notes = "Rangefinder drop ($vendorText): range $rangeText, $northText heading " +
+            "%.1f°".format(headingDeg) +
+            (headingAccuracyDeg?.let { ", heading accuracy ±%.1f°".format(it) } ?: "") +
+            ", observer %.6f, %.6f".format(observerLat, observerLon) +
+            (declinationDegApplied?.let { ", declination %+.1f°".format(it) } ?: "")
+        return VaultPin(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            title = title.trim().ifBlank { "Rangefinder waypoint" },
+            lat = sentPointLat,
+            lon = sentPointLon,
+            facingBearingDeg = headingDeg,
+            visibility = PinVisibility.PRIVATE_VAULT,
+            notes = notes,
+            createdAtUtc = nowUtc,
+            updatedAtUtc = nowUtc
+        )
+    }
+}
+
+object RangefinderWaypointPolicy {
+    /** Longest range accepted — matches RemoteMarker.MAX_RANGE_METERS (100 km). */
+    const val MAX_DIST_METERS = 100_000.0
+
+    /** Longest heading-accuracy window accepted (a full half-circle of doubt). */
+    const val MAX_HEADING_ACCURACY_DEG = 180.0
+
+    fun forStorage(data: RangefinderWaypointData): RangefinderWaypointData {
+        require(data.distMeters.isFinite() && data.distMeters > 0.0 && data.distMeters <= MAX_DIST_METERS) {
+            "Range must be > 0 and <= $MAX_DIST_METERS m"
+        }
+        require(data.headingDeg.isFinite() && data.headingDeg in 0.0..<360.0) {
+            "Heading must be finite and in 0–360°"
+        }
+        require(data.headingAccuracyDeg == null ||
+            (data.headingAccuracyDeg.isFinite() && data.headingAccuracyDeg in 0.0..MAX_HEADING_ACCURACY_DEG)) {
+            "Heading accuracy must be in 0–$MAX_HEADING_ACCURACY_DEG°"
+        }
+        require(data.sentPointLat.isFinite() && data.sentPointLat in -90.0..90.0) { "Invalid sent-point latitude" }
+        require(data.sentPointLon.isFinite() && data.sentPointLon in -180.0..180.0) { "Invalid sent-point longitude" }
+        require(data.observerLat.isFinite() && data.observerLat in -90.0..90.0) { "Invalid observer latitude" }
+        require(data.observerLon.isFinite() && data.observerLon in -180.0..180.0) { "Invalid observer longitude" }
+        require(data.declinationDegApplied == null || data.declinationDegApplied.isFinite()) {
+            "Declination must be finite"
+        }
+        return data
     }
 }
 

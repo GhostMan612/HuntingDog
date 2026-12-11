@@ -68,12 +68,12 @@ class GeofenceMigrationTest {
         assertEquals(json, readBack)
     }
 
-    @Test fun vaultDatabaseRegistersMigrationFiveToSixAndVersionSix() {
+    @Test fun vaultDatabaseRegistersMigrationSevenToEightAndVersionEight() {
         val source = File(repoRoot, "app/src/main/java/com/huntingdog/data/vault/VaultDatabase.kt").readText()
-        assertTrue("VaultDatabase must be at version 7", source.contains("version = 7"))
-        assertTrue("Migration(6, 7) must be registered", source.contains("Migration(6, 7)"))
+        assertTrue("VaultDatabase must be at version 8", source.contains("version = 8"))
+        assertTrue("Migration(7, 8) must be registered", source.contains("Migration(7, 8)"))
         assertTrue(
-            "Migration(6, 7) must run the shared geofence SQL",
+            "Migration(7, 8) must run the shared geofence SQL",
             source.contains("GeofenceMigration.ADD_COLUMN_SQL")
         )
     }
