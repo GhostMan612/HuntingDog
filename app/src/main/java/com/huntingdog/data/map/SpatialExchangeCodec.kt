@@ -4,6 +4,7 @@
 package com.huntingdog.data.map
 
 import com.huntingdog.core.map.GeoCoordinate
+import com.huntingdog.core.mesh.SyncFlagCarrier
 import com.huntingdog.data.vault.*
 import java.io.StringReader
 import java.time.Instant
@@ -17,7 +18,13 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
-data class SpatialImport(val pins: List<VaultPin>, val tracks: List<BreadcrumbTrack>, val groups: List<PinGroup> = emptyList())
+data class SpatialImport(
+    val pins: List<VaultPin>,
+    val tracks: List<BreadcrumbTrack>,
+    val groups: List<PinGroup> = emptyList(),
+    val areas: List<HuntArea> = emptyList(),
+    val photos: List<PhotoAttachment> = emptyList()
+)
 
 object SpatialExchangeCodec {
     const val MAX_BYTES = 2 * 1024 * 1024
@@ -26,6 +33,17 @@ object SpatialExchangeCodec {
     private const val KML_NS = "http://www.opengis.net/kml/2.2"
     private const val HD_NS = "urn:huntingdog:spatial:1"
 
+    // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
+    // ideas-only) rides GeoJSON as a Feature-level "sync" member, NOT
+    // inside "properties": properties decode as a whole VaultPin /
+    // BreadcrumbTrack and the default Json rejects unknown keys, so a
+    // "sync" key there would break import of our own exports. GPX/KML
+    // do NOT carry sync position in this PR (their embedded JSON has the
+    // same strict-decode constraint); imports from those formats start
+    // ahead-of-mesh like any other import. Export never emits a pin or
+    // track with a deletion staged by sync (see permitted() /
+    // permittedTracks()): the staged deletion itself travels via the
+    // delta journal, not file export.
     fun exportGeoJson(pins: List<VaultPin>, includePrivateVault: Boolean = false, tracks: List<BreadcrumbTrack> = emptyList()): String {
         require(pins.size + tracks.size <= MAX_ITEMS)
         validateIds(pins, tracks)
@@ -37,17 +55,19 @@ object SpatialExchangeCodec {
                     add(buildJsonObject {
                         put("type", "Feature")
                         put("properties", Json.encodeToJsonElement(pin))
+                        put("sync", syncJson(pin))
                         put("geometry", buildJsonObject {
                             put("type", "Point")
                             put("coordinates", coordinate(pin.lon, pin.lat, pin.altitudeM))
                         })
                     })
                 }
-                tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+                permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                     validateTrack(track)
                     add(buildJsonObject {
                         put("type", "Feature")
                         put("properties", Json.encodeToJsonElement(track))
+                        put("sync", syncJson(track))
                         put("geometry", buildJsonObject {
                             put("type", "LineString")
                             put("coordinates", buildJsonArray { track.points.forEach { add(coordinate(it.lon, it.lat, it.altitudeM)) } })
@@ -81,7 +101,9 @@ object SpatialExchangeCodec {
                         Json.decodeFromJsonElement<VaultPin>(props)
                     } else VaultPin(id, PinType.TRAIL_MARKER, props["name"]?.jsonPrimitive?.content ?: "Imported waypoint",
                         point.lat, point.lon, createdAtUtc = 0, updatedAtUtc = 0)
-                    pins += VaultPolicy.forStorage(pin.copy(lat = point.lat, lon = point.lon, altitudeM = point.altitudeM))
+                    val stored = VaultPolicy.forStorage(pin.copy(lat = point.lat, lon = point.lon, altitudeM = point.altitudeM))
+                    applyImportedSync(stored, feature["sync"]?.jsonObject)
+                    pins += stored
                 }
                 "LineString" -> {
                     require(coordinates.size in 2..MAX_ITEMS)
@@ -90,6 +112,7 @@ object SpatialExchangeCodec {
                         else BreadcrumbTrack(id, props["name"]?.jsonPrimitive?.content ?: "Imported track", points, 0)
                     require(track.points.size == points.size)
                     val merged = track.copy(points = points.mapIndexed { i, p -> p.copy(atUtc = track.points[i].atUtc) })
+                    applyImportedSync(merged, feature["sync"]?.jsonObject)
                     validateTrack(merged)
                     tracks += merged
                 }
@@ -111,7 +134,7 @@ object SpatialExchangeCodec {
                 append("<name>${xml(pin.title)}</name><desc>${xml(pin.notes)}</desc>")
                 append("<extensions><hd:data>${xml(Json.encodeToString(pin))}</hd:data></extensions></wpt>")
             }
-            tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+            permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                 validateTrack(track)
                 append("<trk><name>${xml(track.name)}</name><extensions><hd:data>${xml(Json.encodeToString(track))}</hd:data></extensions><trkseg>")
                 track.points.forEach {
@@ -190,19 +213,61 @@ object SpatialExchangeCodec {
     // groupId in their embedded JSON but do not resolve group visibility.
     // Here a pin in a private group never exports while locked, whatever
     // its own visibility says (PinGroupPolicy.effectiveVisibility).
+    //
+    // Photos (REA pass 2, pattern 9G — Locus Map, proprietary,
+    // ideas-only): a pin's photos export with it as <img> tags in the
+    // Placemark description at the configurable photoWidthPx, plus one
+    // <Data name="photo"> ExtendedData entry per photo carrying the full
+    // PhotoAttachment JSON for HuntingDog re-import. A photo whose pin
+    // does not export (private vault / private group, locked) never
+    // exports either, and a photo pointing at no exported pin is dropped.
+    // A photo flagged useAsIcon also becomes the Placemark's IconStyle,
+    // Locus's "Set the new photo as the point icon?". The description
+    // turns into CDATA only when photos are present, so existing
+    // photo-less output is byte-identical. Only the file name is used as
+    // the <img> src — the exporter places the photo files beside the
+    // .kml; the full vault-relative path survives in the ExtendedData
+    // JSON. GeoJSON/GPX do not carry photos.
+    //
+    // Hunt Areas ride the same Folder shape (REA 8F, onX Hunt pattern):
+    // one Folder per area, the full HuntArea JSON in ExtendedData, parcels
+    // listed as a human-readable Data element. A Folder is a hunt area
+    // (not a pin group) when its ExtendedData carries
+    // huntingdog-kind=hunt-area; folders without the marker stay pin
+    // groups, so KML written before this PR still imports as groups.
+    // The area's markups are NOT nested in its Folder — they export as
+    // ordinary Placemarks elsewhere in the document and the area
+    // references them by pin id (markupIds), so a pin is never exported
+    // twice and never silently gains a groupId on import.
     fun exportKml(
         pins: List<VaultPin>,
         includePrivateVault: Boolean = false,
         tracks: List<BreadcrumbTrack> = emptyList(),
-        groups: List<PinGroup> = emptyList()
+        groups: List<PinGroup> = emptyList(),
+        areas: List<HuntArea> = emptyList(),
+        photos: List<PhotoAttachment> = emptyList(),
+        photoWidthPx: Int = PhotoKmlExport.DEFAULT_WIDTH_PX
     ): String {
-        require(pins.size + tracks.size + groups.size <= MAX_ITEMS)
+        require(pins.size + tracks.size + groups.size + areas.size + photos.size <= MAX_ITEMS)
         validateIds(pins, tracks)
+        require(areas.map { it.id }.distinct().size == areas.size) { "Duplicate hunt area IDs" }
+        require(photos.map { it.id }.distinct().size == photos.size) { "Duplicate photo IDs" }
+        val storedAreas = areas.map(HuntAreaPolicy::forStorage)
+        val exportedAreas = storedAreas.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }
+        val width = PhotoKmlExport.requireWidth(photoWidthPx)
         val storedGroups = groups.map(PinGroupPolicy::forStorage)
         require(storedGroups.map { it.id }.distinct().size == storedGroups.size) { "Duplicate pin group IDs" }
         val groupsById = storedGroups.associateBy { it.id }
         val exportedGroups = storedGroups.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }
         val exportedPins = permittedInGroups(pins, includePrivateVault, groupsById)
+        val exportedPinIds = exportedPins.map { it.id }.toSet()
+        val photosByPin = photos.filter { it.pinId in exportedPinIds }
+            .map(PhotoPinPolicy::forStorage)
+            .groupBy { it.pinId }
+            .mapValues { (pinId, mine) ->
+                require(mine.size <= PhotoPinPolicy.MAX_PHOTOS_PER_PIN) { "Pin $pinId exceeds ${PhotoPinPolicy.MAX_PHOTOS_PER_PIN} photos" }
+                mine.sortedBy { it.id }
+            }
         val result = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?><kml xmlns="$KML_NS" xmlns:hd="$HD_NS"><Document><name>HuntingDog</name>""")
             exportedGroups.sortedBy { it.id }.forEach { group ->
@@ -213,13 +278,24 @@ object SpatialExchangeCodec {
                 if (group.tags.isNotEmpty()) append("""<Data name="tags"><value>${xml(group.tags.joinToString(","))}</value></Data>""")
                 append("""<Data name="huntingdog"><value>${xml(Json.encodeToString(group))}</value></Data>""")
                 append("</ExtendedData>")
-                exportedPins.filter { it.groupId == group.id }.sortedBy { it.id }.forEach { pin -> append(kmlPlacemark(pin)) }
+                exportedPins.filter { it.groupId == group.id }.sortedBy { it.id }.forEach { pin ->
+                    append(kmlPlacemark(pin, photosByPin[pin.id] ?: emptyList(), width))
+                }
                 append("</Folder>")
             }
             exportedPins.filter { it.groupId == null || it.groupId !in groupsById }.sortedBy { it.id }.forEach { pin ->
-                append(kmlPlacemark(pin))
+                append(kmlPlacemark(pin, photosByPin[pin.id] ?: emptyList(), width))
             }
-            tracks.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }.sortedBy { it.id }.forEach { track ->
+            exportedAreas.sortedBy { it.id }.forEach { area ->
+                append("<Folder><name>${xml(area.name)}</name>")
+                if (area.description.isNotEmpty()) append("<description>${xml(area.description)}</description>")
+                append("<ExtendedData>")
+                append("""<Data name="parcels"><value>${xml(area.parcels.joinToString(",") { it.label.ifEmpty { it.parcelId } })}</value></Data>""")
+                append("""<Data name="huntingdog-kind"><value>hunt-area</value></Data>""")
+                append("""<Data name="huntingdog"><value>${xml(Json.encodeToString(area))}</value></Data>""")
+                append("</ExtendedData></Folder>")
+            }
+            permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                 validateTrack(track)
                 append("<Placemark><name>${xml(track.name)}</name>")
                 append("""<ExtendedData><Data name="huntingdog"><value>${xml(Json.encodeToString(track))}</value></Data></ExtendedData>""")
@@ -259,8 +335,10 @@ object SpatialExchangeCodec {
         val document = root.kmlChildren("Document").singleOrNull() ?: root
         val documentId = stableId(text)
         val groups = mutableListOf<PinGroup>()
+        val areas = mutableListOf<HuntArea>()
         val pins = mutableListOf<VaultPin>()
         val tracks = mutableListOf<BreadcrumbTrack>()
+        val photos = mutableListOf<PhotoAttachment>()
         var folderCounter = 0
         fun parsePlacemark(element: Element, groupId: String?, index: Int) {
             val encoded = element.kmlData("huntingdog")
@@ -272,10 +350,34 @@ object SpatialExchangeCodec {
                     val pin = if (encoded != null) Json.decodeFromJsonElement<VaultPin>(parseJson(encoded)) else
                         VaultPin(stableId("placemark:$groupId:$index:$documentId"), PinType.TRAIL_MARKER,
                             element.kmlChildText("name") ?: "Imported waypoint", p.lat, p.lon, createdAtUtc = 0, updatedAtUtc = 0)
-                    pins += VaultPolicy.forStorage(pin.copy(lat = p.lat, lon = p.lon, altitudeM = p.altitudeM,
+                    // Photos ride on Point Placemarks only, as <Data
+                    // name="photo"> ExtendedData entries carrying the
+                    // full PhotoAttachment JSON. A photo whose pinId does
+                    // not match this Placemark's pin is rejected, not
+                    // silently re-homed. Bare <img> tags in a description
+                    // (from other apps) are display hints only — no file
+                    // bytes travel with the KML, so they import no photo.
+                    val placemarkPhotos = element.kmlDataList("photo").map { photoJson ->
+                        PhotoPinPolicy.forStorage(Json.decodeFromJsonElement<PhotoAttachment>(parseJson(photoJson)))
+                    }
+                    require(placemarkPhotos.size <= PhotoPinPolicy.MAX_PHOTOS_PER_PIN) {
+                        "KML Placemark exceeds ${PhotoPinPolicy.MAX_PHOTOS_PER_PIN} photos"
+                    }
+                    val storedPin = VaultPolicy.forStorage(pin.copy(lat = p.lat, lon = p.lon, altitudeM = p.altitudeM,
                         title = element.kmlChildText("name") ?: pin.title,
-                        notes = element.kmlChildText("description") ?: pin.notes)
+                        // With photos the description is CDATA holding
+                        // notes + <img> tags, so it is NOT the notes
+                        // anymore — the embedded pin JSON is authoritative
+                        // for notes. Without photos the description is
+                        // the escaped notes, as before.
+                        notes = if (placemarkPhotos.isNotEmpty()) pin.notes
+                            else element.kmlChildText("description") ?: pin.notes)
                         .also { it.groupId = groupId ?: pin.groupId })
+                    placemarkPhotos.forEach { photo ->
+                        require(photo.pinId == storedPin.id) { "KML photo pin ID does not match its Placemark" }
+                    }
+                    pins += storedPin
+                    photos += placemarkPhotos
                 }
                 lineEl != null -> {
                     val coords = requireNotNull(lineEl.kmlChildText("coordinates")) { "KML LineString without coordinates" }
@@ -294,6 +396,16 @@ object SpatialExchangeCodec {
             }
         }
         fun parseFolder(folder: Element) {
+            if (folder.kmlData("huntingdog-kind") == "hunt-area") {
+                // A hunt-area Folder carries no parcels without its JSON —
+                // the minimum-one-parcel rule means a bare folder is not
+                // an area, so reject it rather than inventing one.
+                val encoded = requireNotNull(folder.kmlData("huntingdog")) { "Hunt Area folder without HuntingDog data" }
+                areas += HuntAreaPolicy.forStorage(Json.decodeFromJsonElement<HuntArea>(parseJson(encoded)))
+                folder.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, null, index) }
+                folder.kmlChildren("Folder").forEach { sub -> parseFolder(sub) }
+                return
+            }
             val encoded = folder.kmlData("huntingdog")
             val group = if (encoded != null) Json.decodeFromJsonElement<PinGroup>(parseJson(encoded)) else
                 PinGroup(stableId("folder:${folderCounter++}:$documentId"),
@@ -310,10 +422,12 @@ object SpatialExchangeCodec {
         }
         document.kmlChildren("Folder").forEach { folder -> parseFolder(folder) }
         document.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, null, index) }
-        require(groups.size + pins.size + tracks.size <= MAX_ITEMS)
+        require(groups.size + pins.size + tracks.size + areas.size + photos.size <= MAX_ITEMS)
         require(groups.map { it.id }.distinct().size == groups.size) { "Duplicate pin group IDs" }
+        require(areas.map { it.id }.distinct().size == areas.size) { "Duplicate hunt area IDs" }
+        require(photos.map { it.id }.distinct().size == photos.size) { "Duplicate photo IDs" }
         validateIds(pins, tracks)
-        return SpatialImport(pins, tracks, groups)
+        return SpatialImport(pins, tracks, groups, areas, photos)
     }
 
     // REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh
@@ -359,8 +473,41 @@ object SpatialExchangeCodec {
         }
     }
 
+    // UCC sync (REA pass 2, pattern 8H): a pin with a deletion staged by
+    // sync stays in the vault but never leaves the device again — the
+    // staged deletion itself travels via the delta journal, not file
+    // export. Filtering here (not in VaultPolicy.meshExport) keeps the
+    // rule on the exchange boundary, where leaving the device happens.
     private fun permitted(pins: List<VaultPin>, unlocked: Boolean): List<VaultPin> =
-        (if (unlocked) pins else VaultPolicy.meshExport(pins)).map(VaultPolicy::forStorage)
+        (if (unlocked) pins else VaultPolicy.meshExport(pins)).map(VaultPolicy::forStorage).filter { !it.isDeleted }
+
+    // Same staged-deletion rule for tracks (routes).
+    private fun permittedTracks(tracks: List<BreadcrumbTrack>, unlocked: Boolean): List<BreadcrumbTrack> =
+        tracks.filter { (unlocked || it.visibility != PinVisibility.PRIVATE_VAULT) && !it.isDeleted }
+
+    // The Feature-level "sync" member for GeoJSON export (see the note on
+    // exportGeoJson): the four sync-position flags, with
+    // lastUpdatedOnServer omitted when no peer has confirmed the object.
+    private fun syncJson(carrier: SyncFlagCarrier): JsonObject = buildJsonObject {
+        put("isOnServer", carrier.isOnServer)
+        put("isAheadOfServer", carrier.isAheadOfServer)
+        put("isDeleted", carrier.isDeleted)
+        carrier.lastUpdatedOnServer?.let { put("lastUpdatedOnServer", it) }
+    }
+
+    // Import never trusts foreign sync position: an imported pin or track
+    // exists only on this device until a mesh peer confirms it, so it is
+    // ahead-of-mesh and not on any peer — whatever the file claims. A
+    // foreign isDeleted must never delete local content: staged deletions
+    // travel via the delta journal, not file import. Only
+    // lastUpdatedOnServer is carried over, as the last peer-confirmed
+    // update timestamp the exporter knew.
+    private fun applyImportedSync(carrier: SyncFlagCarrier, sync: JsonObject?) {
+        carrier.isOnServer = false
+        carrier.isAheadOfServer = true
+        carrier.isDeleted = false
+        carrier.lastUpdatedOnServer = sync?.get("lastUpdatedOnServer")?.jsonPrimitive?.longOrNull
+    }
 
     private fun coordinate(lon: Double, lat: Double, altitude: Double?) = buildJsonArray {
         add(lon); add(lat); altitude?.let { add(it) }
@@ -401,12 +548,43 @@ object SpatialExchangeCodec {
         permitted(pins, unlocked).filter { pin ->
             unlocked || PinGroupPolicy.effectiveVisibility(pin, pin.groupId?.let(groupsById::get)) != PinVisibility.PRIVATE_VAULT
         }
-    private fun kmlPlacemark(pin: VaultPin): String = buildString {
+    private fun kmlPlacemark(pin: VaultPin, photos: List<PhotoAttachment> = emptyList(), photoWidthPx: Int = PhotoKmlExport.DEFAULT_WIDTH_PX): String = buildString {
         append("<Placemark><name>${xml(pin.title)}</name>")
-        if (pin.notes.isNotEmpty()) append("<description>${xml(pin.notes)}</description>")
-        append("""<ExtendedData><Data name="huntingdog"><value>${xml(Json.encodeToString(pin))}</value></Data></ExtendedData>""")
+        // "Set the new photo as the point icon?": the first photo flagged
+        // useAsIcon becomes this Placemark's inline IconStyle.
+        photos.firstOrNull { it.useAsIcon }?.let { icon ->
+            append("<Style><IconStyle><Icon><href>${xml(photoFileName(icon))}</href></Icon></IconStyle></Style>")
+        }
+        if (pin.notes.isNotEmpty() || photos.isNotEmpty()) {
+            if (photos.isEmpty()) {
+                append("<description>${xml(pin.notes)}</description>")
+            } else {
+                // CDATA so the <img> tags reach the viewer as markup,
+                // not escaped text. Notes are HTML-escaped inside it.
+                // Import skips the description override for photo pins,
+                // so the notes round-trip from the embedded pin JSON.
+                val cdata = buildString {
+                    if (pin.notes.isNotEmpty()) append(xml(pin.notes)).append("<br/>")
+                    photos.forEach { photo ->
+                        append("""<img src="${xml(photoFileName(photo))}" width="$photoWidthPx"/>""")
+                        if (photo.caption.isNotEmpty()) append(xml(photo.caption))
+                        append("<br/>")
+                    }
+                }
+                require(!cdata.contains("]]>")) { "KML photo description must not contain ]]>" }
+                append("<description><![CDATA[$cdata]]></description>")
+            }
+        }
+        append("<ExtendedData>")
+        photos.forEach { photo ->
+            append("""<Data name="photo"><value>${xml(Json.encodeToString(photo))}</value></Data>""")
+        }
+        append("""<Data name="huntingdog"><value>${xml(Json.encodeToString(pin))}</value></Data></ExtendedData>""")
         append("<Point><coordinates>${pin.lon},${pin.lat}${pin.altitudeM?.let { ",$it" } ?: ""}</coordinates></Point></Placemark>")
     }
+    // The file name a photo is exported under, beside the .kml. The full
+    // vault-relative path stays in the ExtendedData JSON.
+    private fun photoFileName(photo: PhotoAttachment): String = photo.relPath.substringAfterLast("/")
     private fun kmlPoint(coordinates: String): TrackPoint {
         val parts = coordinates.trim().split(",")
         require(parts.size in 2..3) { "KML coordinates must be lon,lat[,alt]" }
@@ -425,6 +603,13 @@ object SpatialExchangeCodec {
         val data = kmlChildren("ExtendedData").singleOrNull()?.kmlChildren("Data")
             ?.singleOrNull { it.getAttribute("name") == name } ?: return null
         return data.kmlChildText("value")
+    }
+    // All values for a repeatable ExtendedData name — photos: one <Data
+    // name="photo"> entry per photo on the Placemark.
+    private fun Element.kmlDataList(name: String): List<String> {
+        val data = kmlChildren("ExtendedData").singleOrNull()?.kmlChildren("Data")
+            ?.filter { it.getAttribute("name") == name } ?: return emptyList()
+        return data.mapNotNull { it.kmlChildText("value") }
     }
     private fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
     private fun validateIds(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
