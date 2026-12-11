@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,12 +58,12 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 Text("Offline deterministic tools plus optional native GGUF inference when a model is loaded. Explicit commands can write private pins, journal notes or preferences.")
                 Text(HoundToolRouter.HELP)
                 OutlinedTextField(prompt, { prompt = it.take(16_384) }, label = { Text("Ask Hound / review transcript") }, modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
-                Button(enabled = prompt.isNotBlank() && !state.busy, onClick = {
+                CyberdeckButton(enabled = prompt.isNotBlank() && !state.busy, onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     model.askHound(prompt)
                 }) { Text("Send") }
                 if (!permission) {
-                    TextButton(onClick = { request.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Enable microphone (optional)") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { request.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Enable microphone (optional)") }
                 } else {
                     Surface(color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -92,10 +94,10 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     response.toolResults.forEach { Text("Executed local tool: ${it.tool}") }
                     Text(if (response.nativePrefillMeasured) "Measured native prefill: ${response.prefillMs} ms • prefix reused: ${response.prefixReused}"
                         else "Native prefill: not measured (offline rule/tool response).")
-                    TextButton(onClick = { model.voice.speak(response.text) }) { Text("Read aloud offline") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.voice.speak(response.text) }) { Text("Read aloud offline") }
                 }
                 Text(state.message)
-                TextButton(onClick = { model.voice.stop() }) { Text("Stop audio") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.voice.stop() }) { Text("Stop audio") }
             }
             Spacer(Modifier.height(24.dp))
         }
