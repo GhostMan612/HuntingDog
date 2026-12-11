@@ -102,4 +102,57 @@ class SpatialVaultTest {
     // VaultMigrationDeviceTest.genuineVersionOneMigrationRetainsPinsJournalAndInstallsSecretGuards,
     // which builds a real v1 database from the checked-in 1.json schema and opens
     // it through VaultDatabase.open().
+
+    // Plan D, A-P2-15: delete tombstones the row instead of hard-deleting it.
+    // The row is retained in the table, but the UI flow, mesh export and
+    // GPX export no longer see it.
+    @Test fun deletePinTombstonesInsteadOfDeleting() = runBlocking {
+        val name = "tombstone_${UUID.randomUUID()}.db"
+        val shared = VaultPin("shared", PinType.CAMP, "Shared camp", 46.0, -94.5,
+            visibility = PinVisibility.TRUSTED_MESH, createdAtUtc = 1, updatedAtUtc = 1)
+        val live = VaultPin("live", PinType.CAMP, "Live trap", 45.0, -93.0,
+            createdAtUtc = 1, updatedAtUtc = 1)
+        VaultDatabase.open(context, name).useVault { db ->
+            val repository = VaultRepository(db.dao())
+            repository.addPin(shared)
+            repository.addPin(live)
+            repository.deletePin("shared")
+            val stored = db.dao().pins()
+            assertEquals(2, stored.size)
+            val tombstoned = stored.single { it.id == "shared" }
+            assertTrue(tombstoned.deleted)
+            assertNotNull(tombstoned.deletedAtUtc)
+            assertEquals(listOf("live"), db.dao().observePins().first().map { it.id })
+            assertTrue(repository.meshExport().isEmpty())
+            assertTrue(db.dao().meshCandidates().isEmpty())
+            val export = SpatialExchangeCodec.exportGpx(db.dao().observePins().first(), true, emptyList())
+            assertTrue(export.contains("Live trap"))
+            assertFalse(export.contains("Shared camp"))
+        }
+    }
+
+    // Plan D, A-P2-15 (now Migration(5,6) after main's v5 delta journal):
+    // the chain adds the tombstone columns; existing
+    // pins read back live (deleted = 0) and the tombstone works afterwards.
+    @Test fun versionFourMigrationToSixAddsTombstoneColumns() = runBlocking {
+        val name = "migration45_${UUID.randomUUID()}.db"
+        VaultDatabase.open(context, name).useVault { db ->
+            db.dao().insertPin(pin("retained"))
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
+            db.openHelper.writableDatabase.execSQL("PRAGMA user_version=4")
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE room_master_table SET identity_hash='03d9e36633e15ae02bfac5336668da85' WHERE id=42"
+            )
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            val retained = db.dao().pins().single()
+            assertEquals("retained", retained.id)
+            assertFalse(retained.deleted)
+            assertNull(retained.deletedAtUtc)
+            VaultRepository(db.dao()).deletePin("retained")
+            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().observePins().first().isEmpty())
+        }
+    }
 }

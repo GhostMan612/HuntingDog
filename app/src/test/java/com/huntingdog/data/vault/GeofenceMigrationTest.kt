@@ -19,7 +19,7 @@ import org.junit.Test
  * The Room-level migration is covered on-device by
  * VaultMigrationDeviceTest.genuineVersionFourMigrationAddsGeofenceColumnAndRetainsPins
  * (a genuine v4 database opened through VaultDatabase.open() runs the
- * real Migration(4, 5) then Migration(5, 6)). These tests cover the same
+ * real Migration(4, 5), Migration(5, 6) then Migration(6, 7)). These tests cover the same
  * migration from the JVM side: they run the exact SQL statement the
  * migration executes (shared constant GeofenceMigration.ADD_COLUMN_SQL,
  * so the two cannot drift) against a real SQLite database built from the
@@ -70,10 +70,10 @@ class GeofenceMigrationTest {
 
     @Test fun vaultDatabaseRegistersMigrationFiveToSixAndVersionSix() {
         val source = File(repoRoot, "app/src/main/java/com/huntingdog/data/vault/VaultDatabase.kt").readText()
-        assertTrue("VaultDatabase must be at version 6", source.contains("version = 6"))
-        assertTrue("Migration(5, 6) must be registered", source.contains("Migration(5, 6)"))
+        assertTrue("VaultDatabase must be at version 7", source.contains("version = 7"))
+        assertTrue("Migration(6, 7) must be registered", source.contains("Migration(6, 7)"))
         assertTrue(
-            "Migration(5, 6) must run the shared geofence SQL",
+            "Migration(6, 7) must run the shared geofence SQL",
             source.contains("GeofenceMigration.ADD_COLUMN_SQL")
         )
     }

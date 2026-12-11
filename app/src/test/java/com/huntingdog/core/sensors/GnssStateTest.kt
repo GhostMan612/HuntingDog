@@ -18,6 +18,23 @@ class GnssStateTest {
         )
     }
 
+    @Test fun providerStateIsReportedBeforePermissionTier() {
+        // A-P3-9: coarse-only + GPS disabled used to report COARSE_ONLY rather
+        // than DISABLED/NO_GPS_PROVIDER.
+        assertEquals(
+            "DISABLED",
+            deriveGnssState(fine = false, coarse = true, hasGps = true, gpsEnabled = false, hasLocation = false, fresh = false)
+        )
+        assertEquals(
+            "NO_GPS_PROVIDER",
+            deriveGnssState(fine = false, coarse = true, hasGps = false, gpsEnabled = false, hasLocation = false, fresh = false)
+        )
+        assertEquals(
+            "NO_GPS_PROVIDER",
+            deriveGnssState(fine = false, coarse = false, hasGps = false, gpsEnabled = false, hasLocation = false, fresh = false)
+        )
+    }
+
     @Test fun finePermissionKeepsExistingStates() {
         assertEquals(
             "NO_GPS_PROVIDER",

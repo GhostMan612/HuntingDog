@@ -3,6 +3,7 @@
 
 package com.huntingdog.data.vault
 
+import com.huntingdog.core.map.GeoCoordinate
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -119,8 +120,11 @@ class GeofenceModelTest {
             46.0, -94.5,
             PinGeofence(boxSouth = 45.9, boxWest = -94.6, boxNorth = 46.1, boxEast = -94.4)
         )
-        assertFalse(GeofenceModel.contains(boxAlone, circleOnly.lat, circleOnly.lon))
+        // OR semantics: the 50 m-north point lies inside the +/-0.1deg box too,
+        // so box-only still contains it; a point outside the box is not.
+        assertTrue(GeofenceModel.contains(boxAlone, circleOnly.lat, circleOnly.lon))
         assertTrue(GeofenceModel.contains(boxAlone, 46.09, -94.59))
+        assertFalse(GeofenceModel.contains(boxAlone, 47.0, -94.5))
         // Neither shape's point.
         assertFalse(GeofenceModel.contains(both, 47.0, -94.5))
     }

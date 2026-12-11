@@ -20,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.round
 
-enum class MantlePacketType { PIN_SHARE, TEXT_MSG, SOS_BEACON, STAND_STATUS }
+enum class MantlePacketType { PIN_SHARE, TEXT_MSG, SOS_BEACON, STAND_STATUS, PIN_DELETE }
 
 sealed interface MantlePayload {
     val type: MantlePacketType
@@ -45,6 +45,21 @@ data class SosBeaconPayload(
 
 data class StandStatusPayload(val status: String, val expiresAtUtc: Long) : MantlePayload {
     override val type: MantlePacketType = MantlePacketType.STAND_STATUS
+}
+
+/**
+ * Local-only delete marker (Plan D, A-P2-15). The type exists in the payload
+ * vocabulary so a delete can be named, encoded and recognised — but it is
+ * NEVER sent and NEVER accepted on the wire in this build: [decodePayload]
+ * rejects PIN_DELETE, the mesh_ledger CHECK constraint has no PIN_DELETE
+ * arm, and [MantleMeshService] exposes no create/send path for it. Wire
+ * propagation of deletes awaits Glenn's CRDT-scope decision (A-P2-16: full
+ * HLC/LWW/op-log sync engine vs keep WO-006 as one-shot shares). Until then
+ * a delete is local only: the row is tombstoned in this vault and a re-share
+ * of the same pin id is dropped on import (see VaultDao.saveReceivedPacket).
+ */
+data class PinDeletePayload(val pinId: String, val deletedAtUtc: Long) : MantlePayload {
+    override val type: MantlePacketType = MantlePacketType.PIN_DELETE
 }
 
 data class MantleEnvelopeHeader(
@@ -213,6 +228,15 @@ object MantlePacketCodec {
                     "expires" to CanonicalCbor.signed(payload.expiresAtUtc)
                 ))
             }
+            is PinDeletePayload -> {
+                require(payload.pinId.isNotBlank() && payload.pinId.length <= 128)
+                require(payload.deletedAtUtc >= 0)
+                CborMap(listOf(
+                    "t" to CborText("pin_delete"),
+                    "pin" to CborText(payload.pinId),
+                    "at" to CanonicalCbor.signed(payload.deletedAtUtc)
+                ))
+            }
         }
         return CanonicalCbor.encode(encoded).also { require(it.size <= MAX_PACKET_BYTES) }
     }
@@ -259,6 +283,13 @@ object MantlePacketCodec {
                 val expires = CanonicalCbor.asLong(map.getValue("expires"))
                 require(status in STAND_STATUSES && expires >= 0)
                 StandStatusPayload(status, expires)
+            }
+            MantlePacketType.PIN_DELETE -> {
+                // Local marker only: a PIN_DELETE arriving on the wire is
+                // rejected, not applied. Propagation awaits the CRDT-scope
+                // decision (A-P2-16). Fail closed rather than recording a
+                // delete no peer asked this build to honour.
+                throw IllegalArgumentException("PIN_DELETE is a local-only marker; wire propagation awaits the CRDT-scope decision")
             }
         }
     }
