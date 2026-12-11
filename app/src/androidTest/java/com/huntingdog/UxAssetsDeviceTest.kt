@@ -18,6 +18,7 @@ class UxAssetsDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun mapToolsSheetHoldsSecondaryControls() {
+        compose.waitForAppContent()
         compose.onNodeWithText("Map tools").assertIsDisplayed()
         compose.onNodeWithText("Wind from", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Map tools").performClick()
