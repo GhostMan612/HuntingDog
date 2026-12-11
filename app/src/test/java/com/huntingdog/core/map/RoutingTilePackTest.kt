@@ -123,17 +123,22 @@ class RoutingTilePackTest {
         assertTrue(File(directory, "${pack.id}.routing-pack.json").delete())
         assertTrue(manager().packs().isEmpty())
         val again = manager().register("area-north", "North Woods", bounds, 12_000, bytes().inputStream())
-        assertEquals(pack, again)
-        assertEquals(listOf(pack), manager().packs())
+        // downloadedAtEpochMs is capture time, not pack identity: compare the
+        // identity fields so a re-import is proven idempotent regardless of ms.
+        assertEquals(pack.copy(downloadedAtEpochMs = 0), again.copy(downloadedAtEpochMs = 0))
+        assertEquals(listOf(again), manager().packs())
     }
 
     @Test fun downloadQueueAcceptsRoutingPackIds() {
-        val pack = manager().register("area-north", "North Woods", bounds, 12_000, bytes().inputStream())
-        assertTrue(manager().downloadQueue.startDownload(pack.id, pack.sizeBytes))
-        assertTrue(manager().downloadQueue.beginDownload(pack.id))
-        assertEquals(PackDownloadStatus.DOWNLOADING, manager().downloadQueue.status(pack.id))
-        assertTrue(manager().downloadQueue.complete(pack.id))
-        assertEquals(PackDownloadStatus.DONE, manager().downloadQueue.status(pack.id))
+        // One manager for the whole flow: the queue is stateful, so a fresh
+        // manager() per call would test nothing about the transition.
+        val manager = manager()
+        val pack = manager.register("area-north", "North Woods", bounds, 12_000, bytes().inputStream())
+        assertTrue(manager.downloadQueue.startDownload(pack.id, pack.sizeBytes))
+        assertTrue(manager.downloadQueue.beginDownload(pack.id))
+        assertEquals(PackDownloadStatus.DOWNLOADING, manager.downloadQueue.status(pack.id))
+        assertTrue(manager.downloadQueue.complete(pack.id))
+        assertEquals(PackDownloadStatus.DONE, manager.downloadQueue.status(pack.id))
     }
 
     @Test fun snappingCoveredWhenPackExists() {
