@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -137,7 +139,7 @@ fun QrScannerScreen(maxChars: Int, onDecoded: (String) -> Unit, onClose: () -> U
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxWidth().weight(1f))
         Text(status)
-        Button(onClick = onClose, modifier = Modifier.padding(top = 8.dp)) {
+        CyberdeckButton(onClick = onClose, modifier = Modifier.padding(top = 8.dp)) {
             Text("Close scanner")
         }
     }
