@@ -14,7 +14,7 @@ class VoiceNavigationServiceTest {
     private val origin = GeoCoordinate(44.0, -93.0)
     private val northTarget = GeoCoordinate(44.001, -93.0)
 
-    private class Fixture(var speakerResult: Boolean = true) {
+    private inner class Fixture(var speakerResult: Boolean = true) {
         val spoken = mutableListOf<String>()
         var nowMs = 0L
         val service = VoiceNavigationService(
