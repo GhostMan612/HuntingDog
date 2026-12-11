@@ -170,19 +170,20 @@ class LayerCatalogTest {
                 appliedAtUtc = "2026-12-08T16:00:00Z")
         )
         assertEquals(2, applied)
-        LayerCatalogRepository(JdbcReferenceQuery(connection)).use { repo ->
-            assertEquals(2, repo.stylesheet().version)
-            assertEquals(0.4, repo.layers().single { it.id == "public-land" }.paint()["fill-opacity"].toString().toDouble(), 0.0)
-            assertTrue(repo.layers().none { it.id == "trails" })
-            assertTrue(repo.layersForBasemap("topo").none { it.id == "trails" })
-        }
+        // Journal first: the repository below owns (and closes) the shared
+        // connection when its `use` block ends.
         connection.createStatement().use {
             val journal = it.executeQuery("SELECT version, change_count FROM catalog_increment")
             assertTrue(journal.next())
             assertEquals(2, journal.getInt(1))
             assertEquals(2, journal.getInt(2))
         }
-        connection.close()
+        LayerCatalogRepository(JdbcReferenceQuery(connection)).use { repo ->
+            assertEquals(2, repo.stylesheet().version)
+            assertEquals(0.4, repo.layers().single { it.id == "public-land" }.paint()["fill-opacity"].toString().toDouble(), 0.0)
+            assertTrue(repo.layers().none { it.id == "trails" })
+            assertTrue(repo.layersForBasemap("topo").none { it.id == "trails" })
+        }
     }
 
     @Test fun incrementReplayIsRejected() {

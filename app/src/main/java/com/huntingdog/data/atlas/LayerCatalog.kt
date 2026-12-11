@@ -254,9 +254,11 @@ object LayerCatalogSync {
                 }
             }
             for (layerId in increment.deletes) {
+                // FK order: basemap_layer and catalog_tag both reference
+                // catalog_layer, so they must be deleted before it.
+                writer.exec("DELETE FROM basemap_layer WHERE layer_id = ?", listOf(layerId))
                 writer.exec("DELETE FROM catalog_tag WHERE layer_id = ?", listOf(layerId))
                 writer.exec("DELETE FROM catalog_layer WHERE layer_id = ?", listOf(layerId))
-                writer.exec("DELETE FROM basemap_layer WHERE layer_id = ?", listOf(layerId))
             }
             writer.exec(
                 "UPDATE catalog_meta SET version = ? WHERE stylesheet_name = " +
