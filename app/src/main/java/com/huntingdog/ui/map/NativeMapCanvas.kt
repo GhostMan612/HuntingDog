@@ -6,6 +6,7 @@ package com.huntingdog.ui.map
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.opengl.EGL14
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,12 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.*
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
+import kotlin.math.roundToInt
+
+// A-P3-22: bottom-sheet camera padding, in dp. The sheet height is not
+// measurable from the canvas; 320 dp is the documented default — tune if the
+// pin sheet grows.
+private const val SHEET_PADDING_DP = 320
 
 object MapGlSupport {
     fun available(context: Context): Boolean {
@@ -65,7 +72,10 @@ fun NativeMapCanvas(
     guidanceTarget: GeoCoordinate? = null,
     centerSignal: Long = 0L,
     northUpSignal: Long = 0L,
-    allowLiveTiles: Boolean = true
+    allowLiveTiles: Boolean = true,
+    // A-P3-22: true while any bottom sheet is open, so the camera focal point
+    // moves up and a selected pin does not sit under the sheet.
+    sheetOpen: Boolean = false
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -118,7 +128,13 @@ fun NativeMapCanvas(
             ready.uiSettings.isLogoEnabled = false
             ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }
             ready.addOnMapClickListener { point ->
-                val hit = ready.queryRenderedFeatures(ready.projection.toScreenLocation(point), "tactical-pins").firstOrNull()
+                // A-P3-21: 48 dp touch slop — query a box around the tap, not
+                // the exact point. Glove/field taps on the 8 dp pin circles
+                // missed with exact-point hit-testing.
+                val screen = ready.projection.toScreenLocation(point)
+                val slop = 24f * context.resources.displayMetrics.density
+                val box = RectF(screen.x - slop, screen.y - slop, screen.x + slop, screen.y + slop)
+                val hit = ready.queryRenderedFeatures(box, "tactical-pins").firstOrNull()
                 hit?.getStringProperty("id")?.let(select)
                 hit != null
             }
@@ -286,6 +302,15 @@ fun NativeMapCanvas(
         style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
+    // A-P3-22: camera padding for the bottom sheet. When a sheet is open the
+    // camera focal point moves up so a selected pin (or the user location)
+    // does not sit under the sheet; when no sheet is open the padding is 0
+    // and behaviour is unchanged.
+    LaunchedEffect(map, sheetOpen) {
+        val readyMap = map ?: return@LaunchedEffect
+        val bottomPx = if (sheetOpen) (SHEET_PADDING_DP * context.resources.displayMetrics.density).roundToInt() else 0
+        readyMap.setPadding(0, 0, 0, bottomPx)
+    }
     LaunchedEffect(map, northUpSignal) {
         val readyMap = map ?: return@LaunchedEffect
         if (northUpSignal > 0 && northUpSignal != lastNorthUpSignal) {

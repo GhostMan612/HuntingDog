@@ -13,7 +13,7 @@ import org.junit.Test
  * REFERENCE-SQL suite for the recording-session tables (REA auto-copy
  * wave 2 item 4, OsmAnd 2C): every test here builds its database from
  * schemas/field_vault.sql via JdbcReferenceQuery.vault(), mirroring the
- * Migration(5, 6) SQL in VaultDatabase.kt. These tests prove the SQL
+ * Migration(6, 7) SQL in VaultDatabase.kt. These tests prove the SQL
  * shape — tables, the status CHECK, cascading foreign keys, the unique
  * segment index, fix ordering — not the Room mapping, which is covered
  * on-device. Same split as VaultSchemaTest: the reference SQL carries

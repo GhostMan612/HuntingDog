@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,7 +63,7 @@ fun FieldStatusStrip(
             Text(if (solar == null) "GNSS ${telemetry.gnssState.lowercase()} • light estimate unavailable • Verify with MN DNR"
                 else "Light estimate ${time(solar.legalShootingStartUtc)}–${time(solar.legalShootingEndUtc)} • Verify with MN DNR",
                 style = textStyle)
-            if (telemetry.gnssState == "PERMISSION_REQUIRED") TextButton(onClick = {
+            if (telemetry.gnssState == "PERMISSION_REQUIRED") CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
                 permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }) { Text("Enable foreground GNSS") }
         }

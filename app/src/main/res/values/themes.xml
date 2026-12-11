@@ -1,6 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- App theme (unchanged from main): solid splash colour behind Compose. -->
     <style name="Theme.HuntingDog" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/splash_background</item>
+    </style>
+    <!-- P6 layer 1: the launch theme. Applied to MainActivity in the manifest;
+         MainActivity switches to Theme.HuntingDog in onCreate before setContent.
+         The window background is the startup image (layer-list), so a cold
+         start never shows a plain white/black screen. -->
+    <style name="Theme.HuntingDog.Launch" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_launch</item>
+    </style>
+    <!-- P6 layer 1, red-light variant: same shape, red-on-dark. Selected in
+         MainActivity.onCreate from the stored red-light preference, before
+         super.onCreate(). -->
+    <style name="Theme.HuntingDog.Launch.Red" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_launch_red</item>
     </style>
 </resources>

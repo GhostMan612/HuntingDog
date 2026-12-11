@@ -8,6 +8,7 @@ import com.huntingdog.data.vault.PinType
 import com.huntingdog.data.vault.PinVisibility
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultPolicy
+import com.huntingdog.data.vault.VISIBLE_PINS_SQL
 import java.sql.SQLException
 import org.junit.After
 import org.junit.Assert.*
@@ -67,6 +68,26 @@ class VaultSchemaTest {
         query.connection.createStatement().use { it.executeUpdate("DROP TRIGGER secret_spot_insert_guard") }
         insert("SECRET_FISHING_SPOT", "TRUSTED_MESH")
         assertTrue(query.rows(MESH_CANDIDATES_SQL).isEmpty())
+    }
+    // Plan D, A-P2-15: a tombstoned pin is excluded from mesh shares and
+    // from the UI/export query, but the row is retained in the table.
+    @Test fun meshSqlExcludesDeletedPins() {
+        insert(visibility = "TRUSTED_MESH")
+        query.connection.createStatement().use { it.executeUpdate("UPDATE tactical_pins SET deleted=1, deleted_at_utc=2") }
+        assertTrue(query.rows(MESH_CANDIDATES_SQL).isEmpty())
+    }
+    @Test fun visiblePinsSqlReturnsLivePins() {
+        insert(visibility = "TRUSTED_MESH")
+        assertEquals(1, query.rows(VISIBLE_PINS_SQL).size)
+    }
+    @Test fun visiblePinsSqlExcludesDeletedPinsButRetainsTheRow() {
+        insert(visibility = "TRUSTED_MESH")
+        query.connection.createStatement().use { it.executeUpdate("UPDATE tactical_pins SET deleted=1, deleted_at_utc=2") }
+        assertTrue(query.rows(VISIBLE_PINS_SQL).isEmpty())
+        val retained = query.rows("SELECT * FROM tactical_pins").single()
+        assertEquals("pin", retained["pin_id"])
+        assertEquals("1", retained["deleted"])
+        assertEquals("2", retained["deleted_at_utc"])
     }
     @Test fun invalidPinTypeIsRejected() { assertThrows(SQLException::class.java) { insert("NOT_A_PIN") } }
     @Test fun invalidVisibilityIsRejected() { assertThrows(SQLException::class.java) { insert(visibility = "PUBLIC") } }
