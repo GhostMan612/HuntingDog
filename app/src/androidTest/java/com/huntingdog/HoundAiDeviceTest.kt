@@ -34,6 +34,7 @@ class HoundAiDeviceTest {
     private fun fixture() = File(context.noBackupFilesDir, "hound-test-${UUID.randomUUID()}").apply { mkdirs() }
 
     @Test fun houndOrbIsReachableAndFreeIsReadOnly() {
+        compose.waitForAppContent()
         compose.onNodeWithContentDescription("Open Hound Voice Orb").performClick()
         compose.onNodeWithText("Hound Voice Orb").assertIsDisplayed()
         if (BuildConfig.IS_PRO_EDITION) {
@@ -47,6 +48,7 @@ class HoundAiDeviceTest {
     }
 
     @Test fun houndSettingsDraftsNeverPersistOnKeystrokes() {
+        compose.waitForAppContent()
         val store = PersonaStore(File(context.noBackupFilesDir, "persona"))
         val before = store.read()
         compose.onNodeWithContentDescription("Open Settings").performClick()

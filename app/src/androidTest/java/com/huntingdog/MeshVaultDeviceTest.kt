@@ -155,6 +155,7 @@ class MeshVaultDeviceTest {
     }
 
     @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
+        compose.waitForAppContent()
         compose.onNodeWithText("Vault").performClick()
         compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()

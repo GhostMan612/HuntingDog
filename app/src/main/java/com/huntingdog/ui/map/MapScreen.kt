@@ -68,6 +68,7 @@ import com.huntingdog.ui.ai.AnimatedHoundOrb
 import com.huntingdog.ui.ai.HoundOrbMode
 import com.huntingdog.ui.ai.HoundOrbSheet
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import com.huntingdog.ui.theme.cyberdeck.DialTape
 import com.huntingdog.ui.recon.ReconMissionSheet
 import com.huntingdog.R
@@ -76,7 +77,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, onOpenSettings: () -> Unit, onOpenGlobalSettings: () -> Unit = {}, activityId: String? = null) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, activityId: String? = null) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
@@ -188,12 +189,6 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         exportGpx = null
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        com.huntingdog.ui.AppBanner(
-            tab = "Map",
-            night = nightVisionMode,
-            onOpenGlobalSettings = onOpenGlobalSettings,
-            onOpenDrawer = onOpenSettings
-        )
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -283,7 +278,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         }
                     }
                 }
-                TextButton(onClick = { legendsSheet = true }) { Text("Legends") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { legendsSheet = true }) { Text("Legends") }
             }
             if (guidance != null && guidanceDismissedFor != activeStandId) {
                 BearingGuidanceCard(
@@ -444,13 +439,13 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     if (exportGpx != null) AlertDialog(onDismissRequest = { exportGpx = null },
         title = { Text("Export locations") },
         text = { Text("Standard export excludes all secret fishing spots and private vault locations. Including private locations writes an UNENCRYPTED file to your chosen destination, including secret spots and tracks. This never unlocks mesh sharing.") },
-        confirmButton = { TextButton(onClick = { launchExport(false) }) { Text("Standard export") } },
-        dismissButton = { TextButton(onClick = { launchExport(true) }) { Text("Confirm private plaintext export") } })
+        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { launchExport(false) }) { Text("Standard export") } },
+        dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { launchExport(true) }) { Text("Confirm private plaintext export") } })
     if (removePack && pack != null) AlertDialog(onDismissRequest = { removePack = false },
         title = { Text("Remove offline pack?") },
         text = { Text("Remove ${pack.name} from this app. Encrypted vault pins and tracks are not removed.") },
-        confirmButton = { TextButton(onClick = { model.removeMapPack(pack); removePack = false }) { Text("Remove pack") } },
-        dismissButton = { TextButton(onClick = { removePack = false }) { Text("Cancel") } })
+        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.removeMapPack(pack); removePack = false }) { Text("Remove pack") } },
+        dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { removePack = false }) { Text("Cancel") } })
 }
 
 @Composable
@@ -514,7 +509,7 @@ private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            TextButton(onClick = onDismiss) { Text("Dismiss") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onDismiss) { Text("Dismiss") }
         }
     }
 }
@@ -605,22 +600,22 @@ private fun MapToolsSheet(
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onImportPack) { Text("Import offline pack") }
-            if (pack != null) TextButton(onClick = onRemovePack) { Text("Remove offline pack") }
-            TextButton(enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
-            TextButton(enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
-            TextButton(enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onImportPack) { Text("Import offline pack") }
+            if (pack != null) CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onRemovePack) { Text("Remove offline pack") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onOpenRemoteMarker) { Text("Remote marker") }
-            TextButton(onClick = onOpenRecon) { Text("Recon mission planner") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRemoteMarker) { Text("Remote marker") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRecon) { Text("Recon mission planner") }
         }
         if (orphanedFiles.isNotEmpty()) {
             Text("Orphaned pack files (not registered)", style = MaterialTheme.typography.titleMedium)
             orphanedFiles.forEach { name ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { onRemoveOrphanedFile(name) }) { Text("Remove") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { onRemoveOrphanedFile(name) }) { Text("Remove") }
                 }
             }
         }
@@ -655,7 +650,7 @@ private fun MapToolsSheet(
                             contentDescription = pin.type.name,
                             modifier = Modifier.size(28.dp)
                         )
-                        TextButton(onClick = { onSelectPin(pin.id) }, modifier = Modifier.weight(1f)) {
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { onSelectPin(pin.id) }, modifier = Modifier.weight(1f)) {
                             Text("${pin.type} • ${pin.title}")
                         }
                         if (pin.type == PinType.TRAP) {
@@ -704,7 +699,7 @@ private fun PinDropSheet(
         OutlinedTextField(bearing, { bearing = it }, label = { Text("Facing bearing ° (optional)") })
         if (type == PinType.TRAP) {
             OutlinedTextField(interval, { interval = it }, label = { Text("Trap check interval hours") })
-            TextButton(onClick = { checked = System.currentTimeMillis() }) { Text(if (checked == null) "Mark checked now" else "Checked: ${java.time.Instant.ofEpochMilli(checked!!)} • check now") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { checked = System.currentTimeMillis() }) { Text(if (checked == null) "Mark checked now" else "Checked: ${java.time.Instant.ofEpochMilli(checked!!)} • check now") }
         }
         if (type == PinType.SECRET_FISHING_SPOT) Text("Secret fishing spot • PRIVATE_VAULT • never mesh-exportable")
         else Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -714,7 +709,7 @@ private fun PinDropSheet(
         }
         OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(onClick = {
+        CyberdeckButton(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             try {
                 val now = System.currentTimeMillis()
@@ -729,7 +724,7 @@ private fun PinDropSheet(
                 onSave(pin)
             } catch (_: IllegalArgumentException) { localError = "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)." }
         }) { Text("Save tactical pin") }
-        onDelete?.let { TextButton(onClick = it) { Text("Delete pin") } }
+        onDelete?.let { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = it) { Text("Delete pin") } }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -785,7 +780,7 @@ private fun RemoteMarkerSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = azimuthIsMagnetic, onClick = { azimuthIsMagnetic = true }, label = { Text("Magnetic") })
             FilterChip(selected = !azimuthIsMagnetic, onClick = { azimuthIsMagnetic = false }, label = { Text("True") })
-            TextButton(
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost,
                 enabled = magneticHeadingDeg != null || trueHeadingDeg != null,
                 onClick = {
                     if (magneticHeadingDeg != null) {
@@ -802,7 +797,7 @@ private fun RemoteMarkerSheet(
             Text("Local declination: %+.1f°".format(it), style = MaterialTheme.typography.bodySmall)
         }
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(
+        CyberdeckButton(
             enabled = observer != null && vaultReady,
             onClick = {
                 try {
@@ -843,7 +838,7 @@ private fun RemoteMarkerSheet(
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
-            Button(
+            CyberdeckButton(
                 enabled = vaultReady,
                 onClick = { onSave(computed.toVaultPin(title, nowUtc = System.currentTimeMillis())) }
             ) { Text("Mark target pin") }
