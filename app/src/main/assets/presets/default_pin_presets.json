@@ -240,7 +240,7 @@
       "geometry": [
         "point"
       ],
-      "icon": "pin-scout",
+      "icon": "pin-blood_trail",
       "id": "huntingdog.blood-trail",
       "name": "Blood Trail",
       "removeTags": {},
@@ -268,7 +268,7 @@
       "geometry": [
         "point"
       ],
-      "icon": "pin-compass",
+      "icon": "pin-trail_marker",
       "id": "huntingdog.trail-marker",
       "name": "Trail Marker",
       "removeTags": {},
@@ -324,7 +324,7 @@
       "geometry": [
         "point"
       ],
-      "icon": "pin-water",
+      "icon": "pin-water_source",
       "id": "huntingdog.water-source",
       "name": "Water Source",
       "removeTags": {},
@@ -353,7 +353,7 @@
       "geometry": [
         "point"
       ],
-      "icon": "pin-compass",
+      "icon": "pin-hazard",
       "id": "huntingdog.hazard",
       "name": "Hazard",
       "removeTags": {},
