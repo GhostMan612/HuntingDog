@@ -79,7 +79,7 @@ object PinShareGate {
      * [PinGroupPolicy.effectiveVisibility].
      */
     fun evaluate(pin: VaultPin, group: PinGroup?, groupKnown: Boolean): PinSharePermission {
-        if (pin.deleted) return PinSharePermission.Denied(PinShareDenial.DELETED)
+        if (pin.deletedFlag) return PinSharePermission.Denied(PinShareDenial.DELETED)
         if (pin.type == PinType.SECRET_FISHING_SPOT) {
             return PinSharePermission.Denied(PinShareDenial.SECRET_FISHING_SPOT)
         }

@@ -49,13 +49,6 @@ import kotlinx.coroutines.sync.withLock
  *   a display-name snapshot. The hunt-area model itself is wave-4 item 14
  *   (HuntWise 12E); this slice does not depend on it.
  */
-enum class HuntSpecies(val displayName: String) {
-    WHITETAIL("Whitetail"),
-    TURKEY("Turkey"),
-    WATERFOWL("Waterfowl"),
-    BIG_GAME("Big Game"),
-    OTHER("Other");
-}
 
 /**
  * One validation failure on a [HuntCastAlertDraft]. Messages are the

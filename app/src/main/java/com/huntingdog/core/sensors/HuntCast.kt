@@ -86,7 +86,8 @@ enum class HuntSpecies(
     WHITETAIL("whitetail deer", true),
     TURKEY("turkey", false),
     WATERFOWL("waterfowl", false),
-    BIG_GAME("big game", false)
+    BIG_GAME("big game", false),
+    OTHER("other", false)
 }
 
 enum class RutPhase {

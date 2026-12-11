@@ -78,12 +78,16 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, activityId: String? = null) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    var layerMode by remember { mutableStateOf(MapLayerMode.STREET) }
+    // REA 7G: the picked activity selects the default layer mode (see
+    // ActivityMapDefaults); the remember key re-applies the default when the
+    // activity changes, and a manual layer switch afterwards is kept until
+    // then. No activity (or an unparsable taxonomy) keeps today's default.
+    var layerMode by remember(activityId) { mutableStateOf(ActivityMapDefaults.defaultLayerMode(context, activityId)) }
     val (style, styleError) = remember(layerMode, pack, nightVisionMode) {
         if (layerMode == MapLayerMode.OFFLINE) {
             runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
@@ -168,6 +172,16 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 from, rawHeading, GeoCoordinate(target.lat, target.lon), target.title
             )
         }.getOrNull()
+    }
+    // 8J voice navigation (opt-in per session): when enabled, the
+    // maneuver-observation service speaks the guidance turns. Off by default;
+    // dismissing the guidance card silences it too — the service is fed null
+    // while the card is dismissed, which resets its per-target state.
+    var voiceNavEnabled by remember { mutableStateOf(false) }
+    val spokenGuidance = if (guidanceDismissedFor == activeStandId) null else guidance
+    LaunchedEffect(spokenGuidance, voiceNavEnabled) {
+        if (voiceNavEnabled) model.voiceNavigation.onGuidance(spokenGuidance)
+        else model.voiceNavigation.onGuidance(null)
     }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
@@ -283,6 +297,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 BearingGuidanceCard(
                     guidance = guidance,
                     onDismiss = { guidanceDismissedFor = activeStandId },
+                    voiceEnabled = voiceNavEnabled,
+                    onVoiceToggle = { voiceNavEnabled = !voiceNavEnabled },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -487,7 +503,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 }
 
 @Composable
-private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, voiceEnabled: Boolean, onVoiceToggle: () -> Unit, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     Surface(
@@ -547,7 +563,14 @@ private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onDismiss) { Text("Dismiss") }
+            Column {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onDismiss) { Text("Dismiss") }
+                // 8J voice navigation toggle: speaks the guidance turns
+                // through the offline TTS backend. Off by default.
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onVoiceToggle) {
+                    Text(if (voiceEnabled) "Voice on" else "Voice off")
+                }
+            }
         }
     }
 }

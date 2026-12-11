@@ -69,6 +69,16 @@ data class VaultPin(
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
 
+    // Mesh-supplied glyph (REA 1C, Meshtastic ideas-only): the single
+    // Unicode code point rendered for this pin when set — e.g. a mesh peer
+    // sharing a waypoint with an emoji icon. @Ignore, same pattern as
+    // groupId above: in-memory / exchange only, NOT a Room column yet —
+    // persisting it needs a migration, which is the follow-up, not this PR.
+    // Validated at render time by MapGlyphRegistry (invalid -> type
+    // default); do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field either — every
+    // copy() of a pin with a glyph must re-apply it, same as groupId.
+    @Ignore var glyph: String? = null
     // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
     // ideas-only). Same @Ignore body-var precedent as groupId above:
     // Room does not persist these, kotlinx does not serialize them, and
@@ -169,10 +179,12 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }.copySyncFlagsFrom(pin)
+        return pin.copy().also { it.groupId = group.id; it.glyph = pin.glyph }
+            .copySyncFlagsFrom(pin)
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }.copySyncFlagsFrom(pin)
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null; it.glyph = pin.glyph }
+        .copySyncFlagsFrom(pin)
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
@@ -280,6 +292,8 @@ class VaultConverters {
     @TypeConverter fun pinTypeName(value: PinType): String = value.name
     @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
     @TypeConverter fun visibilityName(value: PinVisibility): String = value.name
+    @TypeConverter fun recordingStatus(value: String): RecordingSessionStatus = RecordingSessionStatus.valueOf(value)
+    @TypeConverter fun recordingStatusName(value: RecordingSessionStatus): String = value.name
 }
 
 object VaultPolicy {
@@ -303,7 +317,10 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }.copySyncFlagsFrom(pin)
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
+                it.groupId = pin.groupId
+                it.glyph = pin.glyph
+            }.copySyncFlagsFrom(pin)
         } else pin
     }
 

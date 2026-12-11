@@ -15,11 +15,11 @@ class PinShareGateTest {
         id: String = "test-pin",
         type: PinType = PinType.STAND_BLIND,
         visibility: PinVisibility = PinVisibility.TRUSTED_MESH,
-        deleted: Boolean = false,
+        deletedFlag: Boolean = false,
         groupId: String? = null
     ) = VaultPin(
         id = id, type = type, title = "North stand", lat = 46.0, lon = -94.5,
-        visibility = visibility, deleted = deleted, createdAtUtc = 1, updatedAtUtc = 1
+        visibility = visibility, deletedFlag = deletedFlag, createdAtUtc = 1, updatedAtUtc = 1
     ).also { it.groupId = groupId }
 
     private fun group(
@@ -56,7 +56,7 @@ class PinShareGateTest {
 
     @Test fun deletedPinIsDeniedWhateverItsVisibilityWas() {
         val permission = PinShareGate.evaluate(
-            pin(visibility = PinVisibility.EXPORTABLE, deleted = true), null, true
+            pin(visibility = PinVisibility.EXPORTABLE, deletedFlag = true), null, true
         )
         assertEquals(PinSharePermission.Denied(PinShareDenial.DELETED), permission)
     }
@@ -114,7 +114,7 @@ class PinShareGateTest {
             pin(id = "ok"),
             pin(id = "private", visibility = PinVisibility.PRIVATE_VAULT),
             pin(id = "secret", type = PinType.SECRET_FISHING_SPOT),
-            pin(id = "deleted", visibility = PinVisibility.EXPORTABLE, deleted = true)
+            pin(id = "deleted", visibility = PinVisibility.EXPORTABLE, deletedFlag = true)
         )
         assertEquals(listOf("ok"), PinShareGate.shareablePins(pins).map { it.id })
     }

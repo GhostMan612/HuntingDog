@@ -267,14 +267,15 @@ interface VaultDao {
 }
 
 @Database(
-    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class],
-    version = 6,
+    entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class, RecordingSessionEntity::class, RecordingSegmentEntity::class, RecordingFixEntity::class, RecordingWaypointEntity::class],
+    version = 7,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
 abstract class VaultDatabase : RoomDatabase() {
     abstract fun dao(): VaultDao
     abstract fun deltaJournalDao(): DeltaJournalDao
+    abstract fun recordingSessionDao(): RecordingSessionDao
 
     companion object {
         const val NAME = "field_vault.db"
@@ -343,6 +344,45 @@ abstract class VaultDatabase : RoomDatabase() {
                         override fun migrate(db: SupportSQLiteDatabase) {
                             db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
                             db.execSQL("ALTER TABLE tactical_pins ADD COLUMN deleted_at_utc INTEGER")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(6, 7) {
+                        // REA auto-copy wave 2 item 4 (OsmAnd 2C, SQLite
+                        // recording session, ideas-only): the
+                        // session/segment/fix/waypoint tables behind the
+                        // live track recorder. The status CHECK lives in
+                        // migration SQL only, not in the Room entity or
+                        // the exported schema JSON — the same split as
+                        // the delta_journal method CHECK in
+                        // Migration(4, 5) and the mesh_ledger packet_type
+                        // CHECK in Migration(2, 3).
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS recording_sessions (
+                                session_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL,
+                                status TEXT NOT NULL CHECK(status IN ('RECORDING', 'PAUSED', 'FINISHED', 'DISCARDED')),
+                                started_at_utc INTEGER NOT NULL, ended_at_utc INTEGER,
+                                created_at_utc INTEGER NOT NULL, updated_at_utc INTEGER NOT NULL)""")
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS recording_segments (
+                                segment_id TEXT NOT NULL PRIMARY KEY, session_id TEXT NOT NULL,
+                                segment_index INTEGER NOT NULL, started_at_utc INTEGER NOT NULL, ended_at_utc INTEGER,
+                                FOREIGN KEY(session_id) REFERENCES recording_sessions(session_id) ON DELETE CASCADE)""")
+                            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_recording_segments_session ON recording_segments(session_id, segment_index)")
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS recording_fixes (
+                                fix_id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, segment_id TEXT NOT NULL,
+                                sequence INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
+                                altitude_m REAL, accuracy_m REAL, heading_deg REAL, at_utc INTEGER NOT NULL, elapsed_nanos INTEGER NOT NULL,
+                                FOREIGN KEY(session_id) REFERENCES recording_sessions(session_id) ON DELETE CASCADE,
+                                FOREIGN KEY(segment_id) REFERENCES recording_segments(segment_id) ON DELETE CASCADE)""")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_fixes_session ON recording_fixes(session_id)")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_fixes_segment ON recording_fixes(segment_id, sequence)")
+                            db.execSQL("""CREATE TABLE IF NOT EXISTS recording_waypoints (
+                                waypoint_id TEXT NOT NULL PRIMARY KEY, session_id TEXT NOT NULL, segment_id TEXT,
+                                lat REAL NOT NULL, lon REAL NOT NULL, altitude_m REAL,
+                                title TEXT NOT NULL, notes TEXT NOT NULL, at_utc INTEGER NOT NULL,
+                                FOREIGN KEY(session_id) REFERENCES recording_sessions(session_id) ON DELETE CASCADE,
+                                FOREIGN KEY(segment_id) REFERENCES recording_segments(segment_id) ON DELETE CASCADE)""")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_waypoints_session ON recording_waypoints(session_id)")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_waypoints_segment ON recording_waypoints(segment_id)")
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })
