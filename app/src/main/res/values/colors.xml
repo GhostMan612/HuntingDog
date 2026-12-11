@@ -3,4 +3,6 @@
     <color name="splash_background">#101613</color>
     <color name="notification">#B08D57</color>
     <color name="notification_warning">#B3261E</color>
+    <!-- P6 layer 1, red-light variant: the RedLight gunmetal (CyberdeckPalettes.RedLight.gunmetal). -->
+    <color name="splash_background_red">#140404</color>
 </resources>
