@@ -48,9 +48,13 @@ import com.huntingdog.core.mesh.MantleTrustCardCodec
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshIdentity
 import com.huntingdog.core.mesh.PeerTrust
+import com.huntingdog.core.mesh.PinDeletePayload
 import com.huntingdog.core.mesh.PinSharePayload
+import com.huntingdog.core.mesh.PendingMeshPack
 import com.huntingdog.core.mesh.QrPinPackCodec
+import com.huntingdog.core.mesh.SosActivationComposer
 import com.huntingdog.core.mesh.SosBeaconPayload
+import com.huntingdog.core.mesh.SosBroadcastPack
 import com.huntingdog.core.mesh.StandStatusPayload
 import com.huntingdog.core.mesh.TextMessagePayload
 import com.huntingdog.core.recon.AircraftTelemetry
@@ -63,6 +67,7 @@ import com.huntingdog.core.entitlement.EditionEntitlementProvider
 import com.huntingdog.core.entitlement.createEntitlementRepository
 import com.huntingdog.core.entitlement.ProFeature
 import com.huntingdog.core.ai.*
+import com.huntingdog.core.map.VoiceNavigationService
 import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.AndroidMapPackInspector
 import com.huntingdog.core.map.OfflineMapPack
@@ -209,13 +214,33 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         require(HardwareTierAdvisor.advise(houndHardware(), spec.sizeBytes).tier == spec.tier)
         spec
     }, sharedLoader = sharedLoader)
-    val voice = HoundVoiceBridge(AndroidOfflineVoiceBackend(application), ::requireHoundAccess)
+    // 8J voice navigation shares the offline TTS backend with the Hound voice
+    // bridge: navigation prompts are a map feature, not an AI feature, so they
+    // must not go through the Hound entitlement gate (HoundVoiceBridge.speak
+    // requires Hound access). The backend creates a fresh TextToSpeech engine
+    // per speak() call, so sharing it is safe; HoundVoiceBridge.stop() closing
+    // it only drops the current engine handle.
+    private val offlineVoiceBackend = AndroidOfflineVoiceBackend(application)
+    val voice = HoundVoiceBridge(offlineVoiceBackend, ::requireHoundAccess)
+    /** 8J: voice navigation — a maneuver-observation service that speaks
+     * bearing-guidance turns (start / turn-hint change / arrival) through the
+     * shared offline TTS backend. Fed guidance snapshots by MapScreen; the
+     * service dedupes and cooldown-gates every prompt itself. */
+    val voiceNavigation = VoiceNavigationService(
+        speaker = { text -> offlineVoiceBackend.speak(text) {} }
+    )
     private val meshMutable = MutableStateFlow(MeshUiState())
     val mesh = meshMutable.asStateFlow()
     private var meshIdentity: MeshIdentity? = null
     val meshTransport = AndroidMeshTransport(application) { meshIdentity?.peerId.orEmpty() }
     private val reconBridge: ReconAircraftBridge = DjiMobileSdkBridge()
-    private var pendingMeshBytes: ByteArray? = null
+    // Plan D, A-P2-4: the single pack awaiting radio send. Cleared after a
+    // successful send so the same signed bytes can never be re-sent (the
+    // peer would reject the replayed packetId while the UI reported success).
+    private val pendingPack = PendingMeshPack()
+    // REA 8I: one generated SOS pack per paired peer, keyed by recipient peer
+    // id. Created by activateMeshSos(), sent by sendSosPackViaRadio().
+    private var pendingSosPacks: Map<String, ByteArray> = emptyMap()
     private val nativeUnloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val incomingQueue = SerialPacketProcessor { text ->
         try {
@@ -302,6 +327,12 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             meshTransport.capabilityMessage.collect { message ->
                 meshMutable.update { it.copy(transportMessage = message) }
+            }
+        }
+        // A-P3-10: collect the receive-queue drop count alongside the message.
+        viewModelScope.launch {
+            meshTransport.droppedPackets.collect { count ->
+                meshMutable.update { it.copy(droppedPackets = count) }
             }
         }
         viewModelScope.launch {
@@ -401,7 +432,6 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                launch { repository.meshLedger.collect { ledger -> meshMutable.update { it.copy(ledger = ledger) } } }
                 launch {
                     repository.droneMissions.collect { missions ->
                         mutable.update { current ->
@@ -1511,34 +1541,69 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
-        if (identity != null && vault != null) refreshDecodedLedger()
+        if (identity != null && vault != null) refreshLedgerPage()
     }
 
-    private fun refreshDecodedLedger() {
+    /**
+     * Plan D, A-P2-1/A-P2-9: the ledger decode path loads one bounded page,
+     * never the whole table. The VM no longer subscribes to the ledger Flow
+     * (which re-emitted up to the retention cap on every receive); pages are
+     * reloaded explicitly after a receive and on page navigation. Entries
+     * whose payload fails to decode are recorded in [MeshUiState.undecodableLedgerIds]
+     * and rendered as "stored but undecodable" instead of being silently
+     * swallowed.
+     */
+    private fun refreshLedgerPage(page: Int = meshMutable.value.ledgerPage) {
         val identity = meshIdentity ?: return
         val repository = vault ?: return
         viewModelScope.launch {
             try {
-                val entries = withContext(Dispatchers.IO) { repository.ledgerEntries() }
+                val total = withContext(Dispatchers.IO) { repository.ledgerTotalCount() }
+                val maxPage = if (total <= 0) 0 else (total - 1) / MESH_LEDGER_PAGE_SIZE
+                val clampedPage = page.coerceIn(0, maxPage)
+                val entries = withContext(Dispatchers.IO) {
+                    repository.ledgerPage(MESH_LEDGER_PAGE_SIZE, clampedPage * MESH_LEDGER_PAGE_SIZE)
+                }
                 val peers = withContext(Dispatchers.IO) { repository.meshPeers.first() }
                     .associateBy({ it.peerId }, { it.toTrust() })
                 val decoded = mutableMapOf<String, String>()
-                for (entry in entries.take(20)) {
+                val undecodable = mutableSetOf<String>()
+                for (entry in entries) {
                     try {
                         val payload = MantlePacketCodec.decode(entry.cborPayload, identity, peers) { false }.payload
                         decoded[entry.packetId] = meshPayloadSummary(payload)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        Unit
+                        undecodable += entry.packetId
                     }
                 }
-                meshMutable.update { it.copy(decodedLedger = decoded) }
+                meshMutable.update {
+                    it.copy(
+                        ledger = entries,
+                        ledgerTotal = total,
+                        ledgerPage = clampedPage,
+                        decodedLedger = decoded,
+                        undecodableLedgerIds = undecodable
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 meshMutable.update { it.copy(message = "Mesh history is unavailable; the encrypted ledger was not changed.") }
             }
+        }
+    }
+
+    /** Plan D, A-P2-9: move the ledger UI one page newer (towards page 0). */
+    fun ledgerPreviousPage() {
+        if (meshMutable.value.ledgerPage > 0) refreshLedgerPage(meshMutable.value.ledgerPage - 1)
+    }
+
+    /** Plan D, A-P2-9: move the ledger UI one page older. */
+    fun ledgerNextPage() {
+        if ((meshMutable.value.ledgerPage + 1) * MESH_LEDGER_PAGE_SIZE < meshMutable.value.ledgerTotal) {
+            refreshLedgerPage(meshMutable.value.ledgerPage + 1)
         }
     }
 
@@ -1551,7 +1616,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 message = "Verified packet recorded in encrypted mesh ledger. Replay is rejected."
             )
         }
-        refreshDecodedLedger()
+        refreshLedgerPage(0)
     }
 
     fun pairMeshPeer(card: String) = meshAction {
@@ -1604,6 +1669,50 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    // REA 8I — SOS activation, reimagined as a mesh broadcast. One button,
+    // one pre-loaded message (GPS coordinates + account identity, composed by
+    // SosActivationComposer), one signed encrypted pack per paired peer.
+    // This is a mesh broadcast ONLY: no SMS, no call center, no satellite
+    // service — the onX SOS flow is a negative pattern here, not a model.
+    // The transport is unicast per peer, so "broadcast" is a fan-out: the
+    // same beacon payload encrypted separately for each recipient. Packs are
+    // created, not sent — send each by radio (sendSosPackViaRadio) or show
+    // its QR pack text. The old unicast createMeshSos() is untouched.
+    fun activateMeshSos() = meshAction {
+        val identity = checkNotNull(meshIdentity) { "Mesh identity unavailable" }
+        val peers = meshMutable.value.peers
+        require(peers.isNotEmpty()) {
+            "No paired peers — pair a partner first. SOS broadcasts to paired peers only; there is no call center to send to."
+        }
+        val current = telemetry.value
+        val hasFix = current.gnssState == "FIX" &&
+            (current.fixAgeMs ?: Long.MAX_VALUE) <= 120_000 &&
+            current.latitude != null && current.longitude != null
+        val activation = SosActivationComposer.compose(
+            displayName = identity.displayName,
+            peerId = identity.peerId,
+            latitude = if (hasFix) current.latitude else null,
+            longitude = if (hasFix) current.longitude else null,
+            atUtc = System.currentTimeMillis()
+        )
+        val payload = activation.toPayload()
+        val packs = mutableMapOf<String, ByteArray>()
+        val summaries = peers.map { peer ->
+            val bytes = meshService.create(payload, peer.toTrust())
+            packs[peer.peerId] = bytes.copyOf()
+            SosBroadcastPack(peer.peerId, peer.displayName, QrPinPackCodec.encodeText(bytes))
+        }
+        pendingSosPacks = packs
+        meshMutable.update {
+            it.copy(
+                sosPacks = summaries,
+                message = "SOS activated: ${summaries.size} encrypted pack(s) created — one per paired peer. " +
+                    "Send each by radio below or show its QR pack text." +
+                    if (hasFix) "" else " This SOS carries no GPS coordinates — no fresh fix was available when it was created."
+            )
+        }
+    }
+
     fun createMeshStandStatus(peerId: String, status: String, expiryMinutes: String) = meshAction {
         val peer = meshPeer(peerId)
         val minutes = expiryMinutes.toInt()
@@ -1618,7 +1727,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun createMeshBytes(bytes: ByteArray, peerId: String, note: String? = null) {
-        pendingMeshBytes = bytes.copyOf()
+        pendingPack.create(bytes, peerId)
         meshMutable.update {
             it.copy(
                 generatedPack = QrPinPackCodec.encodeText(bytes),
@@ -1666,7 +1775,25 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendPendingMeshViaRadio(peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
-        val bytes = pendingMeshBytes ?: throw IllegalStateException("Create a mesh packet first")
+        val bytes = pendingPack.bytesOrThrow()
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = true)
+    }
+
+    // REA 8I: send one fan-out SOS pack by radio. The pack bytes were created
+    // by activateMeshSos() and are keyed by recipient peer id. The shared
+    // pending pack is NOT consumed: SOS sends do not own it.
+    fun sendSosPackViaRadio(packPeerId: String, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
+        val bytes = pendingSosPacks[packPeerId]
+            ?: throw IllegalStateException("Activate SOS first — no SOS pack exists for that peer")
+        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = false)
+    }
+
+    private suspend fun sendMeshBytesViaRadio(
+        bytes: ByteArray,
+        peer: DiscoveredMeshPeer,
+        recipientConfirmed: Boolean,
+        consumePending: Boolean
+    ) {
         val header = MantlePacketCodec.decodeHeader(bytes).header
         require(RadioRecipientBinding.canSendViaRadio(peer.bearer, peer.key, header.recipientPeerId, recipientConfirmed)) {
             if (peer.bearer == MeshBearer.WIFI_DIRECT) {
@@ -1679,7 +1806,18 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         val target = if (peer.bearer == MeshBearer.WIFI_DIRECT) peer.key else header.recipientPeerId
         require(target.isNotBlank()) { "No recipient is selected for radio sending" }
         meshTransport.sendEncrypted(target, packet).getOrThrow()
-        meshMutable.update { it.copy(message = "Packet handed to ${peer.bearer} for ${peer.label}.") }
+        // Plan D, A-P2-4: clear the sent pack so it can never be re-sent.
+        // The peer rejects a replayed packetId; without this the UI reported
+        // success for a packet the peer dropped. The send button stays
+        // disabled until a new pack is created.
+        if (consumePending) pendingPack.clearAfterSend()
+        meshMutable.update {
+            it.copy(
+                generatedPack = "",
+                generatedForPeerId = "",
+                message = "Packet handed to ${peer.bearer} for ${peer.label}."
+            )
+        }
         // G5: lastSeenUtc was only updated on receive. A successful send is
         // contact too — record it best-effort so a failure here cannot rewrite
         // the success message above.
@@ -1702,6 +1840,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         is SosBeaconPayload -> "SOS_BEACON: ${payload.message}" +
             if (payload.latitude != null && payload.longitude != null) " at ${payload.latitude}, ${payload.longitude}" else " (no GPS coordinates)"
         is StandStatusPayload -> "STAND_STATUS: ${payload.status} until ${payload.expiresAtUtc}"
+        is PinDeletePayload -> "PIN_DELETE: ${payload.pinId} (local marker; not propagated)"
     }
 
     private fun MeshPeerEntity.toTrust(): PeerTrust = PeerTrust(
@@ -1997,6 +2136,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         voice.setForeground(false)
+        voiceNavigation.stop()
         meshTransport.setForeground(false)
         // Plan C (A-P3-6): cancel the transport coroutine scope so no transport
         // work outlives the ViewModel. close() also runs the synchronous radio
