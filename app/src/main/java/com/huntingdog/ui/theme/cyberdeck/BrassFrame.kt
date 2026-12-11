@@ -5,6 +5,7 @@ package com.huntingdog.ui.theme.cyberdeck
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -37,7 +38,9 @@ fun BrassFrame(
             .clip(shape)
             .background(Color(palette.surface))
     ) {
-        Column(Modifier.padding(16.dp)) {
+        // The 8dp spacing matches the old FieldCard, so BrassFrame is a
+        // drop-in for section frames.
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             content()
         }
         Canvas(Modifier.matchParentSize()) {
