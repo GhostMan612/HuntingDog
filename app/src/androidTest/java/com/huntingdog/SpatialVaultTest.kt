@@ -120,7 +120,7 @@ class SpatialVaultTest {
             val stored = db.dao().pins()
             assertEquals(2, stored.size)
             val tombstoned = stored.single { it.id == "shared" }
-            assertTrue(tombstoned.deleted)
+            assertTrue(tombstoned.deletedFlag)
             assertNotNull(tombstoned.deletedAtUtc)
             assertEquals(listOf("live"), db.dao().observePins().first().map { it.id })
             assertTrue(repository.meshExport().isEmpty())
@@ -148,10 +148,10 @@ class SpatialVaultTest {
         VaultDatabase.open(context, name).useVault { db ->
             val retained = db.dao().pins().single()
             assertEquals("retained", retained.id)
-            assertFalse(retained.deleted)
+            assertFalse(retained.deletedFlag)
             assertNull(retained.deletedAtUtc)
             VaultRepository(db.dao()).deletePin("retained")
-            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().pins().single().deletedFlag)
             assertTrue(db.dao().observePins().first().isEmpty())
         }
     }
