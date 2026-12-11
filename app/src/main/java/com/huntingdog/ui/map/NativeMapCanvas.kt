@@ -150,9 +150,20 @@ fun NativeMapCanvas(
     LaunchedEffect(map, styleJson) {
         loaded = null
         map?.setStyle(Style.Builder().fromJson(styleJson)) { style ->
-            PinType.entries.forEach { type ->
-                val bitmap = BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))
-                if (bitmap != null) style.addImage(PinIconCatalog.symbolImageId(type), bitmap)
+            // Glyph-per-layer pin symbols (REA 1C, Meshtastic ideas-only):
+            // one SymbolLayer per distinct glyph, ids derived from the
+            // glyph's code points so they stay id-safe. Built-in pin types
+            // keep their bundled drawables — the drawable is registered
+            // under the glyph's image id, so the rendered pin is unchanged;
+            // arbitrary (mesh-supplied) glyphs are rasterized on demand in
+            // the pins effect below.
+            MapGlyphRegistry.defaultGlyphsByType().forEach { (type, glyph) ->
+                val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
+                if (style.getImage(imageId) == null) {
+                    BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))?.let {
+                        style.addImage(imageId, it)
+                    }
+                }
             }
             BitmapFactory.decodeResource(context.resources, R.drawable.ic_pin_drone)?.let {
                 style.addImage("recon-drone", it)
@@ -187,8 +198,14 @@ fun NativeMapCanvas(
                 circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
             style.addLayer(LineLayer("recon-path-line", "recon-path").withProperties(
                 lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(3f)))
-            style.addLayer(SymbolLayer("tactical-pin-symbols", "vault-pins").withProperties(
-                iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            // One SymbolLayer per glyph, in deterministic code-point order,
+            // each filtered to the features carrying that glyph. MapLibre
+            // binds one image per layer, so the glyphs are grouped.
+            GlyphLayerPlan.plan(MapGlyphLayer.TACTICAL_PINS, MapGlyphRegistry.defaultGlyphs()).forEach { spec ->
+                style.addLayer(SymbolLayer(spec.layerId, spec.sourceId).withProperties(
+                    iconImage(spec.imageId), iconSize(0.16f), iconAllowOverlap(true))
+                    .withFilter(Expression.eq(Expression.get("glyph"), Expression.literal(spec.glyph))))
+            }
             style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
             style.addLayer(CircleLayer("location-accuracy", "user-location").withProperties(
@@ -219,7 +236,7 @@ fun NativeMapCanvas(
                 TrapState.OK -> "#66BB6A"; TrapState.DUE_SOON -> "#FFB300"; TrapState.OVERDUE -> "#EF5350"
             } else "#90CAF9"
             feature(point(pin.lat, pin.lon), buildJsonObject {
-                put("id", pin.id); put("color", color); put("icon", PinIconCatalog.symbolImageId(pin.type))
+                put("id", pin.id); put("color", color); put("glyph", MapGlyphRegistry.glyphForPin(pin))
             })
         }))
         style.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(collection(lands.map {
@@ -234,6 +251,25 @@ fun NativeMapCanvas(
         val stand = pins.firstOrNull { it.id == activeStandId && it.type == PinType.STAND_BLIND }
         style.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(
             if (stand != null && wind != null && wind.isFinite()) WindConeGeometry.geoJson(stand.lat, stand.lon, wind) else collection(emptyList()))
+        // Arbitrary (mesh-supplied) glyphs: rasterize each new glyph into a
+        // style image and add one SymbolLayer per glyph, the same shape as
+        // the defaults above. Guarded by getImage/getLayer so re-runs are
+        // no-ops; the style-load effect re-adds the defaults on style
+        // change and this effect re-runs on `loaded`, so dynamic layers
+        // come back with them.
+        val dynamicGlyphs = pins.map { MapGlyphRegistry.glyphForPin(it) }.toSet() - MapGlyphRegistry.defaultGlyphs()
+        dynamicGlyphs.forEach { glyph ->
+            val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
+            if (style.getImage(imageId) == null) {
+                style.addImage(imageId, GlyphRasterizer.rasterize(glyph))
+            }
+            val spec = GlyphLayerPlan.specFor(MapGlyphLayer.TACTICAL_PINS, glyph)
+            if (style.getLayer(spec.layerId) == null) {
+                style.addLayer(SymbolLayer(spec.layerId, spec.sourceId).withProperties(
+                    iconImage(spec.imageId), iconSize(0.16f), iconAllowOverlap(true))
+                    .withFilter(Expression.eq(Expression.get("glyph"), Expression.literal(glyph))))
+            }
+        }
     }
     // Geofence zones (REA wave 2, item 02): one ground polygon per ring of
     // each geofenced pin, fed by the single decode source. Pins without a
