@@ -109,6 +109,53 @@ def dump_ui(adb, serial):
     return xml_text
 
 
+def describe_ui(xml_text):
+    """Compact one-line summary of the visible texts + content-descs.
+
+    Printed into the failure message so a failed drawer check shows what
+    was actually on screen (drawer open but title missing? wrong screen?
+    process dead?) instead of only the missing marker.
+    """
+    texts = []
+    descs = []
+    for node in ET.fromstring(xml_text).iter("node"):
+        text = node.get("text") or ""
+        desc = node.get("content-desc") or ""
+        if text:
+            texts.append(text)
+        if desc:
+            # Bounds included: the tap point is the node's center, so a
+            # failed drawer check needs to show WHERE the logo is.
+            descs.append(f"{desc}@{node.get('bounds') or '?'}")
+    return f"texts={texts[:25]} descs={descs[:25]}"
+
+
+def wait_for_text(adb, serial, text, timeout_s=15):
+    """Poll the UI until `text` appears; returns (found, last_xml)."""
+    deadline = time.monotonic() + timeout_s
+    last_xml = ""
+    while True:
+        last_xml = dump_ui(adb, serial)
+        if has_text(last_xml, text):
+            return True, last_xml
+        if time.monotonic() >= deadline:
+            return False, last_xml
+        time.sleep(1)
+
+
+def wait_for_text_gone(adb, serial, text, timeout_s=10):
+    """Poll the UI until `text` disappears; returns (gone, last_xml)."""
+    deadline = time.monotonic() + timeout_s
+    last_xml = ""
+    while True:
+        last_xml = dump_ui(adb, serial)
+        if not has_text(last_xml, text):
+            return True, last_xml
+        if time.monotonic() >= deadline:
+            return False, last_xml
+        time.sleep(1)
+
+
 def smoke_edition(adb, serial, signed_dir, edition, uninstall_first=False):
     package = EDITIONS[edition]
     apk = release_apk_path(signed_dir, edition)
@@ -145,18 +192,36 @@ def smoke_edition(adb, serial, signed_dir, edition, uninstall_first=False):
     point = find_desc_tap_point(dump_ui(adb, serial), "Open Settings")
     if point is None:
         raise RuntimeError(f"{edition}: settings drawer trigger not found in UI hierarchy")
+    print(f"{edition}: tapping Open Settings at {point}")
     run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
-    time.sleep(2)
-    drawer_xml = dump_ui(adb, serial)
-    if not has_text(drawer_xml, "Hound Mind & Soul"):
-        raise RuntimeError(f"{edition}: settings drawer content not shown after opening")
+    # Poll instead of a single sleep+dump: the drawer slides in over an
+    # AnimatedVisibility transition and the emulator is slow, so one sample
+    # can miss it. On failure the visible UI is printed, so the log shows
+    # what was actually on screen.
+    # WO-014 rebase (#35, 8 Dec 2026): the drawer is per-tab now, titled
+    # "Settings • {tab}" — the bare "Settings" marker no longer matches.
+    # The gate visits the tabs in order and opens the drawer from Vault,
+    # so the marker is the Vault title, exact-matched. It appears only
+    # while the drawer is open.
+    found, drawer_xml = wait_for_text(adb, serial, "Settings • Vault", timeout_s=15)
+    if not found:
+        raise RuntimeError(
+            f"{edition}: settings drawer content not shown after opening; "
+            f"on screen: {describe_ui(drawer_xml)}"
+        )
     point = find_desc_tap_point(drawer_xml, "Close Settings")
     if point is None:
-        raise RuntimeError(f"{edition}: settings drawer close button not found in UI hierarchy")
+        raise RuntimeError(
+            f"{edition}: settings drawer close button not found in UI hierarchy; "
+            f"on screen: {describe_ui(drawer_xml)}"
+        )
     run_adb(adb, serial, "shell", "input", "tap", str(point[0]), str(point[1]), timeout=60)
-    time.sleep(2)
-    if has_text(dump_ui(adb, serial), "Hound Mind & Soul"):
-        raise RuntimeError(f"{edition}: settings drawer did not close cleanly")
+    gone, after_xml = wait_for_text_gone(adb, serial, "Settings • Vault", timeout_s=10)
+    if not gone:
+        raise RuntimeError(
+            f"{edition}: settings drawer did not close cleanly; "
+            f"on screen: {describe_ui(after_xml)}"
+        )
     if not pid_of(adb, serial, package):
         raise RuntimeError(f"{edition}: release process died on settings drawer")
     pid_after = pid_of(adb, serial, package)
