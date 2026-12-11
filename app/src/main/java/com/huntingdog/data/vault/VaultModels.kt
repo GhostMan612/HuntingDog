@@ -39,16 +39,29 @@ data class VaultPin(
     @ColumnInfo(name = "last_checked_utc") val lastCheckedUtc: Long? = null,
     val notes: String = "",
     @ColumnInfo(name = "created_at_utc") val createdAtUtc: Long,
-    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long
+    @ColumnInfo(name = "updated_at_utc") val updatedAtUtc: Long,
+    /**
+     * Local tombstone (Plan D, A-P2-15). Delete keeps the row with
+     * `deleted = 1` instead of a hard DELETE, so a later PIN_SHARE from a
+     * peer that still holds the pin does not resurrect it locally, and the
+     * row survives as the delete record for a future sync engine. Deleted
+     * rows are filtered from UI, exports, GPX/GeoJSON and mesh shares — see
+     * VISIBLE_PINS_SQL, MESH_CANDIDATES_SQL and [VaultPolicy.meshExport].
+     * Wire propagation of deletes is NOT implemented: that awaits Glenn's
+     * CRDT-scope decision (A-P2-16). Until then one-shot shares never
+     * delete on the peer.
+     */
+    @ColumnInfo(name = "deleted") val deletedFlag: Boolean = false,
+    @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null
 ) : SyncFlagCarrier {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
     // @Ignore, declared in the class body (NOT the constructor): Room's
     // KSP processor rejects @Ignore constructor parameters ("param ...
     // unmatched" + "Cannot find setter") because no column backs them.
     // Carried in memory and in exchange formats (KML folders, GeoJSON/GPX
-    // embedded JSON), NOT a Room column yet — persisting it needs
-    // Migration(4, 5) plus a regenerated app/schemas/.../5.json, which
-    // requires the Android toolchain; that is the follow-up, not this PR.
+    // embedded JSON), NOT a Room column yet — persisting it needs a
+    // Migration(6, 7) plus a regenerated app/schemas/.../7.json (v5 is the
+    // delta journal, v6 the Plan D tombstones); that is the follow-up.
     // Do not remove @Ignore without landing that migration.
     // NOTE: data-class copy() does NOT carry this field — every copy() of
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
@@ -279,7 +292,8 @@ object VaultPolicy {
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
-        it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+        // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
+        !it.deletedFlag && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
     }
 }
 

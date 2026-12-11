@@ -8,6 +8,9 @@ import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.data.vault.MeshLedgerEntity
 import com.huntingdog.data.vault.MeshPeerEntity
 
+/** Ledger rows per page in the paginated mesh ledger UI (Plan D, A-P2-9). */
+const val MESH_LEDGER_PAGE_SIZE = 20
+
 data class MeshUiState(
     val ready: Boolean = false,
     val canSend: Boolean = false,
@@ -22,11 +25,23 @@ data class MeshUiState(
     // initialised once (first peer) and falls back to the first peer only when
     // the selected id disappears from the list.
     val selectedPeerId: String = "",
+    /** Current ledger page only (newest first) — never the whole table (Plan D, A-P2-1/A-P2-9). */
     val ledger: List<MeshLedgerEntity> = emptyList(),
+    /** Total stored ledger entries across all pages. */
+    val ledgerTotal: Int = 0,
+    /** Zero-based index of the page in [ledger]. */
+    val ledgerPage: Int = 0,
+    /** Decoded summaries for the current page only, keyed by packetId. */
     val decodedLedger: Map<String, String> = emptyMap(),
+    /** PacketIds on the current page whose payload was stored but could not be decoded. */
+    val undecodableLedgerIds: Set<String> = emptySet(),
     val discoveredPeers: List<DiscoveredMeshPeer> = emptyList(),
     val activeBearers: Set<MeshBearer> = emptySet(),
     val transportMessage: String = "Mesh radios are stopped.",
+    // A-P3-10: receive-queue drops, counted by the transport. The count is
+    // also carried in the transport message text; this field lets the UI
+    // render it without parsing the message.
+    val droppedPackets: Int = 0,
     val generatedPack: String = "",
     val generatedForPeerId: String = "",
     val lastDecoded: String = "",
