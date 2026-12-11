@@ -24,12 +24,12 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -169,17 +169,23 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    CyberdeckIconButton(
                         enabled = canBack,
-                        onClick = { webView.goBack() }
-                    ) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
-                    IconButton(
+                        onClick = { webView.goBack() },
+                        icon = Icons.Default.ArrowBack,
+                        contentDescription = "Back"
+                    )
+                    CyberdeckIconButton(
                         enabled = canForward,
-                        onClick = { webView.goForward() }
-                    ) { Icon(Icons.Default.ArrowForward, contentDescription = "Forward") }
-                    IconButton(onClick = { webView.reload() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reload")
-                    }
+                        onClick = { webView.goForward() },
+                        icon = Icons.Default.ArrowForward,
+                        contentDescription = "Forward"
+                    )
+                    CyberdeckIconButton(
+                        onClick = { webView.reload() },
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "Reload"
+                    )
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         Text(
                             pageTitle.ifBlank { DnrUrlPolicy.hostOf(currentUrl) ?: "Minnesota DNR" },
@@ -192,9 +198,11 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                             maxLines = 1
                         )
                     }
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
+                    CyberdeckIconButton(
+                        onClick = onClose,
+                        icon = Icons.Default.Close,
+                        contentDescription = "Close"
+                    )
                 }
                 blockedMessage?.let { message ->
                     Text(
@@ -217,7 +225,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("Certificate error: the secure connection to this Minnesota DNR page could not be verified. The page was not loaded.")
-                            TextButton(onClick = {
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
                                 tlsError = false
                                 webView.reload()
                             }) { Text("Retry") }
@@ -231,7 +239,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab.")
-                            TextButton(onClick = {
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
                                 offlineError = false
                                 val target = currentUrl
                                 if (DnrUrlPolicy.isAllowed(target)) {

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -30,7 +32,7 @@ import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshPermissionPolicy
 import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
-import java.time.Instant
+import com.huntingdog.ui.MESH_LEDGER_PAGE_SIZE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -164,11 +166,11 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.busy
                 )
-                Button(
+                CyberdeckButton(
                     enabled = peerCard.isNotBlank() && !state.busy,
                     onClick = { model.pairMeshPeer(peerCard) }
                 ) { Text("Pair peer") }
-                TextButton(onClick = { requestScan("trust") }) { Text("Scan trust card QR") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { requestScan("trust") }) { Text("Scan trust card QR") }
                 if (scanStatus.isNotBlank()) Text(scanStatus)
                 if (state.peers.isEmpty()) {
                     Text("No partners paired yet. Exchange trust cards in person first.")
@@ -189,14 +191,14 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 }
                 if (missingPermissions.isNotEmpty()) {
                     Text("Radio permissions are optional for QR packs. They are needed only for BLE/Wi-Fi Direct discovery.")
-                    TextButton(onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
                         Text("Enable nearby radio permissions (${missingPermissions.size})")
                     }
                     Text("Permission state ${permissionTick + 1}.")
                 }
                 if (locationToggleBlocked) {
                     Text("Android Location is off. Bluetooth and Wi-Fi Direct partner discovery need Location turned on. QR packs work without it.")
-                    TextButton(
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                         onClick = {
                             runCatching {
                                 context.startActivity(
@@ -209,13 +211,13 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
                         Text("Discover BLE")
                     }
-                    Button(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
                         Text("Discover Wi-Fi")
                     }
-                    TextButton(enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
                         Text("Stop radios")
                     }
                 }
@@ -254,21 +256,21 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && message.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             model.createMeshText(selectedPeerId, message)
                         }
                     ) { Text("Create text pack") }
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             model.createMeshPinShare(selectedPeerId)
                         }
                     ) { Text("Share mesh pins") }
-                    Button(
+                    CyberdeckButton(
                         enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -294,7 +296,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = state.canSend && !state.busy
                 )
-                Button(
+                CyberdeckButton(
                     enabled = state.canSend && selectedPeerId.isNotBlank() && !state.busy,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -309,18 +311,27 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         readOnly = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        enabled = state.canSend && selectedRadio != null && !state.busy,
-                        onClick = {
-                            val radio = selectedRadio
-                            if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
-                                confirmWifiRecipient = true
-                            } else {
-                                radio?.let { model.sendPendingMeshViaRadio(it) }
-                            }
+                    // Plan D, A-P2-4: the send button is disabled until a pack
+                    // exists. A successful send clears the pack (and this button
+                    // with it), so the same signed bytes can never be re-sent
+                    // and reported as a fresh success while the peer rejects the
+                    // replayed packetId.
+                    CyberdeckButton(
+                        enabled = state.canSend && state.generatedPack.isNotBlank() && selectedRadio != null && !state.busy,
+                    onClick = {
+                        val radio = selectedRadio
+                        if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
+                            confirmWifiRecipient = true
+                        } else {
+                            radio?.let { model.sendPendingMeshViaRadio(it) }
                         }
-                    ) { Text("Send generated pack by selected radio") }
+                    }
+                ) { Text("Send generated pack by selected radio") }
                 }
+                if (state.generatedPack.isBlank()) {
+                    Text("Create a text, pin-share, SOS, or stand-status pack first; sending enables once a pack exists. A sent pack is cleared and cannot be re-sent.")
+                }
+
                 OutlinedTextField(
                     value = incoming,
                     onValueChange = { incoming = it.take(90_000) },
@@ -328,24 +339,44 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.busy
                 )
-                TextButton(onClick = { requestScan("pack") }) { Text("Scan pack QR") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { requestScan("pack") }) { Text("Scan pack QR") }
                 if (scanStatus.isNotBlank()) Text(scanStatus)
-                Button(
+                CyberdeckButton(
                     enabled = incoming.isNotBlank() && !state.busy,
                     onClick = { model.receiveMeshPacket(incoming) }
                 ) { Text("Verify & record packet") }
                 if (state.lastDecoded.isNotBlank()) Text(state.lastDecoded)
                 Text("Mesh ledger", style = MaterialTheme.typography.titleMedium)
-                if (state.ledger.isEmpty()) {
+                // Plan D, A-P2-9: paginated ledger, newest first. The count
+                // is explicit, undecodable rows say so, and nothing is
+                // hidden behind a silent take(20).
+                if (state.ledgerTotal == 0) {
                     Text("No verified packets recorded yet.")
                 } else {
-                    state.ledger.take(20).forEach { entry ->
-                        val decoded = state.decodedLedger[entry.packetId]?.take(200).orEmpty()
+                    val totalPages = ledgerTotalPages(state.ledgerTotal, MESH_LEDGER_PAGE_SIZE)
+                    Text(
+                        "Showing ${state.ledger.size} of ${state.ledgerTotal} stored packets " +
+                            "(page ${state.ledgerPage + 1} of $totalPages). " +
+                            "Older packets are retained up to the ledger cap (newest 500 / last 90 days)."
+                    )
+                    state.ledger.forEach { entry ->
                         Text(
-                            "${entry.packetType} • ${entry.senderPeerId.take(8)} • ${entry.packetId.take(8)} • " +
-                                Instant.ofEpochMilli(entry.receivedAtUtc) +
-                                if (decoded.isNotBlank()) " • $decoded" else ""
+                            ledgerEntryLine(
+                                entry,
+                                state.decodedLedger[entry.packetId],
+                                entry.packetId in state.undecodableLedgerIds
+                            )
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = state.ledgerPage > 0 && !state.busy,
+                            onClick = { model.ledgerPreviousPage() }
+                        ) { Text("Newer") }
+                        Button(
+                            enabled = state.ledgerPage + 1 < totalPages && !state.busy,
+                            onClick = { model.ledgerNextPage() }
+                        ) { Text("Older") }
                     }
                 }
             }
@@ -364,7 +395,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                     enabled = radio != null,
                     onClick = {
                         radio?.let { model.sendPendingMeshViaRadio(it, recipientConfirmed = true) }
@@ -373,7 +404,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 ) { Text("Send") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { confirmWifiRecipient = false }) { Text("Cancel") }
             }
         )
     }

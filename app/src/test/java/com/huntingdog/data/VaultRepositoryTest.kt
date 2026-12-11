@@ -130,7 +130,30 @@ class VaultRepositoryTest {
             return 1
         }
         override suspend fun pinCount() = pinFlow.value.size
-        override suspend fun deletePin(id: String) { pinFlow.value = pins().filterNot { it.id == id } }
+        override suspend fun deletePin(id: String, deletedAtUtc: Long) {
+            pinFlow.value = pins().map {
+                if (it.id == id) it.copy(deleted = true, deletedAtUtc = deletedAtUtc) else it
+            }
+        }
+        override suspend fun deletedPinIds() = pins().filter { it.deleted }.map { it.id }
+        override suspend fun ledgerPage(limit: Int, offset: Int) =
+            ledgerList.sortedWith(
+                compareByDescending<MeshLedgerEntity> { it.receivedAtUtc }.thenBy { it.packetId }
+            ).drop(offset).take(limit)
+        override suspend fun ledgerTotalCount() = ledgerList.size
+        override suspend fun pruneLedger(senderPeerId: String, cutoffUtc: Long): Int {
+            val before = ledgerList.size
+            val newestFirst = ledgerList.sortedWith(
+                compareByDescending<MeshLedgerEntity> { it.receivedAtUtc }.thenBy { it.packetId })
+            val keepGlobal = newestFirst.take(MESH_LEDGER_MAX_ENTRIES).map { it.packetId }.toSet()
+            val keepSender = newestFirst.filter { it.senderPeerId == senderPeerId }
+                .take(MESH_LEDGER_MAX_PER_SENDER).map { it.packetId }.toSet()
+            ledgerList.removeAll { entry ->
+                entry.receivedAtUtc < cutoffUtc || entry.packetId !in keepGlobal ||
+                    (entry.senderPeerId == senderPeerId && entry.packetId !in keepSender)
+            }
+            return before - ledgerList.size
+        }
         override fun observeTracks() = trackFlow
         override suspend fun trackById(id: String) = trackFlow.value.firstOrNull { it.id == id }
         override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
