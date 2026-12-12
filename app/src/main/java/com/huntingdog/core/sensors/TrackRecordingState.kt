@@ -148,10 +148,14 @@ class TrackRecordingStateMachine(
         val accuracy = sample.accuracyMeters
         if (accuracy == null || !accuracy.isFinite() || accuracy > minAccuracyMeters) {
             locationsSkipped++
+            // Refresh the published snapshot so its skip count matches the
+            // machine's; statistics stays null until the first accepted fix.
+            if (statistics != null) publishStatistics()
             return false
         }
         if (!acceptFix(lastAccepted, sample)) {
             locationsSkipped++
+            if (statistics != null) publishStatistics()
             return false
         }
         val prev = lastAccepted
