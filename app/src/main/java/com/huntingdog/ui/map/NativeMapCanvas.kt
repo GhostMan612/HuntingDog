@@ -171,6 +171,7 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("vault-pins"))
             style.addSource(GeoJsonSource("public-lands"))
             style.addSource(GeoJsonSource("scent-cone"))
+            style.addSource(GeoJsonSource("geofence-zones"))
             style.addSource(GeoJsonSource("vault-tracks"))
             style.addSource(GeoJsonSource("recon-points"))
             style.addSource(GeoJsonSource("recon-path"))
@@ -179,6 +180,15 @@ fun NativeMapCanvas(
             style.addSource(GeoJsonSource("bearing-guidance"))
             style.addLayer(FillLayer("scent-overlay", "scent-cone").withProperties(
                 fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.25f)))
+            // Geofence zones (REA wave 2, item 02): ground polygons drawn
+            // underneath their pin's marker, so a marker is never hidden
+            // behind its own boundary fill. Added before the pin layers,
+            // so zones sit below markers. Rings come from the single decode
+            // source (GeofenceModel.decode), never parsed here.
+            style.addLayer(FillLayer("geofence-zone-fill", "geofence-zones").withProperties(
+                fillColor(if (night) "#FF3B30" else "#FFB74D"), fillOpacity(0.18f)))
+            style.addLayer(LineLayer("geofence-zone-outline", "geofence-zones").withProperties(
+                lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(2f)))
             style.addLayer(LineLayer("breadcrumb-lines", "vault-tracks").withProperties(
                 lineColor(if (night) "#FF3B30" else "#81D4FA"), lineWidth(3f)))
             style.addLayer(CircleLayer("mn-public-lands", "public-lands").withProperties(
@@ -260,6 +270,19 @@ fun NativeMapCanvas(
                     .withFilter(Expression.eq(Expression.get("glyph"), Expression.literal(glyph))))
             }
         }
+    }
+    // Geofence zones (REA wave 2, item 02): one ground polygon per ring of
+    // each geofenced pin, fed by the single decode source. Pins without a
+    // geofence contribute nothing, so their rendering is unchanged.
+    LaunchedEffect(loaded, pins) {
+        val style = loaded ?: return@LaunchedEffect
+        val zoneFeatures = pins.flatMap { pin ->
+            val geofence = GeofenceModel.decode(pin) ?: return@flatMap emptyList()
+            geofence.polygonRings(pin.lat, pin.lon).map { ring ->
+                feature(polygon(ring), buildJsonObject { put("id", pin.id) })
+            }
+        }
+        style.getSourceAs<GeoJsonSource>("geofence-zones")?.setGeoJson(collection(zoneFeatures))
     }
     LaunchedEffect(loaded, reconWaypoints, reconHome) {
         val style = loaded ?: return@LaunchedEffect
@@ -378,6 +401,12 @@ fun NativeMapCanvas(
 
 private fun point(lat: Double, lon: Double) = buildJsonObject {
     put("type", "Point"); put("coordinates", buildJsonArray { add(lon); add(lat) })
+}
+private fun polygon(ring: List<GeoCoordinate>) = buildJsonObject {
+    put("type", "Polygon")
+    put("coordinates", buildJsonArray {
+        add(buildJsonArray { ring.forEach { add(buildJsonArray { add(it.lon); add(it.lat) }) } })
+    })
 }
 private fun feature(geometry: JsonObject, properties: JsonObject = JsonObject(emptyMap())) = buildJsonObject {
     put("type", "Feature"); put("geometry", geometry); put("properties", properties)
