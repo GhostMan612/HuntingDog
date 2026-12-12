@@ -310,7 +310,7 @@ class DeltaJournalTest {
         assertTrue(source.contains("Migration(4, 5)"))
         assertTrue(source.contains("CREATE TABLE IF NOT EXISTS delta_journal"))
         assertTrue(source.contains("idx_delta_journal_feature"))
-        assertTrue(source.contains("version = 8"))
+        assertTrue(source.contains("version = 9"))
         assertTrue(source.contains("Migration(5, 6)"))
         assertTrue(source.contains("Migration(6, 7)"))
         assertTrue(source.contains("DeltaJournalEntity::class"))

@@ -57,7 +57,10 @@ import com.huntingdog.core.map.RemoteMarker
 import com.huntingdog.core.map.RemoteMarkerOrigin
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.map.computeRemoteMarker
+import com.huntingdog.core.sensors.DashboardLayout
+import com.huntingdog.core.sensors.DashboardScope
 import com.huntingdog.core.sensors.FieldTelemetry
+import com.huntingdog.ui.sensors.DashboardOverlay
 import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
@@ -146,6 +149,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         }
     }
     var sheet by remember { mutableStateOf(false) }
+    // 9C dashboard: configurable cell grid under the compass tape. The
+    // layout is fixed at the default until the per-cell edit screen lands
+    // (follow-up); track/lap data is null until the recorder feed is wired
+    // in (follow-up), so track cells read "—" until then.
+    val dashboardLayout by remember { mutableStateOf(DashboardLayout.default()) }
+    var dashboardScope by remember { mutableStateOf(DashboardScope.WHOLE_TRACK) }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
     var remoteMarkerSheet by remember { mutableStateOf(false) }
@@ -237,6 +246,15 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 modifier = Modifier.fillMaxWidth()
             )
             FieldStatusStrip(telemetry, shadowed = true) { model.sensors.refreshPermissions() }
+            DashboardOverlay(
+                layout = dashboardLayout,
+                scope = dashboardScope,
+                telemetry = telemetry,
+                track = null,
+                lap = null,
+                onScopeChange = { dashboardScope = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            )
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Top

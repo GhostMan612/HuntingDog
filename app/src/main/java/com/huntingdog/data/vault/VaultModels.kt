@@ -19,6 +19,7 @@ import com.huntingdog.core.mesh.copySyncFlagsFrom
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
 import kotlin.math.abs
+import com.huntingdog.core.sensors.IdealWindSet
 import java.util.UUID
 
 enum class PinType {
@@ -120,6 +121,25 @@ data class VaultPin(
     // a pin with a wind rule must re-apply it (VaultPolicy.forStorage
     // below does).
     @Ignore var windSettings: PinWindSettings? = null
+    // Ideal wind directions (REA W4-10, HuntWise WindCast pattern 12A):
+    // the user-set set of wind-FROM directions that make this stand
+    // huntable ("Choose the wind directions that make this stand
+    // huntable", set at marker creation, skippable). Null = not set.
+    // @Ignore, declared in the class body (NOT the constructor): Room's
+    // KSP processor rejects @Ignore constructor parameters — same pattern
+    // as groupId above. NOT a Room column yet — persisting it needs a
+    // Migration(6, 7) plus a regenerated app/schemas/.../7.json; the
+    // schema JSON's identity hash cannot be hand-written (SHA-1
+    // reproduction attempts against 6.json failed across
+    // canonicalizations), so that migration is follow-up work for a
+    // toolchain run. The 6→7 slot is also claimed by the groupId
+    // persistence follow-up and by draft PR #99's windSettings — the
+    // three must coordinate at migration time, and the two wind sets
+    // (this one and #99's optimal) are the same user-entered data and
+    // should share one column. Do not remove @Ignore without landing
+    // that migration. NOTE: data-class copy() does NOT carry this field
+    // — VaultPolicy.forStorage re-applies it (same as groupId).
+    @Ignore var idealWindDirections: List<Double>? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -714,6 +734,11 @@ object VaultPolicy {
         // The per-pin wind rule (REA 8C): validated/normalized here, and
         // re-applied after copy() because copy() drops @Ignore fields.
         val windSettings = pin.windSettings?.let { PinWindRule.forStorage(it) }
+        // Ideal wind set (REA W4-10): normalize on the way in; an empty
+        // set is the "skipped at marker creation" state and stores as
+        // null. Re-applied after copy() below, which drops @Ignore
+        // fields - same pattern as groupId.
+        val idealWind = pin.idealWindDirections?.let { IdealWindSet.forStorage(it) }
         // Geofence (REA wave 2, item 02): normalize the stored form through
         // the single decode source's rules - a radius <= 0 drops the
         // circle, a partial or all-zero box drops the box, box corners are
@@ -739,10 +764,12 @@ object VaultPolicy {
                 it.copySyncFlagsFrom(pin)
             }
         }
+        result.idealWindDirections = idealWind
         return if (result.type == PinType.SECRET_FISHING_SPOT) {
             result.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
                 it.groupId = pin.groupId
                 it.windSettings = windSettings
+                it.idealWindDirections = idealWind
                 it.glyph = pin.glyph
                 it.copySyncFlagsFrom(pin)
             }

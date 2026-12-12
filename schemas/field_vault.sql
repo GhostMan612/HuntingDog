@@ -192,3 +192,34 @@ WHEN OLD.pin_type = 'SECRET_FISHING_SPOT' AND NEW.pin_type != 'SECRET_FISHING_SP
 BEGIN
     SELECT RAISE(ABORT, 'Secret fishing spots cannot be reclassified');
 END;
+
+-- REA wave 4, Gaia 7F (ideas-only): map presets as Room entities (vault
+-- v7). Mirrors the Migration(8, 9) SQL in VaultDatabase.kt. A preset is a
+-- saved, named, reorderable layer stack; MapPresetLayer carries the
+-- per-layer opacity (seeded from the catalog source's default_opacity)
+-- and the stack order; MapOverlay is the saved per-source opacity state.
+CREATE TABLE IF NOT EXISTS map_presets (
+    preset_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS map_preset_layers (
+    layer_id TEXT PRIMARY KEY,
+    preset_id TEXT NOT NULL REFERENCES map_presets(preset_id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    opacity REAL NOT NULL,
+    layer_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS map_overlays (
+    overlay_id TEXT PRIMARY KEY,
+    opacity REAL NOT NULL,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_preset_layer_preset ON map_preset_layers(preset_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preset_layer_order ON map_preset_layers(preset_id, layer_order);

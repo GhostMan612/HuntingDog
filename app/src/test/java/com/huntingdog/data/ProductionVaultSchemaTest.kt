@@ -93,7 +93,7 @@ class ProductionVaultSchemaTest {
             assertTrue("Migration(6, 7) is missing table $table", source.contains(table))
         }
         assertTrue(source.contains("recordingSessionDao()"))
-        assertTrue(source.contains("version = 8"))
+        assertTrue(source.contains("version = 9"))
     }
 
     @Test fun referenceSqlChecksAreNotProductionChecks() {

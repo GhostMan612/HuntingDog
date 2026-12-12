@@ -30,6 +30,18 @@
 // this service IS the toggle. On destroy, a partial track is surfaced on
 // lastCompletedTrack instead of discarded, so the UI can offer to keep it.
 //
+// Locus 9A extension (REA pass 2, ideas-only): Locus Map is proprietary, so
+// the additions below are a fresh reimplementation from the behavioral spec
+// in rea-pass-2-2026-12-07.md pattern 9A — no decompiled code, no Locus
+// strings, no Locus package names. What Locus adds over the Organic Maps
+// shape: (a) partial save — snapshot the track so far without stopping the
+// recording, with a save-in-progress guard that cancels a second concurrent
+// request; (b) a public intent API so outside apps (Tasker, automation) can
+// start / pause / resume / stop / partially save a recording. HuntingDog's
+// action strings live under com.huntingdog.api (Locus uses
+// locus.api.android.ACTION_TRACK_RECORD_*); RESUME is a HuntingDog addition —
+// Locus's published set has no resume action, and pause without resume is
+// unusable from outside. See docs/rea/track-partial-save-public-api.md.
 // REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh reimplementation
 // — proprietary, no source copied): the accuracy filter with accepted/skipped
 // counters, post-hoc smoothing at save time, the Discarded state (discard
@@ -67,6 +79,7 @@ import com.huntingdog.MainActivity
 import com.huntingdog.R
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +92,15 @@ class TrackRecordingService : Service(), LocationListener {
     private var contentPendingIntent: PendingIntent? = null
     private var exitPendingIntent: PendingIntent? = null
     private var warningNotification = false
+
+    /**
+     * Locus 9A save guard: a partial save is a snapshot + publish, normally
+     * instant, but a second request arriving while one is in flight is
+     * canceled with feedback instead of queuing behind it ("track save is
+     * currently in progress, another request canceled").
+     */
+    private val partialSaveInProgress = AtomicBoolean(false)
+    private var partialSaveCount = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -100,6 +122,7 @@ class TrackRecordingService : Service(), LocationListener {
             ?.let { SpatialExchangeCodec.replaceUnsmoothedPoints(it) }
             ?: lastCompletedTrackMutable.value
         statisticsMutable.value = null
+        isPausedMutable.value = false
         // Publish only here: after this point the recording is off, so false
         // always means the service state.
         isRecordingMutable.value = false
@@ -124,12 +147,43 @@ class TrackRecordingService : Service(), LocationListener {
             return START_NOT_STICKY // The service will be stopped by stopSelf().
         }
 
-        if (intent?.action == STOP_TRACK_RECORDING) {
-            if (saveAndStop() == null) {
-                Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
+        // Public API actions (Locus 9A) plus the internal notification stop
+        // action. A null or unknown action falls through to the start path,
+        // as before — the plain startRecording() intent carries no action.
+        when (intent?.action) {
+            STOP_TRACK_RECORDING, ACTION_TRACK_RECORD_STOP -> {
+                if (saveAndStop() == null) {
+                    Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
+                }
+                stopSelf()
+                return START_NOT_STICKY
             }
-            stopSelf()
-            return START_NOT_STICKY
+            ACTION_TRACK_RECORD_PAUSE -> {
+                if (recorder.pause(SystemClock.elapsedRealtimeNanos())) {
+                    isPausedMutable.value = true
+                    refreshNotification()
+                } else if (!recorder.isRecording && !recorder.isPaused) {
+                    // No session at all: this start was a no-op, don't linger.
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_TRACK_RECORD_RESUME -> {
+                if (recorder.resume(SystemClock.elapsedRealtimeNanos())) {
+                    isPausedMutable.value = false
+                    refreshNotification()
+                } else if (!recorder.isRecording && !recorder.isPaused) {
+                    // No session at all: this start was a no-op, don't linger.
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_TRACK_RECORD_PARTIAL_SAVE -> {
+                partialSave()
+                return START_NOT_STICKY
+            }
+            ACTION_TRACK_RECORD_START, null -> Unit // Start below.
+            else -> Unit // Unknown action: treat as a start, as before.
         }
 
         if (intent?.action == DISCARD_TRACK_RECORDING) {
@@ -168,6 +222,7 @@ class TrackRecordingService : Service(), LocationListener {
         // survives the activity being backgrounded.
         recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
+        isPausedMutable.value = recorder.isPaused
         try {
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
@@ -185,7 +240,50 @@ class TrackRecordingService : Service(), LocationListener {
             ?.let { SpatialExchangeCodec.replaceUnsmoothedPoints(it) }
         if (track != null) lastCompletedTrackMutable.value = track
         statisticsMutable.value = null
+        isPausedMutable.value = false
         return track
+    }
+
+    /**
+     * Partial save (Locus 9A): snapshots the track recorded so far and
+     * publishes it on [lastPartialSave] without stopping the recording, so
+     * the UI can persist it to the vault or export it (GeoJSON / GPX) while
+     * the session continues. Each snapshot gets its own id and a part
+     * number in its name ("Breadcrumb track (partial N)"); fixes accepted
+     * afterwards never appear in an earlier snapshot. A request that arrives
+     * while another save is in flight is canceled with feedback, and a
+     * request with nothing to save yet reports that instead of publishing.
+     */
+    private fun partialSave() {
+        if (!partialSaveInProgress.compareAndSet(false, true)) {
+            Toast.makeText(this, R.string.track_recording_save_in_progress, Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val track = recorder.snapshot(
+                System.currentTimeMillis(),
+                getString(R.string.track_recording_partial_name, partialSaveCount + 1)
+            )
+            if (track == null) {
+                Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
+                if (!recorder.isRecording && !recorder.isPaused) stopSelf() // No session: don't linger.
+                return
+            }
+            partialSaveCount += 1
+            partialSaveCountMutable.value = partialSaveCount
+            lastPartialSaveMutable.value = track
+            Toast.makeText(this, R.string.track_recording_partial_saved, Toast.LENGTH_SHORT).show()
+        } finally {
+            partialSaveInProgress.set(false)
+        }
+    }
+
+    /** Re-posts the foreground notification after a pause/resume state change. */
+    private fun refreshNotification() {
+        cachedNotificationBuilder = null
+        if (!canPostNotifications()) return
+        NotificationManagerCompat.from(this)
+            .notify(TRACK_REC_NOTIFICATION_ID, notificationBuilder(this).build())
     }
 
     override fun onLocationChanged(location: Location) {
@@ -261,7 +359,11 @@ class TrackRecordingService : Service(), LocationListener {
             .setShowWhen(true)
             .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_splash_hound)
-            .setContentTitle(context.getString(R.string.track_recording))
+            .setContentTitle(
+                context.getString(
+                    if (recorder.isPaused) R.string.track_recording_paused else R.string.track_recording
+                )
+            )
             .addAction(0, context.getString(R.string.track_recording_stop_and_save), exitPendingIntent(context))
             .setContentIntent(contentPendingIntent(context))
             .setColor(ContextCompat.getColor(context, R.color.notification))
@@ -327,12 +429,38 @@ class TrackRecordingService : Service(), LocationListener {
         const val DISCARD_TRACK_RECORDING = "DISCARD_TRACK_RECORDING"
         const val TRACK_REC_NOTIFICATION_ID = 54321
 
+        /**
+         * Public track-recording API (Locus 9A pattern, HuntingDog action
+         * strings). Any app can send these to
+         * `com.huntingdog.core.sensors.TrackRecordingService` — start, pause,
+         * resume, stop, or partially save a recording — e.g. from Tasker or
+         * another automation app:
+         *
+         *     adb shell am startservice -a com.huntingdog.api.ACTION_TRACK_RECORD_START \
+         *         -n com.huntingdog/.core.sensors.TrackRecordingService
+         *
+         * The service is exported with an intent-filter for these actions
+         * (AndroidManifest.xml). This is deliberate — it mirrors Locus's
+         * published `locus.api.android.ACTION_TRACK_RECORD_*` API — and it
+         * means any installed app can drive recording; see
+         * docs/rea/track-partial-save-public-api.md for the trade-off and the
+         * open decision on a signature/custom permission.
+         */
+        const val ACTION_TRACK_RECORD_START = "com.huntingdog.api.ACTION_TRACK_RECORD_START"
+        const val ACTION_TRACK_RECORD_PAUSE = "com.huntingdog.api.ACTION_TRACK_RECORD_PAUSE"
+        const val ACTION_TRACK_RECORD_RESUME = "com.huntingdog.api.ACTION_TRACK_RECORD_RESUME"
+        const val ACTION_TRACK_RECORD_STOP = "com.huntingdog.api.ACTION_TRACK_RECORD_STOP"
+        const val ACTION_TRACK_RECORD_PARTIAL_SAVE = "com.huntingdog.api.ACTION_TRACK_RECORD_PARTIAL_SAVE"
+
         // Recording can be started from a widget and stopped from the
         // notification while the activity is in the background or covered by
         // the notification shade, so the UI observes the service instead of
         // assuming its state.
         private val isRecordingMutable = MutableStateFlow(false)
         val isRecording: StateFlow<Boolean> = isRecordingMutable.asStateFlow()
+
+        private val isPausedMutable = MutableStateFlow(false)
+        val isPaused: StateFlow<Boolean> = isPausedMutable.asStateFlow()
 
         /** Null when not recording or before the first accepted fix. */
         private val statisticsMutable = MutableStateFlow<TrackRecordingStatistics?>(null)
@@ -345,6 +473,19 @@ class TrackRecordingService : Service(), LocationListener {
          */
         private val lastCompletedTrackMutable = MutableStateFlow<BreadcrumbTrack?>(null)
         val lastCompletedTrack: StateFlow<BreadcrumbTrack?> = lastCompletedTrackMutable.asStateFlow()
+
+        /**
+         * The most recent partial save: a snapshot of the track so far,
+         * published without stopping the recording. The UI observes this to
+         * persist or export the partial track (vault / GeoJSON / GPX) while
+         * the session continues. Null until the first partial save.
+         */
+        private val lastPartialSaveMutable = MutableStateFlow<BreadcrumbTrack?>(null)
+        val lastPartialSave: StateFlow<BreadcrumbTrack?> = lastPartialSaveMutable.asStateFlow()
+
+        /** How many partial saves the current session has published. */
+        private val partialSaveCountMutable = MutableStateFlow(0)
+        val partialSaveCount: StateFlow<Int> = partialSaveCountMutable.asStateFlow()
 
         /**
          * Starts recording. Returns false when fine location is not granted.
@@ -399,6 +540,42 @@ class TrackRecordingService : Service(), LocationListener {
                 intent.action = DISCARD_TRACK_RECORDING
                 context.startService(intent)
             }
+        }
+
+        /** Pauses the recording, if one is running. No-op otherwise. */
+        fun pauseRecording(context: Context) {
+            context.startService(
+                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_PAUSE)
+            )
+        }
+
+        /** Resumes a paused recording. No-op unless paused. */
+        fun resumeRecording(context: Context) {
+            context.startService(
+                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_RESUME)
+            )
+        }
+
+        /**
+         * Stops the recording and saves the finished track (published on
+         * [lastCompletedTrack]). Unlike [stopService], which only destroys
+         * the service, this goes through the save path.
+         */
+        fun stopRecording(context: Context) {
+            context.startService(
+                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_STOP)
+            )
+        }
+
+        /**
+         * Snapshots the track so far without stopping the recording
+         * (published on [lastPartialSave]). No-op with feedback when nothing
+         * is recording or nothing is saved yet.
+         */
+        fun partialSave(context: Context) {
+            context.startService(
+                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_PARTIAL_SAVE)
+            )
         }
 
         fun stopService(context: Context) {
