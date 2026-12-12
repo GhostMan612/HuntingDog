@@ -197,6 +197,17 @@ class OfflineMapPackManager(
     val downloadQueue: PackDownloadQueue = PackDownloadQueue(directory)
 
     /**
+     * Managed map-download service (REA auto-copy Locus 9E, ideas-only)
+     * built on [downloadQueue]: draw-the-area selection, the too-big-area
+     * refusal, per-provider daily limits with next-day resume,
+     * partial-coverage reduction, and resumable checkpoints. Defaults (no
+     * daily limit, full coverage) — the app configures a provider limit /
+     * coverage source when it wires a tile provider. Kept out of the
+     * constructor so existing call sites keep compiling.
+     */
+    val downloadService: MapDownloadService = MapDownloadService(downloadQueue, directory)
+
+    /**
      * Reference-count registry for offline tilesets (REA auto-copy wave 2,
      * item 10/15 — BaseMap pattern 11B, ideas-only; see
      * TilesetRefcountRegistry.kt). Each tileset tracks which packs/regions
