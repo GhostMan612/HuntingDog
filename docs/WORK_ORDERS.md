@@ -1,4 +1,4 @@
-# Hunting Dog — Master Work Orders (WO-001 through WO-008)
+# Hunting Dog — Master Work Orders (WO-001 through WO-014B)
 
 ## WO-001: Phase 0 Dual-Edition Scaffold & Toolchain Gate
 - **Scope**: Initialize Gradle wrapper, dual-edition `free`/`pro` flavors (`com.huntingdog` / `com.huntingdog.pro`), Compose Material 3 `1.5.0`, Navigation 3 `1.2.0`, `HuntingDogTheme` (day/dark/red-light), and narrow core interfaces.
@@ -144,3 +144,34 @@
 - **Scope**: `PlayBillingGateway` preserves `ENTITLED` across service disconnects, filters purchases by `PRODUCT_ID` in listener and restore paths, and acknowledges with `AtomicInteger` + failure flag (entitlement only on zero-failure completion); `TrialClockStore` load/save synchronized and coordinator activate/refresh serialized under one lock with initial/collect refreshes dispatched on `Dispatchers.IO` (no main-thread disk I/O or `fd.sync()`), plus a concurrent activate+refresh JVM test proving a valid signed state with no leftover `.tmp`; Map tab inset aligned with other tabs (double status-bar padding removed); `.hdvault` picker accepts `*/*` so custom extensions are never greyed out; redundant imports/fields removed.
 - **Boundaries**: Seed DB, `SECRET_GUARD_SQL`, Pro zero-billing isolation, and Shared GGUF Store untouched; patch is deletions-free replay on current `main` after PR #50 merged (`b4ce767`).
 - **Result (pending sign-off)**: JVM targeted suites pass (trial concurrency, provider); full Free/Pro suites, Python, asset/hygiene/seed/isolation gates and CI recorded on the Draft PR. Draft PR pending CI.
+
+## Merge records (updated 2026-12-12)
+
+Every work order through WO-014B has landed on `main`. The "Draft PR remains open / pending CI"
+notes inside the results above are historical; this table is the verified git record (first-parent
+merge commits on `main`).
+
+| WO | PR | Merged at |
+| --- | --- | --- |
+| WO-002 | #1 | `72b3bcf` |
+| WO-003 | #2 | `2184489` |
+| WO-004 | #3 | `fbb701e` |
+| WO-005 | #4 | `631fa79` |
+| WO-006 | #5 | `55344b3` |
+| WO-007 | #6 | `485807f` |
+| WO-008 | #8 | `b4925f8` |
+| WO-009 | #12 | `58892bd` |
+| WO-010 | #17 | `19f376f` |
+| WO-011 | #19 | `830061e` |
+| WO-012 | #20 | `3602a6e` |
+| WO-012B | #28 | `0b77b6a` |
+| WO-013 | #31 | `ecadec5` |
+| WO-013B | #32 | `d61fcf5` |
+| WO-014 | #50 | `b4ce767` |
+| WO-014B | #60 | `91d2c31` |
+
+Merging is not acceptance: explicit user sign-off is recorded in the sections above through WO-007's
+authorization chain, while WO-008 onward still await a final audit/sign-off (WO-008's earlier
+sign-off recommendation was withdrawn after the adversarial audit). No work order exists yet for
+the remaining decision-gated items (Play signing/AAB, CRDT sync scope, trial persistence on Pro,
+smaller-tier GGUF rejection, T4-F10 alignment, D-3 stray `.gguf` sweep).
