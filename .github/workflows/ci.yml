@@ -37,7 +37,10 @@ jobs:
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
       - uses: gradle/actions/setup-gradle@v4
       - name: Run dual-edition unit tests and debug builds
-        run: ./gradlew testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease
+        # --max-workers=1 serializes KSP: free and pro KSP tasks otherwise write
+        # the same app/schemas/.../N.json concurrently and race into
+        # JsonDecodingException(EOF) (ksp-schema-race-spec.md).
+        run: ./gradlew --max-workers=1 testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease
       - name: Require at least 200 passing JVM cases in each edition
         run: python3 tools/verify_jvm_results.py
       - name: Verify release hygiene in both editions

@@ -33,6 +33,10 @@ class JdbcReferenceQuery(val connection: Connection) : ReferenceQuery {
             "jdbc:sqlite:file:${File(repoRoot, "app/src/main/assets/db/atlas_ref_seed.db").invariantSeparatorsPath}?mode=ro"
         ))
 
+        fun layerCatalog(): JdbcReferenceQuery = JdbcReferenceQuery(DriverManager.getConnection(
+            "jdbc:sqlite:file:${File(repoRoot, "app/src/main/assets/db/layer_catalog_seed.db").invariantSeparatorsPath}?mode=ro"
+        ))
+
         fun vault(): JdbcReferenceQuery {
             val query = JdbcReferenceQuery(DriverManager.getConnection("jdbc:sqlite::memory:"))
             val buffer = StringBuilder()
