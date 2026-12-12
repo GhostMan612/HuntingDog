@@ -70,13 +70,18 @@ import kotlinx.coroutines.delay
 private fun biometricAvailable(context: android.content.Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
     val manager = context.getSystemService(BiometricManager::class.java) ?: return false
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-            BiometricManager.BIOMETRIC_SUCCESS
-    } else {
-        @Suppress("DEPRECATION")
-        manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
-    }
+    // A device/emulator without the USE_BIOMETRIC permission grant throws
+    // SecurityException from canAuthenticate; treat that as "not available"
+    // so the PIN path always remains usable.
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+        }
+    }.getOrDefault(false)
 }
 
 /**
