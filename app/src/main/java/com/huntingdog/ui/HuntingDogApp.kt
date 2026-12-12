@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -58,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +103,7 @@ import com.huntingdog.data.atlas.SurvivalCategories
 import com.huntingdog.data.vault.AppLockMode
 import com.huntingdog.data.vault.AppLockUiState
 import com.huntingdog.ui.theme.HuntingDogTheme
+import com.huntingdog.ui.map.ActivityMapDefaults
 import com.huntingdog.ui.theme.cyberdeck.BrassFrame
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckBannerBackground
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
@@ -158,10 +161,13 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
     var redLight by rememberSaveable { mutableStateOf(initialUiSettings.redLight) }
     var meshDisplayName by rememberSaveable { mutableStateOf(initialUiSettings.meshDisplayName) }
-    LaunchedEffect(dark, redLight, meshDisplayName) {
+    // REA 7G: the picked activity. It selects the map's default layer mode
+    // (see ActivityMapDefaults); null means no activity picked.
+    var activityId by rememberSaveable { mutableStateOf(initialUiSettings.activityId) }
+    LaunchedEffect(dark, redLight, meshDisplayName, activityId) {
         withContext(Dispatchers.IO) {
             runCatching {
-                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight, meshDisplayName))
+                UiPreferences.save(uiContext.applicationContext.noBackupFilesDir, UiSettings(dark, redLight, meshDisplayName, activityId))
             }.onFailure { failure ->
                 model.reportUiPreferencesSaveFailure(failure.message?.take(160) ?: "unknown error")
             }
@@ -261,6 +267,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             onRedLightChange = { redLight = it },
             meshDisplayName = meshDisplayName,
             onMeshDisplayNameChange = { meshDisplayName = it },
+            activityId = activityId,
+            onActivityChange = { activityId = it },
             uiPreferencesError = state.uiPreferencesError,
             lockState = lockState,
             onBack = { showGlobalSettings = false }
@@ -296,7 +304,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 }
             }
         }) { padding ->
-            if (tab == "Map") MapScreen(state, model, redLight, telemetry, Modifier.padding(padding))
+            if (tab == "Map") MapScreen(
+                state, model, redLight, telemetry, Modifier.padding(padding),
+                activityId = activityId
+            )
             else Column(Modifier.fillMaxSize().padding(padding)) {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
@@ -653,6 +664,9 @@ private fun GlobalSettingsScreen(
     // G4: own mesh display name, shown to mesh peers.
     meshDisplayName: String,
     onMeshDisplayNameChange: (String) -> Unit,
+    // REA 7G: the picked activity (dotted id from assets/map/activities.json).
+    activityId: String?,
+    onActivityChange: (String?) -> Unit,
     uiPreferencesError: String?,
     // REA wave 2, item 09 — app lock state for the settings section below.
     lockState: AppLockUiState,
@@ -709,6 +723,33 @@ private fun GlobalSettingsScreen(
                 Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
                 // REA wave 2, item 09 — app lock (CoMapeo 4E, ideas-only).
                 AppLockSettingsSection(model, lockState)
+                // REA 7G: activity taxonomy — the single onboarding decision.
+                // The picked activity selects the map's default layers (see
+                // ActivityMapDefaults); the user can still switch layers on
+                // the map at any time. The section hides itself if the
+                // shipped taxonomy fails to load, instead of crashing.
+                val appContext = LocalContext.current
+                val taxonomy = remember(appContext) { ActivityMapDefaults.loadTaxonomy(appContext) }
+                if (taxonomy != null) {
+                    Text("Activity", style = MaterialTheme.typography.titleMedium)
+                    Text("Your activity picks the map's default layers. You can still switch layers on the map at any time.")
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(selected = activityId == null, onClick = { onActivityChange(null) }, label = { Text("None") })
+                        taxonomy.onboardingActivities().forEach { activity ->
+                            FilterChip(
+                                selected = activityId == activity.id,
+                                onClick = { onActivityChange(activity.id) },
+                                label = { Text(activity.name) }
+                            )
+                        }
+                    }
+                    taxonomy.resolve(activityId ?: "")?.let { selected ->
+                        Text("Default map layers for ${selected.name}: ${ActivityMapDefaults.defaultLayerMode(taxonomy, selected.id).label}.")
+                    }
+                }
                 uiPreferencesError?.let { error ->
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }

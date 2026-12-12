@@ -111,6 +111,65 @@ CREATE TABLE IF NOT EXISTS delta_journal (
 CREATE INDEX IF NOT EXISTS idx_delta_journal_id ON delta_journal(journal_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_delta_journal_feature ON delta_journal(local_layer_id, local_pk);
 
+-- REA auto-copy wave 2 item 4 (OsmAnd 2C, SQLite recording session,
+-- ideas-only): one session per recording, split into segments, with the
+-- accepted fix log and mid-recording waypoints as rows. Mirrors the
+-- Migration(5, 6) SQL in VaultDatabase.kt. Pause closes a segment and
+-- resume opens a new one, so no line is drawn across the gap; the
+-- finished session collects into a BreadcrumbTrack whose id is the
+-- session id.
+CREATE TABLE IF NOT EXISTS recording_sessions (
+    session_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('RECORDING', 'PAUSED', 'FINISHED', 'DISCARDED')),
+    started_at_utc INTEGER NOT NULL,
+    ended_at_utc INTEGER,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recording_segments (
+    segment_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES recording_sessions(session_id) ON DELETE CASCADE,
+    segment_index INTEGER NOT NULL,
+    started_at_utc INTEGER NOT NULL,
+    ended_at_utc INTEGER
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recording_segments_session ON recording_segments(session_id, segment_index);
+
+CREATE TABLE IF NOT EXISTS recording_fixes (
+    fix_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES recording_sessions(session_id) ON DELETE CASCADE,
+    segment_id TEXT NOT NULL REFERENCES recording_segments(segment_id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    altitude_m REAL,
+    accuracy_m REAL,
+    heading_deg REAL,
+    at_utc INTEGER NOT NULL,
+    elapsed_nanos INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recording_fixes_session ON recording_fixes(session_id);
+CREATE INDEX IF NOT EXISTS idx_recording_fixes_segment ON recording_fixes(segment_id, sequence);
+
+CREATE TABLE IF NOT EXISTS recording_waypoints (
+    waypoint_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES recording_sessions(session_id) ON DELETE CASCADE,
+    segment_id TEXT REFERENCES recording_segments(segment_id) ON DELETE CASCADE,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    altitude_m REAL,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    at_utc INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_recording_waypoints_session ON recording_waypoints(session_id);
+CREATE INDEX IF NOT EXISTS idx_recording_waypoints_segment ON recording_waypoints(segment_id);
+
 -- Defense in depth: direct SQL cannot make a secret spot mesh-shareable.
 CREATE TRIGGER IF NOT EXISTS secret_spot_insert_guard
 BEFORE INSERT ON tactical_pins

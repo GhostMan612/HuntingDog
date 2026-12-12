@@ -13,8 +13,11 @@ import androidx.room.TypeConverter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.huntingdog.core.mesh.SyncFlagCarrier
+import com.huntingdog.core.mesh.copySyncFlagsFrom
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
+import java.util.UUID
 
 enum class PinType {
     TRAIL_CAM, STAND_BLIND, TRAP, SECRET_FISHING_SPOT, BLOOD_TRAIL, TRAIL_MARKER, CAMP, WATER_SOURCE, HAZARD
@@ -49,9 +52,9 @@ data class VaultPin(
      * CRDT-scope decision (A-P2-16). Until then one-shot shares never
      * delete on the peer.
      */
-    @ColumnInfo(name = "deleted") val deleted: Boolean = false,
+    @ColumnInfo(name = "deleted") val deletedFlag: Boolean = false,
     @ColumnInfo(name = "deleted_at_utc") val deletedAtUtc: Long? = null
-) {
+) : SyncFlagCarrier {
     // Pin-group membership (REA C4, Organic Maps BookmarkManager design).
     // @Ignore, declared in the class body (NOT the constructor): Room's
     // KSP processor rejects @Ignore constructor parameters ("param ...
@@ -65,6 +68,33 @@ data class VaultPin(
     // a grouped pin must re-apply it (PinGroupPolicy, VaultPolicy and
     // SpatialExchangeCodec below do).
     @Ignore var groupId: String? = null
+
+    // Mesh-supplied glyph (REA 1C, Meshtastic ideas-only): the single
+    // Unicode code point rendered for this pin when set — e.g. a mesh peer
+    // sharing a waypoint with an emoji icon. @Ignore, same pattern as
+    // groupId above: in-memory / exchange only, NOT a Room column yet —
+    // persisting it needs a migration, which is the follow-up, not this PR.
+    // Validated at render time by MapGlyphRegistry (invalid -> type
+    // default); do not remove @Ignore without landing that migration.
+    // NOTE: data-class copy() does NOT carry this field either — every
+    // copy() of a pin with a glyph must re-apply it, same as groupId.
+    @Ignore var glyph: String? = null
+    // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
+    // ideas-only). Same @Ignore body-var precedent as groupId above:
+    // Room does not persist these, kotlinx does not serialize them, and
+    // copy() does not carry them — re-apply with copySyncFlagsFrom()
+    // after every copy(). The sync peer is the mesh, not a server:
+    // isOnServer means a mesh peer has confirmed the pin, isAheadOfServer
+    // means this device holds a newer version than any peer has confirmed,
+    // isDeleted means deletion STAGED by sync (retained in the vault until
+    // a peer confirms; staging never deletes), lastUpdatedOnServer is the
+    // last peer-confirmed update timestamp. Persisting sync position needs
+    // a Room migration plus a regenerated app/schemas/... JSON — follow-up.
+    // Do not remove @Ignore without landing that migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
 }
 
 // Attribution: the pin-group model below (and the KML interchange in
@@ -81,6 +111,14 @@ data class VaultPin(
 // restrictive of its own visibility and its group's (see
 // PinGroupPolicy.effectiveVisibility), so a pin in a private group never
 // leaves the vault even if the pin itself is marked exportable.
+//
+// Groups nest (REA 2B): parentId links a group to its parent, null means
+// a root group. The tree queries, the manager, and the deletions journal
+// live in FavoriteGroupTree.kt; the design follows OsmAnd's
+// FavouritesHelper FavoriteGroup tree (GPLv3, ideas-only — fresh Kotlin,
+// no OsmAnd code). The chain rule extends here: a pin's effective
+// visibility is the most restrictive visibility on the whole ancestor
+// chain, and a group is only shown when it and every ancestor is visible.
 @Serializable
 data class PinGroup(
     val id: String,
@@ -91,8 +129,19 @@ data class PinGroup(
     val isVisible: Boolean = true,
     val colorArgb: Int? = null,
     val createdAtUtc: Long,
-    val updatedAtUtc: Long
-)
+    val updatedAtUtc: Long,
+    val parentId: String? = null
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Body vars, not constructor properties, so
+    // kotlinx does not serialize them and copy() does not carry them —
+    // re-apply with copySyncFlagsFrom() after every copy(). Not a Room
+    // entity, so no @Ignore is needed here.
+    override var isOnServer: Boolean = false
+    override var isAheadOfServer: Boolean = false
+    override var isDeleted: Boolean = false
+    override var lastUpdatedOnServer: Long? = null
+}
 
 object PinGroupPolicy {
     const val MAX_NAME_CHARS = 256
@@ -109,6 +158,12 @@ object PinGroupPolicy {
             "Pin group tags must be non-blank and at most $MAX_TAG_CHARS characters"
         }
         require(group.createdAtUtc >= 0 && group.updatedAtUtc >= group.createdAtUtc)
+        // Single-group checks only: whether parentId names a real group,
+        // and whether the parent chain is acyclic and within the depth cap,
+        // is FavoriteGroupTree.validateTree's job — forStorage never sees
+        // the rest of the tree.
+        require(group.parentId == null || group.parentId.isNotBlank()) { "Pin group parent ID must be non-blank" }
+        require(group.parentId != group.id) { "Pin group cannot be its own parent" }
         return group.copy(tags = group.tags.map { it.trim() }.distinct().sorted())
     }
 
@@ -124,14 +179,168 @@ object PinGroupPolicy {
         require(pin.type != PinType.SECRET_FISHING_SPOT || group.visibility == PinVisibility.PRIVATE_VAULT) {
             "Secret fishing spots may only join private groups"
         }
-        return pin.copy().also { it.groupId = group.id }
+        return pin.copy().also { it.groupId = group.id; it.glyph = pin.glyph }
+            .copySyncFlagsFrom(pin)
     }
 
-    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null }
+    fun detach(pin: VaultPin): VaultPin = pin.copy().also { it.groupId = null; it.glyph = pin.glyph }
+        .copySyncFlagsFrom(pin)
 
     fun move(pin: VaultPin, currentGroupId: String?, newGroup: PinGroup): VaultPin {
         require(pin.groupId == currentGroupId) { "Pin is not in the expected group" }
         return attach(pin, newGroup)
+    }
+}
+
+// Attribution: the Hunt Area model below adapts the *behavioral shape* of
+// onX Hunt 26.44.0 (build 1125, package onxmaps.hunt), pattern 8F in
+// ~/workspace/huntingdog/rea/rea-pass-2-2026-12-07.md — ideas-only fresh
+// reimplementation (proprietary app; no source copied, no decompiled code
+// used). A Hunt Area is assembled from private land parcels, never drawn
+// freehand: "Every Hunt Area must include at least one private land
+// parcel"; parcels are added by tapping them on the map, and markups can
+// be added to an area too. HuntingDog has no parcel source yet, so
+// LandParcelRef is an opaque reference — the parcel layer's own id plus
+// the source that issued it, a display label, and an optional centroid /
+// size snapshot for offline use — until a parcel layer lands. Wiring a
+// real parcel source (and a Room table + migration for HuntArea, same
+// follow-up as PinGroup persistence) is follow-up, not this PR.
+@Serializable
+data class LandParcelRef(
+    val parcelId: String,
+    val source: String,
+    val label: String = "",
+    val centroidLat: Double? = null,
+    val centroidLon: Double? = null,
+    val areaSqM: Double? = null
+)
+
+@Serializable
+data class HuntArea(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val parcels: List<LandParcelRef> = emptyList(),
+    val markupIds: List<String> = emptyList(),
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT,
+    val createdAtUtc: Long,
+    val updatedAtUtc: Long
+)
+
+object HuntAreaPolicy {
+    const val MAX_NAME_CHARS = 256
+    const val MAX_DESCRIPTION_CHARS = 4096
+    const val MAX_PARCELS = 512
+    const val MAX_MARKUPS = 10_000
+
+    fun forStorage(area: HuntArea): HuntArea {
+        require(area.id.isNotBlank() && area.name.isNotBlank()) { "Hunt area ID and name are required" }
+        require(area.name.length <= MAX_NAME_CHARS) { "Hunt area name exceeds $MAX_NAME_CHARS characters" }
+        require(area.description.length <= MAX_DESCRIPTION_CHARS) { "Hunt area description exceeds $MAX_DESCRIPTION_CHARS characters" }
+        // Minimum-one-parcel rule: an area is a parcel collection, not a
+        // freehand shape — an area with no parcels is not an area.
+        require(area.parcels.isNotEmpty()) { "Hunt area must include at least one parcel" }
+        require(area.parcels.size <= MAX_PARCELS) { "Hunt area exceeds $MAX_PARCELS parcels" }
+        require(area.parcels.all { it.parcelId.isNotBlank() && it.source.isNotBlank() }) {
+            "Hunt area parcels need a parcel ID and a source"
+        }
+        require(area.parcels.map { it.source to it.parcelId }.distinct().size == area.parcels.size) {
+            "Duplicate parcels in hunt area"
+        }
+        area.parcels.forEach { parcel ->
+            require(parcel.centroidLat == null || parcel.centroidLat in -90.0..90.0) { "Invalid parcel centroid latitude" }
+            require(parcel.centroidLon == null || parcel.centroidLon in -180.0..180.0) { "Invalid parcel centroid longitude" }
+            require(parcel.areaSqM == null || (parcel.areaSqM.isFinite() && parcel.areaSqM > 0.0)) { "Invalid parcel area" }
+        }
+        require(area.markupIds.size <= MAX_MARKUPS) { "Hunt area exceeds $MAX_MARKUPS markups" }
+        require(area.markupIds.all { it.isNotBlank() }) { "Hunt area markup IDs must be non-blank" }
+        require(area.markupIds.distinct().size == area.markupIds.size) { "Duplicate markups in hunt area" }
+        require(area.createdAtUtc >= 0 && area.updatedAtUtc >= area.createdAtUtc)
+        return area.copy(
+            parcels = area.parcels.map { it.copy(label = it.label.trim()) },
+            markupIds = area.markupIds.map { it.trim() }
+        )
+    }
+
+    fun addParcel(area: HuntArea, parcel: LandParcelRef): HuntArea {
+        require(parcel.parcelId.isNotBlank() && parcel.source.isNotBlank()) { "Parcel needs a parcel ID and a source" }
+        require(area.parcels.none { it.source == parcel.source && it.parcelId == parcel.parcelId }) {
+            "Parcel is already in the hunt area"
+        }
+        require(area.parcels.size < MAX_PARCELS) { "Hunt area exceeds $MAX_PARCELS parcels" }
+        return forStorage(area.copy(parcels = area.parcels + parcel))
+    }
+
+    fun removeParcel(area: HuntArea, source: String, parcelId: String): HuntArea {
+        require(area.parcels.any { it.source == source && it.parcelId == parcelId }) { "Parcel is not in the hunt area" }
+        val remaining = area.parcels.filterNot { it.source == source && it.parcelId == parcelId }
+        // Removing the last parcel is refused: the minimum-one-parcel rule
+        // means an area cannot be emptied, only deleted (see offline rules).
+        require(remaining.isNotEmpty()) { "Hunt area must include at least one parcel" }
+        return forStorage(area.copy(parcels = remaining))
+    }
+
+    fun addMarkup(area: HuntArea, pinId: String): HuntArea {
+        require(pinId.isNotBlank()) { "Markup pin ID is required" }
+        require(pinId !in area.markupIds) { "Markup is already in the hunt area" }
+        require(area.markupIds.size < MAX_MARKUPS) { "Hunt area exceeds $MAX_MARKUPS markups" }
+        return forStorage(area.copy(markupIds = area.markupIds + pinId))
+    }
+
+    fun removeMarkup(area: HuntArea, pinId: String): HuntArea {
+        require(pinId in area.markupIds) { "Markup is not in the hunt area" }
+        return forStorage(area.copy(markupIds = area.markupIds - pinId))
+    }
+}
+
+// Offline-degradation ladder for shared objects (onX 8F): offline, a Hunt
+// Area degrades deliberately — creation unavailable, boundary not editable,
+// details not editable/shared/deleted — "You can still add and manage
+// content." This is the template for HuntingDog's offline rules on shared
+// objects: the ladder lives here so every shared-object type grades the
+// same way instead of inventing its own offline behavior.
+enum class HuntAreaOperation { CREATE, EDIT_BOUNDARY, EDIT_DETAILS, SHARE, DELETE, ADD_CONTENT, MANAGE_CONTENT }
+
+data class HuntAreaOfflineCapabilities(
+    val canCreate: Boolean,
+    val canEditBoundary: Boolean,
+    val canEditDetails: Boolean,
+    val canShare: Boolean,
+    val canDelete: Boolean,
+    val canAddContent: Boolean,
+    val canManageContent: Boolean
+)
+
+object HuntAreaOfflineRules {
+    fun capabilities(offline: Boolean): HuntAreaOfflineCapabilities = if (offline) {
+        HuntAreaOfflineCapabilities(
+            canCreate = false,
+            canEditBoundary = false,
+            canEditDetails = false,
+            canShare = false,
+            canDelete = false,
+            canAddContent = true,
+            canManageContent = true
+        )
+    } else {
+        HuntAreaOfflineCapabilities(true, true, true, true, true, true, true)
+    }
+
+    fun isAllowed(operation: HuntAreaOperation, offline: Boolean): Boolean {
+        val caps = capabilities(offline)
+        return when (operation) {
+            HuntAreaOperation.CREATE -> caps.canCreate
+            HuntAreaOperation.EDIT_BOUNDARY -> caps.canEditBoundary
+            HuntAreaOperation.EDIT_DETAILS -> caps.canEditDetails
+            HuntAreaOperation.SHARE -> caps.canShare
+            HuntAreaOperation.DELETE -> caps.canDelete
+            HuntAreaOperation.ADD_CONTENT -> caps.canAddContent
+            HuntAreaOperation.MANAGE_CONTENT -> caps.canManageContent
+        }
+    }
+
+    fun requireAllowed(operation: HuntAreaOperation, offline: Boolean) {
+        require(isAllowed(operation, offline)) { "Hunt Area $operation is unavailable offline" }
     }
 }
 
@@ -216,7 +425,17 @@ data class BreadcrumbTrack(
     @ColumnInfo(name = "started_at_utc") val startedAtUtc: Long,
     @ColumnInfo(name = "ended_at_utc") val endedAtUtc: Long? = null,
     val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT
-)
+) : SyncFlagCarrier {
+    // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
+    // as on VaultPin above). Same @Ignore body-var precedent: Room does
+    // not persist these, kotlinx does not serialize them, copy() does not
+    // carry them — re-apply with copySyncFlagsFrom() after every copy().
+    // Do not remove @Ignore without landing the Room migration.
+    @Ignore override var isOnServer: Boolean = false
+    @Ignore override var isAheadOfServer: Boolean = false
+    @Ignore override var isDeleted: Boolean = false
+    @Ignore override var lastUpdatedOnServer: Long? = null
+}
 
 class VaultConverters {
     @TypeConverter fun trackPoints(value: String): List<TrackPoint> = Json.decodeFromString(value)
@@ -225,6 +444,8 @@ class VaultConverters {
     @TypeConverter fun pinTypeName(value: PinType): String = value.name
     @TypeConverter fun visibility(value: String): PinVisibility = PinVisibility.valueOf(value)
     @TypeConverter fun visibilityName(value: PinVisibility): String = value.name
+    @TypeConverter fun recordingStatus(value: String): RecordingSessionStatus = RecordingSessionStatus.valueOf(value)
+    @TypeConverter fun recordingStatusName(value: RecordingSessionStatus): String = value.name
 }
 
 object VaultPolicy {
@@ -248,13 +469,140 @@ object VaultPolicy {
         require(pin.createdAtUtc >= 0 && pin.updatedAtUtc >= pin.createdAtUtc)
         require(pin.lastCheckedUtc == null || pin.lastCheckedUtc >= 0)
         return if (pin.type == PinType.SECRET_FISHING_SPOT) {
-            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also { it.groupId = pin.groupId }
+            pin.copy(visibility = PinVisibility.PRIVATE_VAULT).also {
+                it.groupId = pin.groupId
+                it.glyph = pin.glyph
+            }.copySyncFlagsFrom(pin)
         } else pin
     }
 
     fun meshExport(pins: List<VaultPin>): List<VaultPin> = pins.filter {
         // Deleted (tombstoned) pins never leave the device (Plan D, A-P2-15).
-        !it.deleted && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+        !it.deletedFlag && it.type != PinType.SECRET_FISHING_SPOT && it.visibility != PinVisibility.PRIVATE_VAULT
+    }
+}
+
+// Rangefinder auto-drop waypoint (REA pass 2, pattern 8D — onX Hunt,
+// proprietary, ideas-only). Fresh HuntingDog reimplementation from the
+// behavioral spec only: the observation is data — (vendor, distance,
+// heading, heading accuracy, magnetic-vs-true flag, sent point) — and a
+// Compass-Mode flow drops the pin at bearing + distance without walking
+// to the target. No onX code was copied; no BLE pairing, no vendor SDK,
+// and no deep link in this slice — the vendor is recorded on the
+// observation so a future hardware link knows what supplied it.
+//
+// Provenance: onX Hunt 26.44.0 (build 1125), package onxmaps.hunt,
+// spec in rea-pass-2-2026-12-07.md section 8 pattern 8D and
+// pass2-workers/onx-hunt-decomp.md section 8D. Correction carried over
+// from the spec: the binary has zero "binocular" hits — this is
+// rangefinder auto-drop, not binocular auto-drop.
+//
+// The observation is NOT a Room entity in this PR (same stance as the
+// PinGroup @Ignore note above): persisting it needs a schema migration
+// plus a regenerated app/schemas/.../*.json, which requires the Android
+// toolchain. The ranged pin itself IS a VaultPin (facing bearing = true
+// bearing, notes carry the observation); the full observation round-trips
+// in memory and in exchange formats via its @Serializable shape.
+// Partner vendors as a data enum only — no pairing, no SDK, no deep link.
+enum class RangefinderPartner(val displayName: String) {
+    LEUPOLD("Leupold"),
+    ONX("onX"),
+    SIG_SAUER("SIG Sauer"),
+    HORUS("Horus"),
+    REVIC("Revic"),
+    LEICA("Leica")
+}
+
+@Serializable
+data class RangefinderWaypointData(
+    /** Partner vendor that supplied the reading; null = manual / unbranded entry. */
+    val vendor: RangefinderPartner? = null,
+    /** Ranged distance in metres. */
+    val distMeters: Double,
+    /**
+     * Resolved true heading in degrees (0–360, clockwise from true north).
+     * When [usesMagneticNorth] is true this is the magnetic azimuth
+     * corrected by [declinationDegApplied].
+     */
+    val headingDeg: Double,
+    /** Heading accuracy in degrees, when the source reports one. Null = unknown. */
+    val headingAccuracyDeg: Double? = null,
+    /**
+     * The ranged (sent) point: where the pin lands. Stored as lat/lon
+     * doubles, not GeoCoordinate, so this vault model stays free of a
+     * core.map import (RemoteMarker already imports VaultModels).
+     */
+    val sentPointLat: Double,
+    val sentPointLon: Double,
+    /** True when the supplied azimuth was magnetic north; false when it was already true north. */
+    val usesMagneticNorth: Boolean,
+    val observerLat: Double,
+    val observerLon: Double,
+    /** Declination applied to a magnetic azimuth, in degrees east. Null when a true azimuth was supplied directly. */
+    val declinationDegApplied: Double? = null
+) {
+    /**
+     * Stores the ranged waypoint as a vault pin. Same provenance rule as
+     * RemoteMarkerReading.toVaultPin: the vault has no rangefinder-origin
+     * column, so the observation is recorded in the pin itself — the
+     * facing bearing is the true bearing and the notes carry the vendor,
+     * range, heading, accuracy, and observer fix.
+     */
+    fun toVaultPin(title: String, type: PinType = PinType.TRAIL_MARKER, nowUtc: Long): VaultPin {
+        RangefinderWaypointPolicy.forStorage(this)
+        val rangeText = if (distMeters >= 1000.0) {
+            "%.2f km".format(distMeters / 1000.0)
+        } else {
+            "%.0f m".format(distMeters)
+        }
+        val vendorText = vendor?.displayName ?: "manual entry"
+        val northText = if (usesMagneticNorth) "magnetic" else "true"
+        val notes = "Rangefinder drop ($vendorText): range $rangeText, $northText heading " +
+            "%.1f°".format(headingDeg) +
+            (headingAccuracyDeg?.let { ", heading accuracy ±%.1f°".format(it) } ?: "") +
+            ", observer %.6f, %.6f".format(observerLat, observerLon) +
+            (declinationDegApplied?.let { ", declination %+.1f°".format(it) } ?: "")
+        return VaultPin(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            title = title.trim().ifBlank { "Rangefinder waypoint" },
+            lat = sentPointLat,
+            lon = sentPointLon,
+            facingBearingDeg = headingDeg,
+            visibility = PinVisibility.PRIVATE_VAULT,
+            notes = notes,
+            createdAtUtc = nowUtc,
+            updatedAtUtc = nowUtc
+        )
+    }
+}
+
+object RangefinderWaypointPolicy {
+    /** Longest range accepted — matches RemoteMarker.MAX_RANGE_METERS (100 km). */
+    const val MAX_DIST_METERS = 100_000.0
+
+    /** Longest heading-accuracy window accepted (a full half-circle of doubt). */
+    const val MAX_HEADING_ACCURACY_DEG = 180.0
+
+    fun forStorage(data: RangefinderWaypointData): RangefinderWaypointData {
+        require(data.distMeters.isFinite() && data.distMeters > 0.0 && data.distMeters <= MAX_DIST_METERS) {
+            "Range must be > 0 and <= $MAX_DIST_METERS m"
+        }
+        require(data.headingDeg.isFinite() && data.headingDeg in 0.0..<360.0) {
+            "Heading must be finite and in 0–360°"
+        }
+        require(data.headingAccuracyDeg == null ||
+            (data.headingAccuracyDeg.isFinite() && data.headingAccuracyDeg in 0.0..MAX_HEADING_ACCURACY_DEG)) {
+            "Heading accuracy must be in 0–$MAX_HEADING_ACCURACY_DEG°"
+        }
+        require(data.sentPointLat.isFinite() && data.sentPointLat in -90.0..90.0) { "Invalid sent-point latitude" }
+        require(data.sentPointLon.isFinite() && data.sentPointLon in -180.0..180.0) { "Invalid sent-point longitude" }
+        require(data.observerLat.isFinite() && data.observerLat in -90.0..90.0) { "Invalid observer latitude" }
+        require(data.observerLon.isFinite() && data.observerLon in -180.0..180.0) { "Invalid observer longitude" }
+        require(data.declinationDegApplied == null || data.declinationDegApplied.isFinite()) {
+            "Declination must be finite"
+        }
+        return data
     }
 }
 

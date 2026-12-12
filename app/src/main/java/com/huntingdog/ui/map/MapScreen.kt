@@ -5,6 +5,7 @@ package com.huntingdog.ui.map
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,12 +78,16 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier) {
+fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, activityId: String? = null) {
     val context = LocalContext.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    var layerMode by remember { mutableStateOf(MapLayerMode.STREET) }
+    // REA 7G: the picked activity selects the default layer mode (see
+    // ActivityMapDefaults); the remember key re-applies the default when the
+    // activity changes, and a manual layer switch afterwards is kept until
+    // then. No activity (or an unparsable taxonomy) keeps today's default.
+    var layerMode by remember(activityId) { mutableStateOf(ActivityMapDefaults.defaultLayerMode(context, activityId)) }
     val (style, styleError) = remember(layerMode, pack, nightVisionMode) {
         if (layerMode == MapLayerMode.OFFLINE) {
             runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
@@ -144,9 +149,11 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
     var remoteMarkerSheet by remember { mutableStateOf(false) }
+    var rangefinderSheet by remember { mutableStateOf(false) }
     var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
+    var viewing by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf(46.0) }
     var dropLon by remember { mutableStateOf(-94.5) }
     val wind = state.windText
@@ -165,6 +172,16 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 from, rawHeading, GeoCoordinate(target.lat, target.lon), target.title
             )
         }.getOrNull()
+    }
+    // 8J voice navigation (opt-in per session): when enabled, the
+    // maneuver-observation service speaks the guidance turns. Off by default;
+    // dismissing the guidance card silences it too — the service is fed null
+    // while the card is dismissed, which resets its per-target state.
+    var voiceNavEnabled by remember { mutableStateOf(false) }
+    val spokenGuidance = if (guidanceDismissedFor == activeStandId) null else guidance
+    LaunchedEffect(spokenGuidance, voiceNavEnabled) {
+        if (voiceNavEnabled) model.voiceNavigation.onGuidance(spokenGuidance)
+        else model.voiceNavigation.onGuidance(null)
     }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
@@ -196,7 +213,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 if (!vaultReady) model.reportVaultNotReady()
                 else { editing = null; dropLat = lat; dropLon = lon; sheet = true }
             },
-            onSelect = { id -> editing = state.pins.firstOrNull { it.id == id }; activeStandId = id; sheet = true },
+            onSelect = { id -> viewing = state.pins.firstOrNull { it.id == id }; activeStandId = id },
             modifier = Modifier.fillMaxSize(),
             reconWaypoints = activeRecon?.waypoints ?: emptyList(),
             reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) },
@@ -280,6 +297,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 BearingGuidanceCard(
                     guidance = guidance,
                     onDismiss = { guidanceDismissedFor = activeStandId },
+                    voiceEnabled = voiceNavEnabled,
+                    onVoiceToggle = { voiceNavEnabled = !voiceNavEnabled },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -391,12 +410,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
             onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
             onOpenRemoteMarker = { toolsSheet = false; remoteMarkerSheet = true },
+            onOpenRangefinder = { toolsSheet = false; rangefinderSheet = true },
             onOpenRecon = { toolsSheet = false; reconSheet = true },
             onSelectPin = { id ->
                 toolsSheet = false
-                editing = state.pins.firstOrNull { it.id == id }
+                viewing = state.pins.firstOrNull { it.id == id }
                 activeStandId = id
-                sheet = true
             }
         )
     }
@@ -415,6 +434,17 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         }
     }
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
+    if (rangefinderSheet) ModalBottomSheet(onDismissRequest = { rangefinderSheet = false }) {
+        RangefinderSheet(
+            observer = telemetryLocation,
+            magneticHeadingDeg = telemetry.magneticHeadingDeg,
+            trueHeadingDeg = telemetry.trueHeadingDeg,
+            declinationDeg = telemetry.declinationDeg,
+            vaultReady = vaultReady,
+            onSave = { pin -> model.savePin(pin, false) { rangefinderSheet = false } },
+            error = state.actionError
+        )
+    }
     if (remoteMarkerSheet) ModalBottomSheet(onDismissRequest = { remoteMarkerSheet = false }) {
         RemoteMarkerSheet(
             observer = telemetryLocation,
@@ -424,6 +454,34 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             vaultReady = vaultReady,
             onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
             error = state.actionError
+        )
+    }
+    // REA pass 2, HuntWise 12H: the tabbed marker sheet is the pin view
+    // path — both pin-tap routes (map tap, tools-sheet pin list) open it,
+    // and Edit inside it hands off to PinDropSheet.
+    val viewedPin = viewing
+    if (viewedPin != null) ModalBottomSheet(onDismissRequest = { viewing = null }) {
+        PinMarkerSheet(
+            pin = viewedPin,
+            group = null,
+            // No group source is wired to the map UI yet: a pin with no
+            // group resolves immediately, a grouped pin stays Loading until
+            // the persisted-group follow-up lands (see PinShareGate).
+            groupKnown = viewedPin.groupId == null,
+            guidance = guidance,
+            onSharePin = { shared ->
+                // Defense in depth: the sheet only offers Share while the
+                // gate allows it; re-check here before launching the intent.
+                if (PinShareGate.evaluate(shared, null, shared.groupId == null) == PinSharePermission.Allowed) {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, PinShareGate.shareText(shared))
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share pin"))
+                }
+            },
+            onEditPin = { pin -> viewing = null; editing = pin; sheet = true },
+            onDeletePin = { pin -> model.deletePin(pin.id); viewing = null }
         )
     }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
@@ -445,7 +503,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
 }
 
 @Composable
-private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit, voiceEnabled: Boolean, onVoiceToggle: () -> Unit, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     Surface(
@@ -505,7 +563,14 @@ private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onDismiss) { Text("Dismiss") }
+            Column {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onDismiss) { Text("Dismiss") }
+                // 8J voice navigation toggle: speaks the guidance turns
+                // through the offline TTS backend. Off by default.
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onVoiceToggle) {
+                    Text(if (voiceEnabled) "Voice on" else "Voice off")
+                }
+            }
         }
     }
 }
@@ -569,6 +634,7 @@ private fun MapToolsSheet(
     onImportSpatial: () -> Unit,
     onExport: (Boolean) -> Unit,
     onOpenRemoteMarker: () -> Unit,
+    onOpenRangefinder: () -> Unit,
     onOpenRecon: () -> Unit,
     onSelectPin: (String) -> Unit
 ) {
@@ -604,6 +670,7 @@ private fun MapToolsSheet(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRemoteMarker) { Text("Remote marker") }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRangefinder) { Text("Rangefinder drop") }
             CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRecon) { Text("Recon mission planner") }
         }
         if (orphanedFiles.isNotEmpty()) {
@@ -839,6 +906,213 @@ private fun RemoteMarkerSheet(
                 onClick = { onSave(computed.toVaultPin(title, nowUtc = System.currentTimeMillis())) }
             ) { Text("Mark target pin") }
         }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Rangefinder drop — Compass Mode (REA pass 2, pattern 8D, onX Hunt,
+ * proprietary, ideas-only). Fresh HuntingDog reimplementation from the
+ * behavioral spec only: enter rangefinder mode, take the bearing from the
+ * live compass (or type an azimuth), set the ranged distance, adjust it by
+ * drag (slider) or tap (step buttons / typed entry), and drop the pin at
+ * bearing + distance from the current fix via spherical offset
+ * ([computeRemoteMarker], origin RANGEFINDER). The observation is carried
+ * as [RangefinderWaypointData] and stored on the pin by its toVaultPin.
+ *
+ * What this slice does NOT do: no BLE pairing, no vendor SDK, no deep
+ * link — the partner vendor is recorded on the observation only, so a
+ * future hardware link knows what supplied the reading. The compass
+ * azimuth fallback (use the phone's live heading, or type one) ships
+ * here and works with zero hardware.
+ */
+@Composable
+private fun RangefinderSheet(
+    observer: GeoCoordinate?,
+    magneticHeadingDeg: Double?,
+    trueHeadingDeg: Double?,
+    declinationDeg: Double?,
+    vaultReady: Boolean,
+    onSave: (VaultPin) -> Unit,
+    error: String?
+) {
+    var title by remember { mutableStateOf("Rangefinder waypoint") }
+    var vendor by remember { mutableStateOf<RangefinderPartner?>(null) }
+    var distance by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf(DistanceUnit.YARDS) }
+    var azimuth by remember { mutableStateOf("") }
+    var azimuthIsMagnetic by remember { mutableStateOf(true) }
+    var headingAccuracy by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    // Slider range in the current unit: a hand-held rangefinder's useful
+    // window. Typed entry still accepts up to RemoteMarker.MAX_RANGE_METERS.
+    val sliderMax = 2000.0
+    val distanceValue = distance.toDoubleOrNull()?.coerceIn(0.0, sliderMax) ?: 0.0
+    fun setDistance(value: Double) {
+        distance = "%.0f".format(value.coerceIn(1.0, sliderMax))
+    }
+    // Live preview: recomputed on every distance/azimuth change so the
+    // drag/tap distance adjust moves the target before placing.
+    val preview = remember(observer, distance, unit, azimuth, azimuthIsMagnetic, declinationDeg) {
+        val obs = observer ?: return@remember null
+        val rangeMeters = distance.toDoubleOrNull()
+            ?.let { runCatching { RemoteMarker.toMeters(it, unit) }.getOrNull() }
+            ?: return@remember null
+        val azimuthDeg = azimuth.toDoubleOrNull() ?: return@remember null
+        runCatching {
+            if (azimuthIsMagnetic) {
+                computeRemoteMarker(
+                    observer = obs, magneticAzimuthDeg = azimuthDeg,
+                    declinationDeg = declinationDeg, rangeMeters = rangeMeters,
+                    origin = RemoteMarkerOrigin.RANGEFINDER
+                )
+            } else {
+                computeRemoteMarker(
+                    observer = obs, trueAzimuthDeg = azimuthDeg,
+                    rangeMeters = rangeMeters, origin = RemoteMarkerOrigin.RANGEFINDER
+                )
+            }
+        }.getOrNull()
+    }
+    // Bearing-only guidance (G1) to the previewed target, from the current
+    // fix and live heading — the same readout a dropped pin gets once saved.
+    val previewGuidance = remember(preview, observer, magneticHeadingDeg, trueHeadingDeg, title) {
+        val target = preview ?: return@remember null
+        val from = observer ?: return@remember null
+        runCatching {
+            BearingGuidanceCalculator.compute(
+                from, trueHeadingDeg ?: magneticHeadingDeg,
+                target.target, title.trim().ifBlank { "Rangefinder waypoint" }
+            )
+        }.getOrNull()
+    }
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Rangefinder drop", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Compass Mode: aim with the live compass heading, set the ranged " +
+                "distance, adjust it by drag or tap, and drop the pin at bearing + " +
+                "distance — no need to walk to the target. No rangefinder is " +
+                "paired in this slice: enter the distance from your rangefinder's " +
+                "display, or type it manually.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (observer == null) {
+            Text("No GPS fix yet — rangefinder drop needs your current position.", color = MaterialTheme.colorScheme.error)
+        } else {
+            Text("Observer fix: %.6f, %.6f".format(observer.lat, observer.lon), style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
+        Text("Rangefinder vendor (recorded on the observation; no pairing yet)", style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = vendor == null, onClick = { vendor = null }, label = { Text("None / manual") })
+            RangefinderPartner.entries.forEach { candidate ->
+                FilterChip(selected = vendor == candidate, onClick = { vendor = candidate }, label = { Text(candidate.displayName) })
+            }
+        }
+        OutlinedTextField(distance, { distance = it }, label = { Text("Distance (${unit.label})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DistanceUnit.entries.forEach { candidate ->
+                FilterChip(selected = unit == candidate, onClick = { unit = candidate }, label = { Text(candidate.label) })
+            }
+        }
+        // Drag to adjust: the slider moves the previewed target live.
+        // Tap to adjust: step buttons nudge the distance in the current unit.
+        Slider(
+            value = distanceValue.toFloat(),
+            onValueChange = { setDistance(it.toDouble()) },
+            valueRange = 0f..sliderMax.toFloat(),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { setDistance(distanceValue - 50.0) }) { Text("−50") }
+            TextButton(onClick = { setDistance(distanceValue - 10.0) }) { Text("−10") }
+            TextButton(onClick = { setDistance(distanceValue + 10.0) }) { Text("+10") }
+            TextButton(onClick = { setDistance(distanceValue + 50.0) }) { Text("+50") }
+        }
+        OutlinedTextField(azimuth, { azimuth = it }, label = { Text("Azimuth ° (${if (azimuthIsMagnetic) "magnetic" else "true"})") }, singleLine = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = azimuthIsMagnetic, onClick = { azimuthIsMagnetic = true }, label = { Text("Magnetic") })
+            FilterChip(selected = !azimuthIsMagnetic, onClick = { azimuthIsMagnetic = false }, label = { Text("True") })
+            TextButton(
+                enabled = magneticHeadingDeg != null || trueHeadingDeg != null,
+                onClick = {
+                    if (magneticHeadingDeg != null) {
+                        azimuth = "%.1f".format(magneticHeadingDeg)
+                        azimuthIsMagnetic = true
+                    } else if (trueHeadingDeg != null) {
+                        azimuth = "%.1f".format(trueHeadingDeg)
+                        azimuthIsMagnetic = false
+                    }
+                }
+            ) { Text("Use compass heading") }
+        }
+        declinationDeg?.let {
+            Text("Local declination: %+.1f°".format(it), style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(
+            headingAccuracy, { headingAccuracy = it },
+            label = { Text("Heading accuracy ° (optional)") }, singleLine = true
+        )
+        (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        preview?.let { computed ->
+            Text("Target: %.6f, %.6f".format(computed.target.lat, computed.target.lon), style = MaterialTheme.typography.bodySmall)
+            Text(
+                "True bearing %.1f° • range %.0f m (%.0f ${unit.label})".format(
+                    computed.trueBearingDeg, computed.rangeMeters,
+                    RemoteMarker.fromMeters(computed.rangeMeters, unit)
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            previewGuidance?.let { guidance ->
+                Text(
+                    "Guidance: ${guidance.bearingBadge} • ${guidance.distanceText}" +
+                        (guidance.turnHint?.let { " • $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text(
+                "Observer → target line: %.6f, %.6f → %.6f, %.6f".format(
+                    computed.observer.lat, computed.observer.lon, computed.target.lat, computed.target.lon
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+        } ?: run {
+            if (observer != null) {
+                Text("Enter a distance and an azimuth to preview the target.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Button(
+            enabled = preview != null && vaultReady,
+            onClick = {
+                val reading = preview ?: return@Button
+                try {
+                    val accuracy = headingAccuracy.takeIf { it.isNotBlank() }?.let {
+                        it.toDoubleOrNull() ?: throw NumberFormatException("heading accuracy")
+                    }
+                    val data = RangefinderWaypointData(
+                        vendor = vendor,
+                        distMeters = reading.rangeMeters,
+                        headingDeg = reading.trueBearingDeg,
+                        headingAccuracyDeg = accuracy,
+                        sentPointLat = reading.target.lat,
+                        sentPointLon = reading.target.lon,
+                        usesMagneticNorth = azimuthIsMagnetic,
+                        observerLat = reading.observer.lat,
+                        observerLon = reading.observer.lon,
+                        declinationDegApplied = reading.declinationDegApplied
+                    )
+                    localError = null
+                    onSave(data.toVaultPin(title, nowUtc = System.currentTimeMillis()))
+                } catch (_: NumberFormatException) {
+                    localError = "Heading accuracy must be a number (0–180°)."
+                } catch (_: IllegalArgumentException) {
+                    localError = "Check the distance (> 0, max ${RemoteMarker.MAX_RANGE_METERS.toInt()} m), azimuth (0–359.99), and heading accuracy (0–180°)."
+                }
+            }
+        ) { Text("Drop rangefinder pin") }
         Spacer(Modifier.height(24.dp))
     }
 }

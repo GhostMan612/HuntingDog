@@ -215,7 +215,7 @@ private class MemoryVaultDao : VaultDao {
     private val ledgerList = mutableListOf<MeshLedgerEntity>()
     // Plan D, A-P2-15: mirrors the production query — the UI flow sees live
     // pins only; pins() still returns every row, tombstones included.
-    override fun observePins() = pinFlow.map { pins -> pins.filter { !it.deleted } }
+    override fun observePins() = pinFlow.map { pins -> pins.filter { !it.deletedFlag } }
     override suspend fun pins() = pinFlow.value
     override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
     override suspend fun insertPin(pin: VaultPin) {
@@ -229,9 +229,9 @@ private class MemoryVaultDao : VaultDao {
     }
     override suspend fun pinCount() = pinFlow.value.size
     override suspend fun deletePin(id: String, deletedAtUtc: Long) {
-        pinFlow.value = pins().map { if (it.id == id) it.copy(deleted = true, deletedAtUtc = deletedAtUtc) else it }
+        pinFlow.value = pins().map { if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it }
     }
-    override suspend fun deletedPinIds() = pins().filter { it.deleted }.map { it.id }
+    override suspend fun deletedPinIds() = pins().filter { it.deletedFlag }.map { it.id }
     override fun observeTracks() = trackFlow
     override suspend fun trackById(id: String) = trackFlow.value.firstOrNull { it.id == id }
     override suspend fun insertTrack(track: BreadcrumbTrack) { trackFlow.value += track }
