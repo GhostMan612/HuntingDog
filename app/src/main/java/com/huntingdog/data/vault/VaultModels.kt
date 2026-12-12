@@ -451,6 +451,9 @@ object PinWindRule {
             closeRun(last.observedAtUtcMs)
         }
         return windows
+    }
+}
+
 // Attribution: the Hunt Area model below adapts the *behavioral shape* of
 // onX Hunt 26.44.0 (build 1125, package onxmaps.hunt), pattern 8F in
 // ~/workspace/huntingdog/rea/rea-pass-2-2026-12-07.md — ideas-only fresh
