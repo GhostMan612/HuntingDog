@@ -124,6 +124,14 @@ data class VaultPin(
 // restrictive of its own visibility and its group's (see
 // PinGroupPolicy.effectiveVisibility), so a pin in a private group never
 // leaves the vault even if the pin itself is marked exportable.
+//
+// Groups nest (REA 2B): parentId links a group to its parent, null means
+// a root group. The tree queries, the manager, and the deletions journal
+// live in FavoriteGroupTree.kt; the design follows OsmAnd's
+// FavouritesHelper FavoriteGroup tree (GPLv3, ideas-only — fresh Kotlin,
+// no OsmAnd code). The chain rule extends here: a pin's effective
+// visibility is the most restrictive visibility on the whole ancestor
+// chain, and a group is only shown when it and every ancestor is visible.
 @Serializable
 data class PinGroup(
     val id: String,
@@ -134,7 +142,8 @@ data class PinGroup(
     val isVisible: Boolean = true,
     val colorArgb: Int? = null,
     val createdAtUtc: Long,
-    val updatedAtUtc: Long
+    val updatedAtUtc: Long,
+    val parentId: String? = null
 ) : SyncFlagCarrier {
     // UCC sync position (REA pass 2, pattern 8H — same mesh-peer meaning
     // as on VaultPin above). Body vars, not constructor properties, so
@@ -162,6 +171,12 @@ object PinGroupPolicy {
             "Pin group tags must be non-blank and at most $MAX_TAG_CHARS characters"
         }
         require(group.createdAtUtc >= 0 && group.updatedAtUtc >= group.createdAtUtc)
+        // Single-group checks only: whether parentId names a real group,
+        // and whether the parent chain is acyclic and within the depth cap,
+        // is FavoriteGroupTree.validateTree's job — forStorage never sees
+        // the rest of the tree.
+        require(group.parentId == null || group.parentId.isNotBlank()) { "Pin group parent ID must be non-blank" }
+        require(group.parentId != group.id) { "Pin group cannot be its own parent" }
         return group.copy(tags = group.tags.map { it.trim() }.distinct().sorted())
     }
 
