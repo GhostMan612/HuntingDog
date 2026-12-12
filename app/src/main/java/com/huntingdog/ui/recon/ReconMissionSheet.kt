@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
+import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -121,7 +123,7 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                 )
                 if (telemetry.gnssState == "FIX" && telemetry.latitude != null && telemetry.longitude != null) {
                     Text("GNSS fix ${telemetry.latitude}, ${telemetry.longitude} (age ${telemetry.fixAgeMs ?: 0} ms)")
-                    TextButton(
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                         enabled = !state.busy,
                         onClick = {
                             homeLat = telemetry.latitude.toString()
@@ -184,7 +186,7 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                     Checkbox(waypointCapture, { waypointCapture = it }, enabled = !state.busy)
                     Text("Capture photo at this waypoint")
                 }
-                Button(
+                CyberdeckButton(
                     enabled = !state.busy && waypoints.size < 20,
                     onClick = {
                         try {
@@ -211,7 +213,7 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall
                         )
-                        TextButton(enabled = !state.busy, onClick = { waypoints.removeAt(index) }) { Text("Remove") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { waypoints.removeAt(index) }) { Text("Remove") }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -230,11 +232,11 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                         (state.reconTelemetry.batteryPercent?.let { " • Battery $it%" } ?: "")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    CyberdeckButton(
                         enabled = !state.busy,
                         onClick = { buildPlan()?.let(model::saveReconMission) }
                     ) { Text("Save mission to encrypted vault") }
-                    Button(
+                    CyberdeckButton(
                         enabled = !state.busy,
                         onClick = {
                             buildPlan()?.let { plan ->
@@ -245,10 +247,10 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                     ) { Text("Export DJI WPML (.kmz)") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !state.busy, onClick = { model.connectReconAircraft() }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.connectReconAircraft() }) {
                         Text("Connect aircraft")
                     }
-                    Button(enabled = !state.busy, onClick = { model.abortRecon() }) {
+                    CyberdeckButton(enabled = !state.busy, onClick = { model.abortRecon() }) {
                         Text("Abort / return to home")
                     }
                 }
@@ -260,19 +262,19 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
             state.droneMissions.forEach { plan ->
                 Text("${plan.name} • ${plan.waypoints.size} waypoint(s) • RTH ${plan.rthAltitudeM} m")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                         enabled = !state.busy,
                         onClick = { model.setActiveReconMission(plan.id) }
                     ) { Text(if (state.activeReconMissionId == plan.id) "Showing on map" else "Show on map") }
                     if (state.reconAccess) {
-                        TextButton(
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                             enabled = !state.busy,
                             onClick = {
                                 pendingExport = plan
                                 exportLauncher.launch("recon-mission.kmz")
                             }
                         ) { Text("Export .kmz") }
-                        TextButton(
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, 
                             enabled = !state.busy,
                             onClick = { model.deleteDroneMission(plan.id) }
                         ) { Text("Delete") }

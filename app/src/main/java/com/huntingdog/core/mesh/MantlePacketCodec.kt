@@ -5,6 +5,8 @@ package com.huntingdog.core.mesh
 
 import com.huntingdog.core.entitlement.EntitlementSnapshot
 import com.huntingdog.core.entitlement.ProFeature
+import com.huntingdog.data.vault.GeofenceModel
+import com.huntingdog.data.vault.PinGeofence
 import com.huntingdog.data.vault.PinType
 import com.huntingdog.data.vault.PinVisibility
 import com.huntingdog.data.vault.VaultPin
@@ -246,8 +248,12 @@ object MantlePacketCodec {
                 requireExactKeys(map, setOf("t", "pins"))
                 require(CanonicalCbor.asText(map.getValue("t")) == "pin_share")
                 val pins = CanonicalCbor.asArray(map.getValue("pins")).map(::decodePin)
-                require(pins.map { it.id }.distinct().size == pins.size) { "Duplicate pin in PIN_SHARE" }
-                PinSharePayload(pins)
+                // Geofence (REA wave 2, item 02): the (0,0) guard — a received
+                // (0,0) pin is dropped before it reaches the vault; the rest
+                // of the share still decodes.
+                val kept = GeofenceModel.dropNullIsland(pins)
+                require(kept.map { it.id }.distinct().size == kept.size) { "Duplicate pin in PIN_SHARE" }
+                PinSharePayload(kept)
             }
             MantlePacketType.TEXT_MSG -> {
                 requireExactKeys(map, setOf("t", "text"))
@@ -334,30 +340,114 @@ object MantlePacketCodec {
     }
 
     private fun encodePin(pin: VaultPin): CborValue {
-        VaultPolicy.forStorage(pin)
-        require(pin.type != PinType.SECRET_FISHING_SPOT && pin.visibility != PinVisibility.PRIVATE_VAULT)
-        require(pin.id.isNotBlank() && pin.id.length <= 128 && pin.title.isNotBlank() && pin.title.length <= 256)
-        require(pin.notes.length <= 4096)
-        return CborMap(listOf<Pair<String, CborValue>>(
-            "id" to CborText(pin.id),
-            "type" to CborText(pin.type.name),
-            "title" to CborText(pin.title),
-            "lat" to CanonicalCbor.signed(scale(pin.lat, 10_000_000)),
-            "lon" to CanonicalCbor.signed(scale(pin.lon, 10_000_000)),
-            "alt" to (pin.altitudeM?.let { CanonicalCbor.signed(scale(it, 1_000)) } ?: CborNull),
-            "bearing" to (pin.facingBearingDeg?.let { CanonicalCbor.signed(scale(it, 100)) } ?: CborNull),
-            "vis" to CborText(pin.visibility.name),
-            "trap_hours" to (pin.trapCheckIntervalHours?.let { CanonicalCbor.unsigned(it.toLong()) } ?: CborNull),
-            "last_checked" to (pin.lastCheckedUtc?.let(CanonicalCbor::signed) ?: CborNull),
-            "notes" to CborText(pin.notes),
-            "created" to CanonicalCbor.signed(pin.createdAtUtc),
-            "updated" to CanonicalCbor.signed(pin.updatedAtUtc)
-        ))
+        // Use the normalized pin: forStorage coerces a shape-less geofence
+        // to null, so the "geofence" key below is written only when a real
+        // geofence survives (spec section 4.4 — absent serializes absent).
+        val stored = VaultPolicy.forStorage(pin)
+        require(stored.type != PinType.SECRET_FISHING_SPOT && stored.visibility != PinVisibility.PRIVATE_VAULT)
+        require(stored.id.isNotBlank() && stored.id.length <= 128 && stored.title.isNotBlank() && stored.title.length <= 256)
+        require(stored.notes.length <= 4096)
+        val pairs = mutableListOf<Pair<String, CborValue>>(
+            "id" to CborText(stored.id),
+            "type" to CborText(stored.type.name),
+            "title" to CborText(stored.title),
+            "lat" to CanonicalCbor.signed(scale(stored.lat, 10_000_000)),
+            "lon" to CanonicalCbor.signed(scale(stored.lon, 10_000_000)),
+            "alt" to (stored.altitudeM?.let { CanonicalCbor.signed(scale(it, 1_000)) } ?: CborNull),
+            "bearing" to (stored.facingBearingDeg?.let { CanonicalCbor.signed(scale(it, 100)) } ?: CborNull),
+            "vis" to CborText(stored.visibility.name),
+            "trap_hours" to (stored.trapCheckIntervalHours?.let { CanonicalCbor.unsigned(it.toLong()) } ?: CborNull),
+            "last_checked" to (stored.lastCheckedUtc?.let(CanonicalCbor::signed) ?: CborNull),
+            "notes" to CborText(stored.notes),
+            "created" to CanonicalCbor.signed(stored.createdAtUtc),
+            "updated" to CanonicalCbor.signed(stored.updatedAtUtc)
+        )
+        // Geofence (REA wave 2, item 02): rides along in the existing
+        // PIN_SHARE payload — no new packet type, no new envelope field.
+        // The key is present only when the pin has a geofence, so old
+        // clients still decode ungeofenced shares, and VERSION stays 1
+        // (see the wire-version note in the PR body).
+        stored.geofence?.let { pairs += "geofence" to encodeGeofence(it) }
+        return CborMap(pairs)
+    }
+
+    /**
+     * Geofence wire form (REA wave 2, item 02). A map with optional keys:
+     * "r" = circle radius in whole metres (unsigned int); "box" = four
+     * scaled integers [south, west, north, east] in 1e-7 degrees, the same
+     * scale as lat/lon; "enter"/"exit" = unsigned 1 when the notify flag
+     * is on, omitted when off (default off). CanonicalCbor has no boolean
+     * type, so flags travel as 0/1. Box bounds are stored normalized
+     * (south <= north, west <= east).
+     */
+    private fun encodeGeofence(geofence: PinGeofence): CborValue {
+        val normalized = GeofenceModel.normalizeStored(geofence)
+            ?: throw IllegalArgumentException("Cannot encode a geofence with no shape")
+        val pairs = mutableListOf<Pair<String, CborValue>>()
+        normalized.circleRadiusM?.let { pairs += "r" to CanonicalCbor.unsigned(it.toLong()) }
+        if (normalized.boxSouth != null && normalized.boxWest != null &&
+            normalized.boxNorth != null && normalized.boxEast != null
+        ) {
+            pairs += "box" to CborArray(listOf(
+                CanonicalCbor.signed(scale(normalized.boxSouth, 10_000_000)),
+                CanonicalCbor.signed(scale(normalized.boxWest, 10_000_000)),
+                CanonicalCbor.signed(scale(normalized.boxNorth, 10_000_000)),
+                CanonicalCbor.signed(scale(normalized.boxEast, 10_000_000))
+            ))
+        }
+        if (normalized.notifyEnter) pairs += "enter" to CanonicalCbor.unsigned(1)
+        if (normalized.notifyExit) pairs += "exit" to CanonicalCbor.unsigned(1)
+        return CborMap(pairs)
+    }
+
+    private fun decodeGeofence(value: CborValue): PinGeofence? {
+        val map = CanonicalCbor.asMap(value)
+        require(map.keys.all { it in setOf("r", "box", "enter", "exit") }) { "Unexpected geofence fields" }
+        val radius = map["r"]?.let {
+            val raw = CanonicalCbor.asLong(it)
+            require(raw >= 0 && raw <= Int.MAX_VALUE) { "Geofence radius out of range" }
+            raw.toInt()
+        }
+        val boxBounds = map["box"]?.let { raw ->
+            val parts = CanonicalCbor.asArray(raw)
+            require(parts.size == 4) { "Geofence box must have four bounds" }
+            parts.map { scaled(it, 10_000_000) }
+        }
+        val notifyEnter = map["enter"]?.let { flag(it) } ?: false
+        val notifyExit = map["exit"]?.let { flag(it) } ?: false
+        // Shape-presence, corner normalization and the all-zero-box rule
+        // all run in the single decode source — this function only
+        // translates wire integers to stored fields.
+        return GeofenceModel.normalizeStored(
+            PinGeofence(
+                circleRadiusM = radius,
+                boxSouth = boxBounds?.get(0),
+                boxWest = boxBounds?.get(1),
+                boxNorth = boxBounds?.get(2),
+                boxEast = boxBounds?.get(3),
+                notifyEnter = notifyEnter,
+                notifyExit = notifyExit
+            )
+        )
+    }
+
+    private fun flag(value: CborValue): Boolean {
+        val raw = CanonicalCbor.asLong(value)
+        require(raw == 0L || raw == 1L) { "Geofence notify flag must be 0 or 1" }
+        return raw == 1L
     }
 
     private fun decodePin(value: CborValue): VaultPin {
         val map = CanonicalCbor.asMap(value)
-        requireExactKeys(map, setOf("id", "type", "title", "lat", "lon", "alt", "bearing", "vis", "trap_hours", "last_checked", "notes", "created", "updated"))
+        // The pin map is strict, with one optional key: "geofence" is
+        // present only when the sender's pin has a geofence, and absent
+        // otherwise — so a v1 payload without geofences decodes exactly as
+        // before, and VERSION stays 1. (An old client still running the
+        // exact-keys check rejects a geofenced share outright, which is
+        // fail-closed: a fence is never silently dropped.)
+        require(map.keys.containsAll(PIN_KEYS) && map.keys.all { it in PIN_KEYS || it == "geofence" }) {
+            "Unexpected CBOR fields"
+        }
         val type = runCatching { PinType.valueOf(CanonicalCbor.asText(map.getValue("type"))) }
             .getOrElse { throw IllegalArgumentException("Unsupported pin type") }
         val visibility = runCatching { PinVisibility.valueOf(CanonicalCbor.asText(map.getValue("vis"))) }
@@ -380,7 +470,11 @@ object MantlePacketCodec {
             lastCheckedUtc = nullableLong(map.getValue("last_checked")),
             notes = CanonicalCbor.asText(map.getValue("notes")),
             createdAtUtc = CanonicalCbor.asLong(map.getValue("created")),
-            updatedAtUtc = CanonicalCbor.asLong(map.getValue("updated"))
+            updatedAtUtc = CanonicalCbor.asLong(map.getValue("updated")),
+            // Geofence (REA wave 2, item 02): absent key means no geofence;
+            // a present key decodes through the single decode source, so a
+            // shape-less or all-zero geofence normalizes to null here.
+            geofence = map["geofence"]?.let(::decodeGeofence)
         )
         require(pin.id.isNotBlank() && pin.id.length <= 128 && pin.title.isNotBlank() && pin.title.length <= 256)
         require(pin.notes.length <= 4096)
@@ -486,6 +580,13 @@ object MantlePacketCodec {
     private fun randomNonce(): ByteArray = ByteArray(12).also { SecureRandom().nextBytes(it) }
 
     private val STAND_STATUSES = setOf("OCCUPIED", "VACANT", "EN_ROUTE", "LEFT_STAND")
+
+    // Required pin-map keys (decodePin). "geofence" is the single optional
+    // key — see decodePin.
+    private val PIN_KEYS = setOf(
+        "id", "type", "title", "lat", "lon", "alt", "bearing", "vis",
+        "trap_hours", "last_checked", "notes", "created", "updated"
+    )
 }
 
 class MantleMeshService(

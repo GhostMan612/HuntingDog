@@ -160,7 +160,8 @@ class MapPresetTest {
 
     @Test fun reorderClampsPastTheEnd() {
         val layers = listOf(layerEntity("a", 0), layerEntity("b", 1))
-        assertEquals(listOf("a", "b"), reorderLayers(layers, "a", 99).map { it.id })
+        // Clamping past the end lands the layer at the end, not a no-op.
+        assertEquals(listOf("b", "a"), reorderLayers(layers, "a", 99).map { it.id })
     }
 
     @Test fun reorderUnknownLayerIsRejected() {
@@ -301,8 +302,8 @@ class MapPresetTest {
 
     @Test fun migrationSqlCreatesPresetTables() {
         val source = File(repoRoot, "app/src/main/java/com/huntingdog/data/vault/VaultDatabase.kt").readText()
-        assertTrue(source.contains("version = 7"))
-        assertTrue(source.contains("Migration(6, 7)"))
+        assertTrue(source.contains("version = 9"))
+        assertTrue(source.contains("Migration(8, 9)"))
         assertTrue(source.contains("CREATE TABLE IF NOT EXISTS map_presets"))
         assertTrue(source.contains("CREATE TABLE IF NOT EXISTS map_preset_layers"))
         assertTrue(source.contains("CREATE TABLE IF NOT EXISTS map_overlays"))
@@ -354,20 +355,17 @@ class MapPresetTest {
         }
     }
 
-    @Test fun schemaJsonSevenExistsWithPresetTables() {
-        val file = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/7.json")
-        assertTrue("Missing Room schema JSON for version 7: $file", file.isFile)
+    @Test fun schemaJsonNineExistsWithPresetTables() {
+        val file = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/9.json")
+        assertTrue("Missing Room schema JSON for version 9: $file", file.isFile)
         val json = file.readText()
-        assertTrue(json.contains("\"version\": 7"))
+        assertTrue(json.contains("\"version\": 9"))
         for (table in listOf("map_presets", "map_preset_layers", "map_overlays")) {
-            assertTrue("7.json is missing table $table", json.contains("\"tableName\": \"$table\""))
+            assertTrue("9.json is missing table $table", json.contains("\"tableName\": \"$table\""))
         }
-        // The identity hash is computed by the Room KSP processor at build
-        // time and is intentionally NOT asserted here: this file was written
-        // by hand on a VM with no Android SDK, so its committed hash is the
-        // zero placeholder, and the Room build rewrites 7.json (including
-        // the hash) before the unit tests run in the same Gradle
-        // invocation — asserting the placeholder would fail CI. The PR body
-        // records that the regenerated file must be committed.
+        // 9.json is a build artifact (the repo commits no schema JSON past
+        // v6): the Room KSP processor regenerates it - identity hash
+        // included - before the unit tests run in the same Gradle
+        // invocation, so the hash is intentionally not asserted here.
     }
 }

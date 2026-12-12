@@ -124,6 +124,105 @@ class SpatialExchangeCodecTest {
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<!DOCTYPE gpx [<!ENTITY x SYSTEM "file:///secret">]><gpx/>""") }
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.importGpx("""<gpx version="1.0"/>""") }
     }
+    @Test fun smoothingAveragesTheInteriorAndPreservesEndpoints() {
+        // Middle point is a 10 m north spike; the window mean pulls it back.
+        val spiked = BreadcrumbTrack("track", "Spiked",
+            listOf(TrackPoint(45.0, -93.0, 100.0, 1), TrackPoint(45.01, -93.0, 200.0, 2),
+                TrackPoint(45.002, -93.0, 120.0, 3)),
+            1, 3)
+        val smoothed = SpatialExchangeCodec.replaceUnsmoothedPoints(spiked)
+        assertEquals("track", smoothed.id)
+        assertEquals("Spiked", smoothed.name)
+        assertEquals(45.0, smoothed.points[0].lat, 0.0)
+        assertEquals(45.004, smoothed.points[1].lat, 0.000_001)
+        assertEquals(45.002, smoothed.points[2].lat, 0.0)
+        assertEquals(140.0, smoothed.points[1].altitudeM!!, 0.001)
+        assertEquals(2L, smoothed.points[1].atUtc)
+        assertEquals(100.0, smoothed.points[0].altitudeM!!, 0.001)
+        SpatialExchangeCodec.validateTrack(smoothed)
+    }
+
+    @Test fun smoothingLeavesShortTracksUnchanged() {
+        val short = track()
+        assertEquals(short, SpatialExchangeCodec.replaceUnsmoothedPoints(short))
+        val two = BreadcrumbTrack("t", "Two",
+            listOf(TrackPoint(45.0, -93.0), TrackPoint(45.1, -93.1)), 1, 2)
+        assertEquals(two, SpatialExchangeCodec.replaceUnsmoothedPoints(two, 5))
+    }
+
+    @Test fun smoothingWindowFiveOnlySmoothsTheCentre() {
+        val points = (0..4).map { TrackPoint(45.0 + it * 0.001, -93.0, 100.0 + it * 10.0, it.toLong()) }
+        val smoothed = SpatialExchangeCodec.replaceUnsmoothedPoints(
+            BreadcrumbTrack("t", "Five", points, 0, 4), 5)
+        assertEquals(points[0], smoothed.points[0])
+        assertEquals(points[1], smoothed.points[1])
+        assertEquals(points[3], smoothed.points[3])
+        assertEquals(points[4], smoothed.points[4])
+        assertEquals(45.002, smoothed.points[2].lat, 0.000_001)
+        assertEquals(120.0, smoothed.points[2].altitudeM!!, 0.001)
+    }
+
+    @Test fun smoothingRejectsEvenAndSmallWindows() {
+        assertThrows(IllegalArgumentException::class.java) {
+            SpatialExchangeCodec.replaceUnsmoothedPoints(track(), 2)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SpatialExchangeCodec.replaceUnsmoothedPoints(track(), 4)
+        }
+    }
+
+    @Test fun smoothingAveragesAltitudeOnlyOverFixesThatCarryOne() {
+        val points = listOf(
+            TrackPoint(45.0, -93.0, null, 1),
+            TrackPoint(45.01, -93.0, 200.0, 2),
+            TrackPoint(45.002, -93.0, null, 3)
+        )
+        val smoothed = SpatialExchangeCodec.replaceUnsmoothedPoints(
+            BreadcrumbTrack("t", "Alt", points, 1, 3))
+        assertEquals(200.0, smoothed.points[1].altitudeM!!, 0.001)
+        assertNull(smoothed.points[0].altitudeM)
+    }
+
+    @Test fun geoJsonSyncFlagsRoundTrip() {
+        val pin = pin().also { it.isAheadOfServer = true; it.lastUpdatedOnServer = 123L }
+        val track = track().also { it.isAheadOfServer = true; it.lastUpdatedOnServer = 456L }
+        val parsed = SpatialExchangeCodec.importGeoJson(
+            SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track)))
+        val importedPin = parsed.pins.single()
+        assertTrue(importedPin.isAheadOfServer)
+        assertFalse(importedPin.isOnServer)
+        assertFalse(importedPin.isDeleted)
+        assertEquals(123L, importedPin.lastUpdatedOnServer)
+        val importedTrack = parsed.tracks.single()
+        assertTrue(importedTrack.isAheadOfServer)
+        assertFalse(importedTrack.isOnServer)
+        assertFalse(importedTrack.isDeleted)
+        assertEquals(456L, importedTrack.lastUpdatedOnServer)
+    }
+    @Test fun geoJsonImportNeverTrustsForeignSyncPosition() {
+        // A foreign file claims the pin is on a server and deleted. Both
+        // claims are ignored: the import exists only on this device until
+        // a mesh peer confirms it, and deletions travel via the delta
+        // journal, not file import. Only lastUpdatedOnServer carries over.
+        val json = """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"x","type":"CAMP","title":"Foreign","lat":45.0,"lon":-93.0,"createdAtUtc":1,"updatedAtUtc":2},"geometry":{"type":"Point","coordinates":[-93,45]},"sync":{"isOnServer":true,"isAheadOfServer":false,"isDeleted":true,"lastUpdatedOnServer":999}}]}"""
+        val imported = SpatialExchangeCodec.importGeoJson(json).pins.single()
+        assertFalse(imported.isOnServer)
+        assertTrue(imported.isAheadOfServer)
+        assertFalse(imported.isDeleted)
+        assertEquals(999L, imported.lastUpdatedOnServer)
+    }
+    @Test fun stagedDeletedPinsAndTracksNeverExport() {
+        val pin = pin().also { it.isDeleted = true }
+        val track = track().also { it.isDeleted = true }
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGpx(SpatialExchangeCodec.exportGpx(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importGpx(SpatialExchangeCodec.exportGpx(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        assertTrue(SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(pin), tracks = listOf(track))).pins.isEmpty())
+        assertTrue(SpatialExchangeCodec.importKml(SpatialExchangeCodec.exportKml(listOf(pin), tracks = listOf(track))).tracks.isEmpty())
+        // Even an explicit local unlock does not export a staged deletion.
+        assertTrue(SpatialExchangeCodec.importGeoJson(SpatialExchangeCodec.exportGeoJson(listOf(pin), true, listOf(track))).pins.isEmpty())
+    }
     @Test fun duplicateIdsAndUnsupportedGeometryFail() {
         assertThrows(IllegalArgumentException::class.java) { SpatialExchangeCodec.exportGeoJson(listOf(pin(), pin())) }
         assertThrows(IllegalArgumentException::class.java) {

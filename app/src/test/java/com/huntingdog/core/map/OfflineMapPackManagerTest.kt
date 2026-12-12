@@ -6,6 +6,7 @@ package com.huntingdog.core.map
 import com.huntingdog.core.entitlement.*
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -124,5 +125,215 @@ class OfflineMapPackManagerTest {
         assertThrows(IllegalArgumentException::class.java) { failing.register("bad.mbtiles", mb().inputStream()) }
         assertTrue(manager().packs().isEmpty())
         assertTrue(directory.listFiles().orEmpty().isEmpty())
+    }
+
+    // 8A: polygon packs (REA pass 2, onX Hunt pattern 8A, ideas-only).
+    private fun ring(): List<GeoCoordinate> = listOf(
+        GeoCoordinate(46.0, -94.5), GeoCoordinate(46.0, -94.0),
+        GeoCoordinate(46.5, -94.0), GeoCoordinate(46.5, -94.5),
+        GeoCoordinate(46.0, -94.5)
+    )
+    private fun tilesets() = listOf(
+        OfflineMapTileset("topo", currentVersion = 3, zMin = 6, zMax = 15, downloadedSizeBytes = 40, totalSizeBytes = 100),
+        OfflineMapTileset("aerial", currentVersion = 3, zMin = 12, zMax = 19, downloadedSizeBytes = 60, totalSizeBytes = 100)
+    )
+    private fun downloadedPack(): OfflineMap {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.HIGH, polygon = ring(), tilesets = tilesets())
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.QUEUED_FOR_DOWNLOAD)
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        return manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADED)!!
+    }
+
+    @Test fun polygonPackRoundTripsThroughDisk() {
+        val created = manager().createOfflineMap("North Woods", notes = "deer camp", detailLevel = OfflineMapDetailLevel.HIGH, polygon = ring(), tilesets = tilesets())
+        assertEquals(listOf(created), manager().offlineMaps())
+        assertEquals(created, OfflineMapPackManager(directory, { entitlement }) { _, _ -> MapPackDetails() }.offlineMap(created.id))
+        assertEquals(ring(), created.polygonCoordinates())
+        assertTrue(created.polylineCoordinates().isEmpty())
+        assertEquals(OfflineMapDownloadState.AVAILABLE, created.downloadState)
+        assertEquals(OfflineMapDownloadType.FULL, created.downloadType)
+        assertEquals(1, created.version)
+    }
+
+    @Test fun polygonPackValidationRejectsBadGeometryAndTilesets() {
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("open", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring().dropLast(1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("line", detailLevel = OfflineMapDetailLevel.TOPO, polyline = listOf(GeoCoordinate(46.0, -94.5)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("none", detailLevel = OfflineMapDetailLevel.TOPO)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("bad zoom", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring(),
+                tilesets = listOf(OfflineMapTileset("t", zMin = 10, zMax = 5)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("bad size", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring(),
+                tilesets = listOf(OfflineMapTileset("t", zMin = 0, zMax = 5, downloadedSizeBytes = 10, totalSizeBytes = 5)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().createOfflineMap("dup", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring(),
+                tilesets = listOf(OfflineMapTileset("t", zMin = 0, zMax = 5), OfflineMapTileset("t", zMin = 0, zMax = 5)))
+        }
+        assertTrue(manager().offlineMaps().isEmpty())
+    }
+
+    @Test fun downloadStateMachineEnforcesLegalTransitions() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.MEDIUM, polygon = ring())
+        assertEquals(OfflineMapDownloadState.AVAILABLE, map.downloadState)
+        assertThrows(IllegalStateException::class.java) {
+            manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADED)
+        }
+        val queued = manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.QUEUED_FOR_DOWNLOAD)!!
+        assertEquals(OfflineMapDownloadType.FULL, queued.downloadType)
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        val paused = manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.PAUSED)!!
+        assertEquals(OfflineMapDownloadState.PAUSED, paused.downloadState)
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.FAILED)
+        assertThrows(IllegalStateException::class.java) {
+            manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        }
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.QUEUED_FOR_DOWNLOAD)
+        manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADING)
+        val downloaded = manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADED)!!
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, downloaded.downloadState)
+        // Same-state transition is a no-op, not an error.
+        assertEquals(OfflineMapDownloadState.DOWNLOADED,
+            manager().transitionOfflineMapDownload(map.id, OfflineMapDownloadState.DOWNLOADED)!!.downloadState)
+        assertNull(manager().transitionOfflineMapDownload("00000000-0000-0000-0000-000000000000", OfflineMapDownloadState.QUEUED_FOR_DOWNLOAD))
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, manager().offlineMap(map.id)!!.downloadState)
+    }
+
+    @Test fun queueOfflineMapDownloadPicksTypeFromState() {
+        val first = manager().createOfflineMap("First", detailLevel = OfflineMapDetailLevel.LOW, polygon = ring())
+        val queuedFirst = manager().queueOfflineMapDownload(first.id, automatic = true)!!
+        assertEquals(OfflineMapDownloadType.FULL, queuedFirst.downloadType)
+        val map = downloadedPack()
+        manager().applyTilesetUpdateVersions(map.id, mapOf("topo" to 4))
+        val auto = manager().queueOfflineMapDownload(map.id, automatic = true)!!
+        assertEquals(OfflineMapDownloadType.AUTOMATIC_UPDATE, auto.downloadType)
+        assertEquals(OfflineMapDownloadState.QUEUED_FOR_DOWNLOAD, auto.downloadState)
+        val second = downloadedPack()
+        manager().applyTilesetUpdateVersions(second.id, mapOf("topo" to 4))
+        val manual = manager().queueOfflineMapDownload(second.id, automatic = false)!!
+        assertEquals(OfflineMapDownloadType.MANUAL_UPDATE, manual.downloadType)
+    }
+
+    @Test fun tilesetUpdateFlowMarksAvailableThenClearsOnComplete() {
+        val map = downloadedPack()
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, map.downloadState)
+        val withUpdate = manager().applyTilesetUpdateVersions(map.id, mapOf("aerial" to 4))!!
+        assertEquals(OfflineMapDownloadState.UPDATE_AVAILABLE, withUpdate.downloadState)
+        assertTrue(withUpdate.hasTilesetUpdate())
+        assertEquals(listOf(withUpdate.id), manager().mapsNeedingUpdate().map { it.id })
+        val completed = manager().completeTilesetDownload(map.id, "aerial")!!
+        assertEquals(4, completed.tilesets.first { it.name == "aerial" }.currentVersion)
+        assertNull(completed.tilesets.first { it.name == "aerial" }.updateVersion)
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, completed.downloadState)
+        assertFalse(completed.hasTilesetUpdate())
+        // A version that is not newer is ignored.
+        val unchanged = manager().applyTilesetUpdateVersions(map.id, mapOf("topo" to 3))!!
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, unchanged.downloadState)
+        // A required update escalates and never de-escalates.
+        val required = manager().applyTilesetUpdateVersions(map.id, mapOf("topo" to 5), required = true)!!
+        assertEquals(OfflineMapDownloadState.UPDATE_REQUIRED, required.downloadState)
+        val stillRequired = manager().applyTilesetUpdateVersions(map.id, mapOf("aerial" to 6))!!
+        assertEquals(OfflineMapDownloadState.UPDATE_REQUIRED, stillRequired.downloadState)
+        val oneLeft = manager().completeTilesetDownload(map.id, "topo")!!
+        assertEquals(OfflineMapDownloadState.UPDATE_REQUIRED, oneLeft.downloadState)
+        val allDone = manager().completeTilesetDownload(map.id, "aerial")!!
+        assertEquals(OfflineMapDownloadState.DOWNLOADED, allDone.downloadState)
+        assertThrows(IllegalStateException::class.java) { manager().completeTilesetDownload(map.id, "topo") }
+        assertThrows(IllegalArgumentException::class.java) { manager().completeTilesetDownload(map.id, "missing") }
+    }
+
+    @Test fun stagedDeletionHidesMapUntilHardRemoval() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring())
+        val staged = manager().stageOfflineMapDeletion(map.id)!!
+        assertTrue(staged.deletionStagedBySync)
+        assertNotNull(staged.deletedAtEpochMs)
+        assertTrue(manager().offlineMaps().isEmpty())
+        assertEquals(listOf(map.id), manager().offlineMaps(includeDeleted = true).map { it.id })
+        assertTrue(manager().removeOfflineMap(map.id))
+        assertTrue(manager().offlineMaps(includeDeleted = true).isEmpty())
+        assertFalse(manager().removeOfflineMap(map.id))
+        assertNull(manager().stageOfflineMapDeletion(map.id))
+    }
+
+    @Test fun updateOfflineMapBumpsVersionAndPreservesCreatedAt() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring())
+        val edited = manager().updateOfflineMap(map.copy(name = "North Woods II", notes = "renamed"))
+        assertEquals(2, edited.version)
+        assertEquals(map.createdAtEpochMs, edited.createdAtEpochMs)
+        assertEquals("North Woods II", edited.name)
+        assertEquals(map.id, edited.id)
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().updateOfflineMap(map.copy(downloadState = OfflineMapDownloadState.DOWNLOADING))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            manager().updateOfflineMap(map.copy(id = UUID.randomUUID().toString()))
+        }
+    }
+
+    @Test fun autoUpdatePrefsSplitByCellular() {
+        val map = downloadedPack()
+        manager().applyTilesetUpdateVersions(map.id, mapOf("topo" to 4))
+        assertEquals(OfflineMapAutoUpdatePrefs(), manager().autoUpdatePrefs())
+        assertFalse(manager().shouldAutoUpdate(manager().offlineMap(map.id)!!, onCellular = false))
+        manager().setAutoUpdatePrefs(OfflineMapAutoUpdatePrefs(autoUpdateEnabled = true))
+        val updated = manager().offlineMap(map.id)!!
+        assertTrue(manager().shouldAutoUpdate(updated, onCellular = false))
+        assertFalse(manager().shouldAutoUpdate(updated, onCellular = true))
+        manager().setAutoUpdatePrefs(OfflineMapAutoUpdatePrefs(autoUpdateEnabled = true, autoUpdateOnCellularEnabled = true))
+        assertTrue(manager().shouldAutoUpdate(updated, onCellular = true))
+        // Required updates never auto-update.
+        manager().applyTilesetUpdateVersions(map.id, mapOf("aerial" to 5), required = true)
+        assertFalse(manager().shouldAutoUpdate(manager().offlineMap(map.id)!!, onCellular = false))
+        // Prefs survive a manager restart.
+        assertEquals(
+            OfflineMapAutoUpdatePrefs(autoUpdateEnabled = true, autoUpdateOnCellularEnabled = true),
+            OfflineMapPackManager(directory, { entitlement }) { _, _ -> MapPackDetails() }.autoUpdatePrefs()
+        )
+    }
+
+    @Test fun styleResolutionPrefersNetworkThenFallsBackToCache() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring())
+        val style = "cached-style".toByteArray(Charsets.UTF_8)
+        val network = manager().resolveOfflineMapStyle(map.id) { style }
+        assertEquals(MapStyleSource.NETWORK, network.source)
+        assertTrue(network.bytes?.contentEquals(style) == true)
+        val cached = manager().resolveOfflineMapStyle(map.id) { throw IllegalStateException("offline") }
+        assertEquals(MapStyleSource.CACHED, cached.source)
+        assertTrue(cached.bytes?.contentEquals(style) == true)
+        val failed = manager().resolveOfflineMapStyle(UUID.randomUUID().toString()) { null }
+        assertEquals(MapStyleSource.FAILED, failed.source)
+        assertNull(failed.bytes)
+    }
+
+    @Test fun offlineMapProgressAggregatesTilesets() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring(), tilesets = tilesets())
+        val progress = manager().offlineMapProgress(map)
+        assertEquals(100, progress.downloadedBytes)
+        assertEquals(200, progress.totalBytes)
+        assertEquals(50, progress.percent())
+        val empty = manager().createOfflineMap("Empty", detailLevel = OfflineMapDetailLevel.TOPO,
+            polyline = listOf(GeoCoordinate(46.0, -94.5), GeoCoordinate(46.5, -94.5)))
+        assertEquals(0, manager().offlineMapProgress(empty).percent())
+    }
+
+    @Test fun corruptOfflineMapRegistrationIsListedAndRemovable() {
+        val map = manager().createOfflineMap("North Woods", detailLevel = OfflineMapDetailLevel.TOPO, polygon = ring())
+        File(directory, "${map.id}.offline-map.json").writeText("{ not json")
+        assertTrue(manager().offlineMaps().isEmpty())
+        assertEquals(listOf("${map.id}.offline-map.json"), manager().corruptOfflineMapRegistrations().map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { manager().removeCorruptOfflineMapRegistration("../${map.id}.offline-map.json") }
+        assertTrue(manager().removeCorruptOfflineMapRegistration("${map.id}.offline-map.json"))
+        assertTrue(manager().corruptOfflineMapRegistrations().isEmpty())
     }
 }

@@ -120,7 +120,7 @@ class SpatialVaultTest {
             val stored = db.dao().pins()
             assertEquals(2, stored.size)
             val tombstoned = stored.single { it.id == "shared" }
-            assertTrue(tombstoned.deleted)
+            assertTrue(tombstoned.deletedFlag)
             assertNotNull(tombstoned.deletedAtUtc)
             assertEquals(listOf("live"), db.dao().observePins().first().map { it.id })
             assertTrue(repository.meshExport().isEmpty())
@@ -140,6 +140,9 @@ class SpatialVaultTest {
             db.dao().insertPin(pin("retained"))
             db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted")
             db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN deleted_at_utc")
+            // The forge opens a current (v8) DB: columns added after v4 must
+            // also go, or the replay hits "duplicate column" at their ADD.
+            db.openHelper.writableDatabase.execSQL("ALTER TABLE tactical_pins DROP COLUMN geofence_json")
             db.openHelper.writableDatabase.execSQL("PRAGMA user_version=4")
             db.openHelper.writableDatabase.execSQL(
                 "UPDATE room_master_table SET identity_hash='03d9e36633e15ae02bfac5336668da85' WHERE id=42"
@@ -148,10 +151,10 @@ class SpatialVaultTest {
         VaultDatabase.open(context, name).useVault { db ->
             val retained = db.dao().pins().single()
             assertEquals("retained", retained.id)
-            assertFalse(retained.deleted)
+            assertFalse(retained.deletedFlag)
             assertNull(retained.deletedAtUtc)
             VaultRepository(db.dao()).deletePin("retained")
-            assertTrue(db.dao().pins().single().deleted)
+            assertTrue(db.dao().pins().single().deletedFlag)
             assertTrue(db.dao().observePins().first().isEmpty())
         }
     }
