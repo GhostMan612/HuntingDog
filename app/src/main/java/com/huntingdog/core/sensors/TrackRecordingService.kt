@@ -42,6 +42,13 @@
 // locus.api.android.ACTION_TRACK_RECORD_*); RESUME is a HuntingDog addition —
 // Locus's published set has no resume action, and pause without resume is
 // unusable from outside. See docs/rea/track-partial-save-public-api.md.
+// REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh reimplementation
+// — proprietary, no source copied): the accuracy filter with accepted/skipped
+// counters, post-hoc smoothing at save time, the Discarded state (discard
+// action + recorder.discard()), and the typed start result
+// (startRecordingTyped) follow onX's TrackService behavior as a spec.
+// Watch-driven control (start/pause/resume/stop from Wear OS) is follow-up,
+// not built here.
 
 package com.huntingdog.core.sensors
 
@@ -70,6 +77,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.huntingdog.MainActivity
 import com.huntingdog.R
+import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,7 +118,9 @@ class TrackRecordingService : Service(), LocationListener {
         // Surface a partial track instead of dropping it, so the UI can offer
         // to keep it; a stop-action save already consumed the session, so a
         // second stop() here returns null and publishes nothing twice.
-        lastCompletedTrackMutable.value = recorder.stop(System.currentTimeMillis()) ?: lastCompletedTrackMutable.value
+        lastCompletedTrackMutable.value = recorder.stop(System.currentTimeMillis())
+            ?.let { SpatialExchangeCodec.replaceUnsmoothedPoints(it) }
+            ?: lastCompletedTrackMutable.value
         statisticsMutable.value = null
         isPausedMutable.value = false
         // Publish only here: after this point the recording is off, so false
@@ -176,6 +186,19 @@ class TrackRecordingService : Service(), LocationListener {
             else -> Unit // Unknown action: treat as a start, as before.
         }
 
+        if (intent?.action == DISCARD_TRACK_RECORDING) {
+            // REA pass 2, pattern 8G (onX `TrackState.Discarded`): drop the
+            // session without saving and without publishing a track. Handled
+            // before the foreground start, so a discard never starts a
+            // recording to throw away; when nothing is recording this is a
+            // no-op that just stops the service.
+            recorder.discard()
+            statisticsMutable.value = null
+            isRecordingMutable.value = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
@@ -211,9 +234,10 @@ class TrackRecordingService : Service(), LocationListener {
         return START_NOT_STICKY
     }
 
-    /** Finishes the session and publishes the track, or null when nothing was recorded. */
+    /** Finishes the session and publishes the smoothed track, or null when nothing was recorded. */
     private fun saveAndStop(): BreadcrumbTrack? {
         val track = recorder.stop(System.currentTimeMillis())
+            ?.let { SpatialExchangeCodec.replaceUnsmoothedPoints(it) }
         if (track != null) lastCompletedTrackMutable.value = track
         statisticsMutable.value = null
         isPausedMutable.value = false
@@ -402,6 +426,7 @@ class TrackRecordingService : Service(), LocationListener {
     companion object {
         const val TRACK_REC_CHANNEL_ID = "TRACK_RECORDING"
         const val STOP_TRACK_RECORDING = "STOP_TRACK_RECORDING"
+        const val DISCARD_TRACK_RECORDING = "DISCARD_TRACK_RECORDING"
         const val TRACK_REC_NOTIFICATION_ID = 54321
 
         /**
@@ -466,16 +491,55 @@ class TrackRecordingService : Service(), LocationListener {
          * Starts recording. Returns false when fine location is not granted.
          * The service re-checks the permission in onStartCommand (it can be
          * revoked while the process is dead) and stops itself there.
+         * Kept for existing callers; new callers should use
+         * [startRecordingTyped] to tell GPS-off from permission-missing.
          */
-        fun startRecording(context: Context): Boolean {
+        fun startRecording(context: Context): Boolean =
+            startRecordingTyped(context) == StartTrackingResult.Started
+
+        /**
+         * Typed start (REA pass 2, pattern 8G — onX `StartTrackingResult`):
+         * [StartTrackingResult.Started] when the service was launched,
+         * [StartTrackingResult.LocationPermissionRequired] when fine location
+         * is not granted, [StartTrackingResult.GpsDisabled] when the GPS
+         * provider is off, [StartTrackingResult.ServiceNotStarted] when the
+         * foreground-service launch itself failed. The `isRecording` flow is
+         * only set on [StartTrackingResult.Started]; a failed start never
+         * publishes a recording state the service does not hold.
+         */
+        fun startRecordingTyped(context: Context): StartTrackingResult {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
-                return false
+                return StartTrackingResult.LocationPermissionRequired
             }
-            isRecordingMutable.value = true
-            ContextCompat.startForegroundService(context, Intent(context, TrackRecordingService::class.java))
-            return true
+            val locations = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            if (!locations.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                return StartTrackingResult.GpsDisabled
+            }
+            return try {
+                isRecordingMutable.value = true
+                ContextCompat.startForegroundService(context, Intent(context, TrackRecordingService::class.java))
+                StartTrackingResult.Started
+            } catch (_: RuntimeException) {
+                isRecordingMutable.value = false
+                StartTrackingResult.ServiceNotStarted
+            }
+        }
+
+        /**
+         * Discards the in-progress recording without saving (onX 8G
+         * `TrackState.Discarded`). Sends the discard action to the running
+         * service; when the service is not running there is nothing to
+         * discard and the launch is a no-op that stops itself. Never
+         * publishes a track.
+         */
+        fun discardRecording(context: Context) {
+            runCatching {
+                val intent = Intent(context, TrackRecordingService::class.java)
+                intent.action = DISCARD_TRACK_RECORDING
+                context.startService(intent)
+            }
         }
 
         /** Pauses the recording, if one is running. No-op otherwise. */

@@ -58,6 +58,7 @@ class VaultMigrationDeviceTest {
     private val hashV1 = "df168f7f1061db8ca7a872767377fd2e"
     private val hashV2 = "6a101cb48601ea5ee99dd1cdf52ec4fa"
     private val hashV3 = "8f7cf51277fb169f0b176ad4599711ec"
+    private val hashV4 = "03d9e36633e15ae02bfac5336668da85"
 
     private val pinsV1Sql = listOf(
         """CREATE TABLE IF NOT EXISTS `tactical_pins` (`pin_id` TEXT NOT NULL, `pin_type` TEXT NOT NULL, `title` TEXT NOT NULL, `lat` REAL NOT NULL, `lon` REAL NOT NULL, `altitude_m` REAL, `facing_bearing_deg` REAL, `visibility` TEXT NOT NULL, `trap_check_interval_hours` INTEGER, `last_checked_utc` INTEGER, `notes` TEXT NOT NULL, `created_at_utc` INTEGER NOT NULL, `updated_at_utc` INTEGER NOT NULL, PRIMARY KEY(`pin_id`))""",
@@ -76,6 +77,10 @@ class VaultMigrationDeviceTest {
         """CREATE TABLE IF NOT EXISTS `mesh_ledger` (`packet_id` TEXT NOT NULL, `sender_peer_id` TEXT NOT NULL, `packet_type` TEXT NOT NULL, `cbor_payload` BLOB NOT NULL, `signature_hex` TEXT NOT NULL, `received_at_utc` INTEGER NOT NULL, PRIMARY KEY(`packet_id`))""",
         "CREATE UNIQUE INDEX IF NOT EXISTS `idx_mesh_peers_ed25519` ON `mesh_peers` (`ed25519_pubkey_hex`)",
         "CREATE INDEX IF NOT EXISTS `idx_mesh_received` ON `mesh_ledger` (`received_at_utc`)"
+    )
+
+    private val droneV4Sql = listOf(
+        """CREATE TABLE IF NOT EXISTS `drone_missions` (`mission_id` TEXT NOT NULL, `name` TEXT NOT NULL, `adapter_type` TEXT NOT NULL, `home_lat` REAL NOT NULL, `home_lon` REAL NOT NULL, `waypoints_json` TEXT NOT NULL, `rth_altitude_m` REAL NOT NULL, `vlos_confirmed` INTEGER NOT NULL, `dnr_compliance_ack` INTEGER NOT NULL, `status` TEXT NOT NULL, `captured_media_json` TEXT NOT NULL DEFAULT '[]', `created_at_utc` INTEGER NOT NULL, PRIMARY KEY(`mission_id`))"""
     )
 
     @Test fun genuineVersionOneMigrationRetainsPinsJournalAndInstallsSecretGuards() = runBlocking {
@@ -154,6 +159,55 @@ class VaultMigrationDeviceTest {
             assertSecretGuardsInstalled(db)
             assertSecretGuardFires(db)
             assertEquals("recon-secret", db.dao().pins().single().id)
+        }
+        deleteDbAndKey(name)
+    }
+
+    @Test fun genuineVersionFourMigrationAddsGeofenceColumnAndRetainsPins() = runBlocking {
+        // REA auto-copy wave 2, item 02 (geofence build, spec
+        // docs/rea/specs/geofence-model.md section 5.1): a genuine v4
+        // database opened through VaultDatabase.open() runs the real
+        // Migration(4, 5) then Migration(5, 6). A genuine v5 database
+        // cannot be forged yet — 5.json was never exported (no Android
+        // toolchain on the authoring VM), so the genuine v5 identity hash
+        // is unknown; starting from v4 exercises the (5, 6) step itself
+        // without forging a hash. See ProductionVaultSchemaTest.
+        val name = "mig_v4_${UUID.randomUUID()}.db"
+        withVersionedDb(name, 4, hashV4, pinsV1Sql + tracksV2Sql + meshV3Sql + droneV4Sql) { db ->
+            insertPin(db, "retained", "CAMP", "TRUSTED_MESH")
+            insertPin(db, "secret-retained", "SECRET_FISHING_SPOT", "PRIVATE_VAULT")
+        }
+        VaultDatabase.open(context, name).useVault { db ->
+            val pins = db.dao().pins()
+            assertEquals(setOf("retained", "secret-retained"), pins.map { it.id }.toSet())
+            // Every pre-existing pin reads back with no geofence.
+            assertTrue(pins.all { it.geofence == null })
+            // The geofence_json column exists (Migration 5, 6 ran) and a
+            // geofence survives a save -> reload round-trip through it.
+            val retained = pins.first { it.id == "retained" }
+            val geofenced = retained.copy(
+                geofence = com.huntingdog.data.vault.PinGeofence(circleRadiusM = 250)
+            )
+            db.dao().updatePin(com.huntingdog.data.vault.VaultPolicy.forStorage(geofenced))
+            assertEquals(250, db.dao().pins().first { it.id == "retained" }.geofence?.circleRadiusM)
+            // delta_journal did not exist before the open: Migration(4, 5)
+            // is the only thing that could have created it.
+            assertTrue(db.deltaJournalDao().all().isEmpty())
+            assertSecretGuardsInstalled(db)
+            // The secret-spot guard still fires after both migrations.
+            // (assertSecretGuardFires assumes a single secret pin, so the
+            // targeted check is inline here.)
+            try {
+                db.openHelper.writableDatabase.execSQL(
+                    "UPDATE tactical_pins SET visibility='EXPORTABLE' WHERE pin_id='secret-retained'"
+                )
+                throw AssertionError("Migration removed secret visibility guard")
+            } catch (_: Exception) {
+            }
+            assertEquals(
+                PinVisibility.PRIVATE_VAULT,
+                db.dao().pins().first { it.id == "secret-retained" }.visibility
+            )
         }
         deleteDbAndKey(name)
     }

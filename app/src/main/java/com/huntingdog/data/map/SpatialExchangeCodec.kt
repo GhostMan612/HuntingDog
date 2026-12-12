@@ -420,6 +420,38 @@ object SpatialExchangeCodec {
         return SpatialImport(pins, tracks, groups, areas, photos)
     }
 
+    // REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh
+    // reimplementation — proprietary, no source copied):
+    // post-hoc track smoothing (`DefaultTrackRepository.replaceUnsmoothedPoints`
+    // as a behavior). A recorded track keeps its raw fixes while recording;
+    // smoothing runs once, at save/export time, so the live statistics and
+    // the on-device track never diverge mid-session. A centered moving
+    // average over lat/lon (altitude averaged over the fixes that carry one)
+    // damps single-fix GPS wander without shortening the track: endpoints
+    // are preserved, interior points are replaced by the mean of their
+    // window, and each point keeps its own timestamp. Tracks shorter than
+    // the window are returned unchanged.
+    fun replaceUnsmoothedPoints(track: BreadcrumbTrack, windowSize: Int = 3): BreadcrumbTrack {
+        require(windowSize >= 3 && windowSize % 2 == 1) { "Smoothing window must be odd and at least 3" }
+        val points = track.points
+        if (points.size < windowSize) return track
+        val half = windowSize / 2
+        val smoothed = points.mapIndexed { index, point ->
+            if (index < half || index >= points.size - half) {
+                point
+            } else {
+                val window = points.subList(index - half, index + half + 1)
+                val altitudes = window.mapNotNull { it.altitudeM }
+                point.copy(
+                    lat = window.sumOf { it.lat } / window.size,
+                    lon = window.sumOf { it.lon } / window.size,
+                    altitudeM = if (altitudes.isEmpty()) null else altitudes.sum() / altitudes.size
+                )
+            }
+        }
+        return track.copy(points = smoothed)
+    }
+
     fun validateTrack(track: BreadcrumbTrack) {
         require(track.id.isNotBlank() && track.name.isNotBlank())
         require(track.points.size in 2..MAX_ITEMS)

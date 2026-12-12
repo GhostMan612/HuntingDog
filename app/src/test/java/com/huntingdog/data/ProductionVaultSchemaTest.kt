@@ -93,7 +93,7 @@ class ProductionVaultSchemaTest {
             assertTrue("Migration(6, 7) is missing table $table", source.contains(table))
         }
         assertTrue(source.contains("recordingSessionDao()"))
-        assertTrue(source.contains("version = 7"))
+        assertTrue(source.contains("version = 8"))
     }
 
     @Test fun referenceSqlChecksAreNotProductionChecks() {
@@ -103,5 +103,20 @@ class ProductionVaultSchemaTest {
             "Production schema now has CHECKs; the reference/production split this test pins is gone — update both suites",
             schemaJson(4).contains("CHECK(")
         )
+    }
+
+    @Test fun schemaJsonsFiveAndSixExistWithTheirTables() {
+        // 5.json (delta journal) and 6.json (Plan D tombstones) are now
+        // committed, so genuine v5/v6 databases can be built for migration
+        // tests instead of forging PRAGMA user_version on a current DB.
+        for (version in 5..6) {
+            val file = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/$version.json")
+            assertTrue("Missing Room schema JSON for version $version", file.isFile)
+        }
+        val five = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/5.json").readText()
+        assertTrue(five.contains("delta_journal"))
+        val six = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/6.json").readText()
+        assertTrue(six.contains("\"deleted\""))
+        assertTrue(six.contains("deleted_at_utc"))
     }
 }
