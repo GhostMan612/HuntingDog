@@ -196,6 +196,39 @@ class OfflineMapPackManager(
      */
     val downloadQueue: PackDownloadQueue = PackDownloadQueue(directory)
 
+    /**
+     * Managed map-download service (REA auto-copy Locus 9E, ideas-only)
+     * built on [downloadQueue]: draw-the-area selection, the too-big-area
+     * refusal, per-provider daily limits with next-day resume,
+     * partial-coverage reduction, and resumable checkpoints. Defaults (no
+     * daily limit, full coverage) — the app configures a provider limit /
+     * coverage source when it wires a tile provider. Kept out of the
+     * constructor so existing call sites keep compiling.
+     */
+    val downloadService: MapDownloadService = MapDownloadService(downloadQueue, directory)
+
+    /**
+     * Reference-count registry for offline tilesets (REA auto-copy wave 2,
+     * item 10/15 — BaseMap pattern 11B, ideas-only; see
+     * TilesetRefcountRegistry.kt). Each tileset tracks which packs/regions
+     * reference it; pruning deletes only tilesets with zero live references.
+     * Kept out of the constructor so existing call sites keep compiling, the
+     * same as [downloadQueue].
+     */
+    val refcountRegistry: TilesetRefcountRegistry = TilesetRefcountRegistry(directory)
+
+    /**
+     * Deletes every registered pack with zero live references in
+     * [refcountRegistry] and returns the deleted packs. A pack with at least
+     * one live reference is never deleted. Refuses (throws
+     * [IllegalStateException]) when the registry file is unreadable — unknown
+     * references must block pruning, never license it.
+     */
+    fun pruneUnreferencedPacks(): List<OfflineMapPack> = synchronized(lock) {
+        val prunable = refcountRegistry.prunableTilesets(packs().map { it.id }).toSet()
+        packs().filter { it.id in prunable }.onEach { remove(it) }
+    }
+
     fun packs(): List<OfflineMapPack> = synchronized(lock) {
         directory.listFiles().orEmpty().filter { it.name.endsWith(".pack.json") }.sortedBy { it.name }.mapNotNull {
             runCatching { Json.decodeFromString<OfflineMapPack>(it.readText()) }.getOrNull()?.takeIf { pack ->
@@ -215,6 +248,9 @@ class OfflineMapPackManager(
         val target = file(pack)
         check(File(directory, "${pack.id}.pack.json").delete()) { "Could not remove pack registration" }
         check(target.delete()) { "Could not remove pack file" }
+        // The tileset is gone, so its references would dangle — drop them.
+        // A later re-import of the same content starts with zero references.
+        refcountRegistry.clear(pack.id)
     }
 
     fun orphanedPackFiles(): List<File> = synchronized(lock) {

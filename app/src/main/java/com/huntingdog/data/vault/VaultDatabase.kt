@@ -268,7 +268,7 @@ interface VaultDao {
 
 @Database(
     entities = [VaultPin::class, JournalEntry::class, BreadcrumbTrack::class, MeshPeerEntity::class, MeshLedgerEntity::class, DroneMissionEntity::class, DeltaJournalEntity::class, RecordingSessionEntity::class, RecordingSegmentEntity::class, RecordingFixEntity::class, RecordingWaypointEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(VaultConverters::class)
@@ -383,6 +383,17 @@ abstract class VaultDatabase : RoomDatabase() {
                                 FOREIGN KEY(segment_id) REFERENCES recording_segments(segment_id) ON DELETE CASCADE)""")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_waypoints_session ON recording_waypoints(session_id)")
                             db.execSQL("CREATE INDEX IF NOT EXISTS idx_recording_waypoints_segment ON recording_waypoints(segment_id)")
+                            SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
+                        }
+                    }, object : Migration(7, 8) {
+                        // REA auto-copy wave 2, item 02 (geofence build, spec
+                        // docs/rea/specs/geofence-model.md section 5.1): one
+                        // nullable JSON column carries the whole geofence
+                        // (circle radius, WSEN box, notify flags). Every
+                        // pre-existing row reads back NULL, i.e. "no
+                        // geofence"; no rows are rewritten or re-encrypted.
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            db.execSQL(GeofenceMigration.ADD_COLUMN_SQL)
                             SECRET_GUARD_SQL.forEach { sql -> db.execSQL(sql) }
                         }
                     })

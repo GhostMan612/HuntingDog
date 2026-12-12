@@ -18,14 +18,20 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
-data class SpatialImport(val pins: List<VaultPin>, val tracks: List<BreadcrumbTrack>, val groups: List<PinGroup> = emptyList(), val photos: List<PhotoAttachment> = emptyList())
+data class SpatialImport(
+    val pins: List<VaultPin>,
+    val tracks: List<BreadcrumbTrack>,
+    val groups: List<PinGroup> = emptyList(),
+    val areas: List<HuntArea> = emptyList(),
+    val photos: List<PhotoAttachment> = emptyList()
+)
 
 object SpatialExchangeCodec {
     const val MAX_BYTES = 2 * 1024 * 1024
     const val MAX_ITEMS = 10_000
-    private const val GPX_NS = "http://www.topografix.com/GPX/1/1"
+    internal const val GPX_NS = "http://www.topografix.com/GPX/1/1"
     private const val KML_NS = "http://www.opengis.net/kml/2.2"
-    private const val HD_NS = "urn:huntingdog:spatial:1"
+    internal const val HD_NS = "urn:huntingdog:spatial:1"
 
     // UCC sync position (REA pass 2, pattern 8H — onX Hunt UCC sync,
     // ideas-only) rides GeoJSON as a Feature-level "sync" member, NOT
@@ -145,7 +151,13 @@ object SpatialExchangeCodec {
         return result
     }
 
-    fun importGpx(text: String): SpatialImport {
+    // Shared hardened XML entry point (REA 2A, GpxDocumentCodec): size
+    // cap, DOCTYPE/ENTITY rejection, a SAX pre-scan enforcing depth/node
+    // limits with external entities blocked, then a DOM parse with entity
+    // expansion off and a blocked entity resolver. The hardening lives in
+    // exactly this one place; importGpx/importKml used to carry their own
+    // copies of this block.
+    internal fun parseXmlDocument(text: String): Element {
         checkSize(text)
         require(!Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "XML declarations are not allowed" }
         val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
@@ -166,7 +178,11 @@ object SpatialExchangeCodec {
         }
         val builder = factory.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        val root = builder.parse(InputSource(StringReader(text))).documentElement
+        return builder.parse(InputSource(StringReader(text))).documentElement
+    }
+
+    fun importGpx(text: String): SpatialImport {
+        val root = parseXmlDocument(text)
         require(root.localName == "gpx" && root.namespaceURI == GPX_NS && root.getAttribute("version") == "1.1")
         val waypoints = root.children("wpt")
         val segments = root.children("trk")
@@ -222,17 +238,32 @@ object SpatialExchangeCodec {
     // the <img> src — the exporter places the photo files beside the
     // .kml; the full vault-relative path survives in the ExtendedData
     // JSON. GeoJSON/GPX do not carry photos.
+    //
+    // Hunt Areas ride the same Folder shape (REA 8F, onX Hunt pattern):
+    // one Folder per area, the full HuntArea JSON in ExtendedData, parcels
+    // listed as a human-readable Data element. A Folder is a hunt area
+    // (not a pin group) when its ExtendedData carries
+    // huntingdog-kind=hunt-area; folders without the marker stay pin
+    // groups, so KML written before this PR still imports as groups.
+    // The area's markups are NOT nested in its Folder — they export as
+    // ordinary Placemarks elsewhere in the document and the area
+    // references them by pin id (markupIds), so a pin is never exported
+    // twice and never silently gains a groupId on import.
     fun exportKml(
         pins: List<VaultPin>,
         includePrivateVault: Boolean = false,
         tracks: List<BreadcrumbTrack> = emptyList(),
         groups: List<PinGroup> = emptyList(),
+        areas: List<HuntArea> = emptyList(),
         photos: List<PhotoAttachment> = emptyList(),
         photoWidthPx: Int = PhotoKmlExport.DEFAULT_WIDTH_PX
     ): String {
-        require(pins.size + tracks.size + groups.size + photos.size <= MAX_ITEMS)
+        require(pins.size + tracks.size + groups.size + areas.size + photos.size <= MAX_ITEMS)
         validateIds(pins, tracks)
+        require(areas.map { it.id }.distinct().size == areas.size) { "Duplicate hunt area IDs" }
         require(photos.map { it.id }.distinct().size == photos.size) { "Duplicate photo IDs" }
+        val storedAreas = areas.map(HuntAreaPolicy::forStorage)
+        val exportedAreas = storedAreas.filter { includePrivateVault || it.visibility != PinVisibility.PRIVATE_VAULT }
         val width = PhotoKmlExport.requireWidth(photoWidthPx)
         val storedGroups = groups.map(PinGroupPolicy::forStorage)
         require(storedGroups.map { it.id }.distinct().size == storedGroups.size) { "Duplicate pin group IDs" }
@@ -265,6 +296,15 @@ object SpatialExchangeCodec {
             exportedPins.filter { it.groupId == null || it.groupId !in groupsById }.sortedBy { it.id }.forEach { pin ->
                 append(kmlPlacemark(pin, photosByPin[pin.id] ?: emptyList(), width))
             }
+            exportedAreas.sortedBy { it.id }.forEach { area ->
+                append("<Folder><name>${xml(area.name)}</name>")
+                if (area.description.isNotEmpty()) append("<description>${xml(area.description)}</description>")
+                append("<ExtendedData>")
+                append("""<Data name="parcels"><value>${xml(area.parcels.joinToString(",") { it.label.ifEmpty { it.parcelId } })}</value></Data>""")
+                append("""<Data name="huntingdog-kind"><value>hunt-area</value></Data>""")
+                append("""<Data name="huntingdog"><value>${xml(Json.encodeToString(area))}</value></Data>""")
+                append("</ExtendedData></Folder>")
+            }
             permittedTracks(tracks, includePrivateVault).sortedBy { it.id }.forEach { track ->
                 validateTrack(track)
                 append("<Placemark><name>${xml(track.name)}</name>")
@@ -280,31 +320,12 @@ object SpatialExchangeCodec {
     }
 
     fun importKml(text: String): SpatialImport {
-        checkSize(text)
-        require(!Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "XML declarations are not allowed" }
-        val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
-        reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        reader.contentHandler = object : DefaultHandler() {
-            private var depth = 0
-            private var nodes = 0
-            override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
-                depth++; nodes++
-                require(depth <= 32 && nodes <= MAX_ITEMS * 10) { "Spatial XML exceeds nesting or element limits" }
-            }
-            override fun endElement(uri: String?, localName: String?, qName: String?) { depth-- }
-        }
-        reader.parse(InputSource(StringReader(text)))
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            isExpandEntityReferences = false
-        }
-        val builder = factory.newDocumentBuilder()
-        builder.setEntityResolver { _, _ -> throw SAXException("External XML references are not allowed") }
-        val root = builder.parse(InputSource(StringReader(text))).documentElement
+        val root = parseXmlDocument(text)
         require(root.localName == "kml" && root.namespaceURI == KML_NS)
         val document = root.kmlChildren("Document").singleOrNull() ?: root
         val documentId = stableId(text)
         val groups = mutableListOf<PinGroup>()
+        val areas = mutableListOf<HuntArea>()
         val pins = mutableListOf<VaultPin>()
         val tracks = mutableListOf<BreadcrumbTrack>()
         val photos = mutableListOf<PhotoAttachment>()
@@ -365,6 +386,16 @@ object SpatialExchangeCodec {
             }
         }
         fun parseFolder(folder: Element) {
+            if (folder.kmlData("huntingdog-kind") == "hunt-area") {
+                // A hunt-area Folder carries no parcels without its JSON —
+                // the minimum-one-parcel rule means a bare folder is not
+                // an area, so reject it rather than inventing one.
+                val encoded = requireNotNull(folder.kmlData("huntingdog")) { "Hunt Area folder without HuntingDog data" }
+                areas += HuntAreaPolicy.forStorage(Json.decodeFromJsonElement<HuntArea>(parseJson(encoded)))
+                folder.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, null, index) }
+                folder.kmlChildren("Folder").forEach { sub -> parseFolder(sub) }
+                return
+            }
             val encoded = folder.kmlData("huntingdog")
             val group = if (encoded != null) Json.decodeFromJsonElement<PinGroup>(parseJson(encoded)) else
                 PinGroup(stableId("folder:${folderCounter++}:$documentId"),
@@ -381,11 +412,44 @@ object SpatialExchangeCodec {
         }
         document.kmlChildren("Folder").forEach { folder -> parseFolder(folder) }
         document.kmlChildren("Placemark").forEachIndexed { index, placemark -> parsePlacemark(placemark, null, index) }
-        require(groups.size + pins.size + tracks.size + photos.size <= MAX_ITEMS)
+        require(groups.size + pins.size + tracks.size + areas.size + photos.size <= MAX_ITEMS)
         require(groups.map { it.id }.distinct().size == groups.size) { "Duplicate pin group IDs" }
+        require(areas.map { it.id }.distinct().size == areas.size) { "Duplicate hunt area IDs" }
         require(photos.map { it.id }.distinct().size == photos.size) { "Duplicate photo IDs" }
         validateIds(pins, tracks)
-        return SpatialImport(pins, tracks, groups, photos)
+        return SpatialImport(pins, tracks, groups, areas, photos)
+    }
+
+    // REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh
+    // reimplementation — proprietary, no source copied):
+    // post-hoc track smoothing (`DefaultTrackRepository.replaceUnsmoothedPoints`
+    // as a behavior). A recorded track keeps its raw fixes while recording;
+    // smoothing runs once, at save/export time, so the live statistics and
+    // the on-device track never diverge mid-session. A centered moving
+    // average over lat/lon (altitude averaged over the fixes that carry one)
+    // damps single-fix GPS wander without shortening the track: endpoints
+    // are preserved, interior points are replaced by the mean of their
+    // window, and each point keeps its own timestamp. Tracks shorter than
+    // the window are returned unchanged.
+    fun replaceUnsmoothedPoints(track: BreadcrumbTrack, windowSize: Int = 3): BreadcrumbTrack {
+        require(windowSize >= 3 && windowSize % 2 == 1) { "Smoothing window must be odd and at least 3" }
+        val points = track.points
+        if (points.size < windowSize) return track
+        val half = windowSize / 2
+        val smoothed = points.mapIndexed { index, point ->
+            if (index < half || index >= points.size - half) {
+                point
+            } else {
+                val window = points.subList(index - half, index + half + 1)
+                val altitudes = window.mapNotNull { it.altitudeM }
+                point.copy(
+                    lat = window.sumOf { it.lat } / window.size,
+                    lon = window.sumOf { it.lon } / window.size,
+                    altitudeM = if (altitudes.isEmpty()) null else altitudes.sum() / altitudes.size
+                )
+            }
+        }
+        return track.copy(points = smoothed)
     }
 
     fun validateTrack(track: BreadcrumbTrack) {
@@ -466,7 +530,7 @@ object SpatialExchangeCodec {
         require(elements.length <= 1)
         return elements.item(0)?.textContent
     }
-    private fun xml(value: String): String {
+    internal fun xml(value: String): String {
         require(value.all { it == '\t' || it == '\n' || it == '\r' || it >= ' ' && it != '\uFFFE' && it != '\uFFFF' })
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
     }
@@ -537,13 +601,13 @@ object SpatialExchangeCodec {
             ?.filter { it.getAttribute("name") == name } ?: return emptyList()
         return data.mapNotNull { it.kmlChildText("value") }
     }
-    private fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
+    internal fun stableId(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
     private fun validateIds(pins: List<VaultPin>, tracks: List<BreadcrumbTrack>) {
         require(pins.map { it.id }.distinct().size == pins.size && tracks.map { it.id }.distinct().size == tracks.size)
         require(tracks.sumOf { it.points.size.toLong() } + pins.size <= MAX_ITEMS)
     }
-    private fun checkSize(text: String) { require(text.length <= MAX_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Spatial file exceeds 2 MiB" } }
-    private fun parseJson(text: String): JsonElement {
+    internal fun checkSize(text: String) { require(text.length <= MAX_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Spatial file exceeds 2 MiB" } }
+    internal fun parseJson(text: String): JsonElement {
         checkSize(text)
         var depth = 0
         var quoted = false
