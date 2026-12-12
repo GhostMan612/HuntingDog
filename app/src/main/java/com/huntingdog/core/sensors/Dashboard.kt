@@ -443,7 +443,7 @@ object DashboardResolver {
             DashboardSourceId.MAX_SPEED,
             DashboardSourceId.ELEVATION_GAIN,
             DashboardSourceId.ELEVATION_LOSS -> {
-                val scoped = if (cell.scope == DashboardScope.LAP) lap else track
+                val scoped = (if (cell.scope == DashboardScope.LAP) lap else track)
                     ?: return DashboardCellValue.unavailable(
                         source,
                         if (cell.scope == DashboardScope.LAP) "no lap yet" else "not recording"
