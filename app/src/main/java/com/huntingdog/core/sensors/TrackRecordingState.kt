@@ -31,6 +31,13 @@ import java.util.UUID
  * (GeoJSON / GPX); recording stops being import/export-only and starts
  * producing tracks the codec can carry.
  *
+ * Locus 9A extension (REA pass 2, ideas-only — Locus Map is proprietary, so
+ * this is a fresh reimplementation from the behavioral spec, no decompiled
+ * code): a session can be **paused** (fixes dropped, duration frozen, the
+ * track kept) and **snapshotted** ([snapshot]) — the track so far, saved or
+ * exported partway without stopping the recording. A pause is a gap in time,
+ * not in space: the polyline still connects the pre- and post-pause fixes, so
+ * the gap leg counts toward distance, while duration excludes paused time.
  * REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh reimplementation
  * — proprietary, no source copied): the accuracy filter, the accepted /
  * skipped counters, the Discarded phase, and the typed start result below
@@ -61,7 +68,7 @@ data class TrackRecordingStatistics(
  */
 enum class StartTrackingResult { Started, GpsDisabled, LocationPermissionRequired, ServiceNotStarted }
 
-enum class TrackRecordingPhase { IDLE, RECORDING, DISCARDED }
+enum class TrackRecordingPhase { IDLE, RECORDING, PAUSED, DISCARDED }
 
 class TrackRecordingStateMachine(
     /**
@@ -85,6 +92,8 @@ class TrackRecordingStateMachine(
         private set
 
     val isRecording: Boolean get() = phase == TrackRecordingPhase.RECORDING
+
+    val isPaused: Boolean get() = phase == TrackRecordingPhase.PAUSED
 
     /** True after [discard] until the next [start]. */
     val isDiscarded: Boolean get() = phase == TrackRecordingPhase.DISCARDED
@@ -111,11 +120,13 @@ class TrackRecordingStateMachine(
     private var lastSpeedMps: Double? = null
     private var maxAltitudeM: Double? = null
     private var minAltitudeM: Double? = null
+    private var pausedTotalNanos: Long = 0
+    private var pauseStartedNanos: Long = 0
     private val points = mutableListOf<TrackPoint>()
 
-    /** Starts a session. Returns false when a session is already recording. */
+    /** Starts a session. Returns false when a session is already recording or paused. */
     fun start(nowUtcMs: Long, nowElapsedNanos: Long): Boolean {
-        if (isRecording) return false
+        if (phase == TrackRecordingPhase.RECORDING || phase == TrackRecordingPhase.PAUSED) return false
         startedAtUtc = nowUtcMs
         firstElapsedNanos = nowElapsedNanos
         lastElapsedNanos = nowElapsedNanos
@@ -126,6 +137,8 @@ class TrackRecordingStateMachine(
         lastSpeedMps = null
         maxAltitudeM = null
         minAltitudeM = null
+        pausedTotalNanos = 0
+        pauseStartedNanos = 0
         locationsAccepted = 0
         locationsSkipped = 0
         points.clear()
@@ -135,8 +148,35 @@ class TrackRecordingStateMachine(
     }
 
     /**
+     * Pauses a recording session: fixes are dropped until [resume], the
+     * duration clock freezes, and the points recorded so far are kept.
+     * Returns false when not recording (idle, or already paused).
+     */
+    fun pause(nowElapsedNanos: Long): Boolean {
+        if (phase != TrackRecordingPhase.RECORDING) return false
+        pauseStartedNanos = nowElapsedNanos
+        phase = TrackRecordingPhase.PAUSED
+        return true
+    }
+
+    /**
+     * Resumes a paused session. The pause interval is excluded from
+     * [TrackRecordingStatistics.durationMs]; the pre-pause fix stays the
+     * segment anchor, so the gap leg still counts toward distance (the
+     * rendered polyline connects the fixes either way). Returns false when
+     * not paused.
+     */
+    fun resume(nowElapsedNanos: Long): Boolean {
+        if (phase != TrackRecordingPhase.PAUSED) return false
+        pausedTotalNanos += (nowElapsedNanos - pauseStartedNanos).coerceAtLeast(0)
+        pauseStartedNanos = 0
+        phase = TrackRecordingPhase.RECORDING
+        return true
+    }
+
+    /**
      * Offers a fix to the recording. Returns true when the fix was accepted
-     * into the track; false when idle, or when the accuracy filter or the
+     * into the track; false when idle or paused, or when the accuracy filter or the
      * [acceptFix] gate rejected it (jitter, spike, stale, or missing
      * accuracy). Every rejection while recording counts toward
      * [locationsSkipped]; every acceptance toward [locationsAccepted].
@@ -168,7 +208,7 @@ class TrackRecordingStateMachine(
                 lastSpeedMps = speedMps
                 if (speedMps > maxSpeedMps) maxSpeedMps = speedMps
             }
-        } else {
+        } else if (points.isEmpty()) {
             firstElapsedNanos = sample.elapsedRealtimeNanos
         }
         lastAccepted = sample
@@ -185,12 +225,35 @@ class TrackRecordingStateMachine(
     }
 
     /**
+     * Returns a copy of the track recorded so far, without stopping the
+     * session — the Locus 9A partial save. The snapshot is a detached copy
+     * (its own id, its own point list), so fixes accepted afterwards never
+     * appear in it, and the session keeps recording. Returns null when idle
+     * or when fewer than two points were recorded (nothing to save — a track
+     * needs a segment). A snapshot while paused returns the points so far;
+     * the session stays paused.
+     */
+    fun snapshot(nowUtcMs: Long, name: String = DEFAULT_TRACK_NAME): BreadcrumbTrack? {
+        if (phase == TrackRecordingPhase.IDLE) return null
+        if (points.size < 2) return null
+        return BreadcrumbTrack(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            points = points.toList(),
+            startedAtUtc = startedAtUtc,
+            endedAtUtc = nowUtcMs,
+            visibility = PinVisibility.PRIVATE_VAULT
+        )
+    }
+
+    /**
      * Ends the session and returns the finished track, or null when idle or
      * when fewer than two points were recorded (nothing to save — a track
-     * needs a segment). The machine is idle afterwards either way.
+     * needs a segment). Stopping from paused is allowed; the machine is idle
+     * afterwards either way.
      */
     fun stop(nowUtcMs: Long, name: String = DEFAULT_TRACK_NAME): BreadcrumbTrack? {
-        if (!isRecording) return null
+        if (phase == TrackRecordingPhase.IDLE) return null
         phase = TrackRecordingPhase.IDLE
         val track = if (points.size >= 2) {
             BreadcrumbTrack(
@@ -206,6 +269,8 @@ class TrackRecordingStateMachine(
         }
         points.clear()
         lastAccepted = null
+        pausedTotalNanos = 0
+        pauseStartedNanos = 0
         statistics = null
         return track
     }
@@ -230,7 +295,7 @@ class TrackRecordingStateMachine(
     }
 
     private fun publishStatistics() {
-        val durationMs = ((lastElapsedNanos - firstElapsedNanos) / 1_000_000).coerceAtLeast(0)
+        val durationMs = ((lastElapsedNanos - firstElapsedNanos - pausedTotalNanos) / 1_000_000).coerceAtLeast(0)
         statistics = TrackRecordingStatistics(
             startedAtUtc = startedAtUtc,
             pointCount = points.size,
