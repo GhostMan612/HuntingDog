@@ -124,6 +124,10 @@ fun NativeMapCanvas(
         view?.getMapAsync { ready ->
             map = ready
             ready.cameraPosition = CameraPosition.Builder().target(LatLng(46.0, -94.5)).zoom(6.0).build()
+            // HD-08: MapLibre's built-in attribution is an expandable control
+            // (credit hidden behind a toggle), so it stays off here. The map
+            // screen draws its own always-visible provider credit line, with
+            // the full source details one tap away.
             ready.uiSettings.isAttributionEnabled = false
             ready.uiSettings.isLogoEnabled = false
             ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }

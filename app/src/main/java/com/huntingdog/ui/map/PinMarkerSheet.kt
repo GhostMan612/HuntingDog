@@ -120,11 +120,30 @@ fun PinMarkerSheet(
                 if (permission != PinSharePermission.Allowed) {
                     Text(PinShareGate.userMessage(permission), color = MaterialTheme.colorScheme.error)
                 }
+                // HD-13: a single tap must not delete a pin. Confirm with the
+                // exact record title; Cancel keeps the sheet context.
+                var confirmDelete by remember { mutableStateOf(false) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { onEditPin(pin) }) { Text("Edit pin") }
-                    onDeletePin?.let { delete ->
-                        TextButton(onClick = { delete(pin) }) { Text("Delete pin") }
+                    onDeletePin?.let {
+                        TextButton(onClick = { confirmDelete = true }) { Text("Delete pin") }
                     }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Delete pin?") },
+                        text = { Text("\"${pin.title}\" will be removed from the vault. A deletion record is kept for mesh merge.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                onDeletePin?.invoke(pin)
+                            }) { Text("Delete") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+                        }
+                    )
                 }
             }
             PinMarkerTab.IDEAL_WIND -> {

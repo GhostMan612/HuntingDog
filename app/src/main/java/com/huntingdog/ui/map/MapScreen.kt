@@ -89,11 +89,32 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
-    // REA 7G: the picked activity selects the default layer mode (see
-    // ActivityMapDefaults); the remember key re-applies the default when the
-    // activity changes, and a manual layer switch afterwards is kept until
-    // then. No activity (or an unparsable taxonomy) keeps today's default.
-    var layerMode by remember(activityId) { mutableStateOf(ActivityMapDefaults.defaultLayerMode(context, activityId)) }
+    // HD-06: the explicit layer choice is persisted instead of living only
+    // in this composition. MapScreen is dropped whenever the tab changes and
+    // recreated on rotation/relaunch, so a plain remember silently fell back
+    // to the activity default (Street) and re-enabled live tiles. The stored
+    // choice wins until the user picks another layer; with nothing stored,
+    // the activity default (REA 7G) still applies. Keyed by activity so
+    // changing the activity re-applies that activity's default stack.
+    val layerPreferences = remember(context) { MapLayerPreferences.forContext(context) }
+    var layerMode by remember(activityId, layerPreferences) {
+        mutableStateOf(
+            layerPreferences.layerMode(activityId)
+                ?: ActivityMapDefaults.defaultLayerMode(context, activityId)
+        )
+    }
+    // HD-06: the pack selection lives in the view model's memory only, so a
+    // relaunch would forget which offline pack was chosen. Restore it once
+    // the pack list is available, and never override an explicit in-session
+    // pick (selectedMapPackId is already set then).
+    val restoredPackId = remember(layerPreferences) { layerPreferences.packId() }
+    LaunchedEffect(restoredPackId, state.mapPacks, state.selectedMapPackId) {
+        if (state.selectedMapPackId == null && restoredPackId != null &&
+            state.mapPacks.any { it.id == restoredPackId }
+        ) {
+            model.selectMapPack(restoredPackId)
+        }
+    }
     val (style, styleError) = remember(layerMode, pack, nightVisionMode) {
         if (layerMode == MapLayerMode.OFFLINE) {
             runCatching { LocalMapStyle.json(context, nightVisionMode, pack, model.mapPacks) }
@@ -168,12 +189,15 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     } else {
         lastKnownLoc
     }
-    var smoothedHeading by remember { mutableStateOf(0.0) }
-    val rawHeading = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg
-    LaunchedEffect(rawHeading) {
-        if (rawHeading != null && rawHeading.isFinite()) {
-            smoothedHeading = CompassTapeMath.smoothHeadingDegrees(smoothedHeading, rawHeading, 0.25)
-        }
+    // HD-14: only a known TRUE heading may drive relative guidance or the
+    // compass tape. A magnetic-only reading is not true north, so it is never
+    // substituted here; it stays in the instruments explicitly labelled as
+    // magnetic. The nullable smoothed value starts empty (never 0° = north)
+    // and is cleared when the reading disappears, so nothing lingers.
+    val trueHeading = usableTrueHeadingDeg(telemetry.trueHeadingDeg, telemetry.headingAccuracy)
+    var smoothedHeading by remember { mutableStateOf<Double?>(null) }
+    LaunchedEffect(trueHeading) {
+        smoothedHeading = nextSmoothedHeadingDeg(smoothedHeading, trueHeading, 0.25)
     }
     var sheet by remember { mutableStateOf(false) }
     // 9C dashboard: configurable cell grid under the compass tape. The
@@ -190,6 +214,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var viewing by remember { mutableStateOf<VaultPin?>(null) }
+    // HD-13: deletes are confirmed first, naming the exact record.
+    var pendingDelete by remember { mutableStateOf<VaultPin?>(null) }
     var dropLat by remember { mutableStateOf<Double?>(null) }
     var dropLon by remember { mutableStateOf<Double?>(null) }
     var dropSource by remember { mutableStateOf<FixSource?>(null) }
@@ -202,12 +228,15 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     // bearing + distance from the current fix. Additive — no navigation
     // behavior changes; dismissing only hides the card for this pin.
     val guidanceTargetPin = state.pins.firstOrNull { it.id == activeStandId }
-    val guidance = remember(guidanceLocation, rawHeading, guidanceTargetPin) {
+    val guidance = remember(guidanceLocation, trueHeading, guidanceTargetPin) {
         val from = guidanceLocation
         val target = guidanceTargetPin
         if (from == null || target == null) null else runCatching {
+            // HD-14: trueHeading, never a magnetic fallback - the bearing
+            // math is true-north based. Null heading keeps the absolute
+            // bearing card and drops the turn cue.
             BearingGuidanceCalculator.compute(
-                from, rawHeading, GeoCoordinate(target.lat, target.lon), target.title
+                from, trueHeading, GeoCoordinate(target.lat, target.lon), target.title
             )
         }.getOrNull()
     }
@@ -224,6 +253,11 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
     var includePrivate by remember { mutableStateOf(false) }
+    // HD-12: private plaintext export is a separate review step, never the
+    // dismiss slot of the standard export dialog. Always starts closed, and
+    // includePrivate always resets to false on cancel, so recreating either
+    // dialog returns to the secure default.
+    var exportPrivateReview by remember { mutableStateOf(false) }
     var removePack by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(60_000) } }
     val importPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::importPack) }
@@ -238,6 +272,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         includePrivate = privateLocations
         if (exportGpx == true) gpx.launch("huntingdog.gpx") else geoJson.launch("huntingdog.geojson")
         exportGpx = null
+        exportPrivateReview = false
+    }
+    fun cancelExport() {
+        exportGpx = null
+        exportPrivateReview = false
+        includePrivate = false
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
@@ -261,7 +301,10 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             reconHome = activeRecon?.let { GeoCoordinate(it.homeLat, it.homeLon) },
             userLocation = telemetryLocation,
             locationAccuracyM = telemetry.accuracyMeters ?: lastKnownAccuracy,
-            headingDeg = telemetry.trueHeadingDeg ?: telemetry.magneticHeadingDeg,
+            // HD-14: the puck's heading line is drawn on a true-north map, so
+            // it only gets a true heading - a magnetic one would be rotated
+            // by the declination.
+            headingDeg = trueHeading,
             guidanceTarget = guidanceTargetPin?.let { GeoCoordinate(it.lat, it.lon) },
             centerSignal = centerSignal,
             northUpSignal = northUpSignal,
@@ -269,15 +312,30 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             // A-P3-22: any open bottom sheet pushes the camera focal point up.
             sheetOpen = sheet || toolsSheet || legendsSheet || houndSheet || reconSheet || remoteMarkerSheet || editing != null)
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
-            DialTape(
-                headingDeg = smoothedHeading,
-                userLocation = telemetryLocation,
-                pins = state.pins,
-                reconWaypoints = activeRecon?.waypoints ?: emptyList(),
-                focusedPinId = activeStandId,
-                nightVisionMode = nightVisionMode,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // HD-14: the tape's badge always prints a numeric heading, so it
+            // is only shown while a true heading exists. Without one, the
+            // fallback names the gap and, if available, labels the magnetic
+            // reading as magnetic - never as north. Gating on trueHeading
+            // (not just the smoothed value) drops a stale reading in the same
+            // frame it becomes unusable, before the clearing effect runs.
+            val tapeHeading = smoothedHeading.takeIf { trueHeading != null }
+            if (tapeHeading != null) {
+                DialTape(
+                    headingDeg = tapeHeading,
+                    userLocation = telemetryLocation,
+                    pins = state.pins,
+                    reconWaypoints = activeRecon?.waypoints ?: emptyList(),
+                    focusedPinId = activeStandId,
+                    nightVisionMode = nightVisionMode,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                HeadingUnavailableStrip(
+                    magneticHeadingDeg = telemetry.magneticHeadingDeg,
+                    accuracy = telemetry.headingAccuracy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             FieldStatusStrip(telemetry, shadowed = true) { model.sensors.refreshPermissions() }
             DashboardOverlay(
                 layout = dashboardLayout,
@@ -336,6 +394,9 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                                 text = { Text(mode.label) },
                                 onClick = {
                                     layerMode = mode
+                                    // HD-06: an explicit choice survives tab
+                                    // changes, rotation and relaunch.
+                                    layerPreferences.saveLayerMode(activityId, mode)
                                     layerMenuOpen = false
                                 }
                             )
@@ -377,6 +438,20 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+            // HD-08: provider credit is always visible - OSM raster policy
+            // (and the other providers' terms) require it on the map itself,
+            // not behind a toggle. Full source details stay one tap away on
+            // the info control in the corner.
+            Text(
+                mapCreditLine(layerMode, pack?.details?.attribution, pack?.name),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
+                ),
+                textAlign = TextAlign.End,
+                modifier = Modifier.fillMaxWidth().padding(end = 4.dp)
+            )
             Box(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().align(Alignment.Center),
@@ -415,11 +490,10 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         Text(
                             if (layerMode == MapLayerMode.OFFLINE) {
                                 if (pack == null) "Offline layers: no tile pack installed. Local markers only."
-                                // A-P3-26: the pack's own attribution string now appears
-                                // on the canvas (behind the tile-info 'i' button), not
-                                // only in the Map Tools sheet. The 'i'-button shape is
-                                // per Glenn's 7 Dec map-tab call, not an always-visible
-                                // overlay.
+                                // A-P3-26 + HD-08: the pack's own attribution
+                                // is part of the always-visible credit line
+                                // above; this expanded text keeps the full
+                                // source details one tap away.
                                 else "Offline: ${pack.name}" + pack.details.attribution.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
                             } else {
                                 "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
@@ -438,7 +512,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                         modifier = Modifier.size(36.dp)
                             .clickable { showTileInfo = !showTileInfo }
-                            .semantics { contentDescription = "Tile information" }
+                            .semantics { contentDescription = "Map attribution and tile source details" }
                     ) {
                         Icon(
                             Icons.Outlined.Info,
@@ -469,9 +543,14 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onRemoveOrphanedFile = model::removeOrphanedMapFile,
             corruptPackFiles = state.corruptPackFiles,
             onRemoveCorruptPackFile = model::removeCorruptPackFile,
-            onSelectPack = { model.selectMapPack(it) },
+            onSelectPack = {
+                // HD-06: the view model keeps the pack in memory only, so
+                // persist the choice here to restore it after relaunch.
+                model.selectMapPack(it)
+                layerPreferences.savePackId(it)
+            },
             onImportSpatial = { importSpatial.launch(arrayOf("*/*")) },
-            onExport = { gpxFlag -> toolsSheet = false; exportGpx = gpxFlag },
+            onExport = { gpxFlag -> toolsSheet = false; exportPrivateReview = false; exportGpx = gpxFlag },
             onOpenRemoteMarker = { toolsSheet = false; remoteMarkerSheet = true },
             onOpenRangefinder = { toolsSheet = false; rangefinderSheet = true },
             onOpenRecon = { toolsSheet = false; reconSheet = true },
@@ -501,7 +580,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         RangefinderSheet(
             observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
-            trueHeadingDeg = telemetry.trueHeadingDeg,
+            trueHeadingDeg = trueHeading,
             declinationDeg = telemetry.declinationDeg,
             vaultReady = vaultReady,
             onSave = { pin -> model.savePin(pin, false) { rangefinderSheet = false } },
@@ -512,7 +591,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         RemoteMarkerSheet(
             observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
-            trueHeadingDeg = telemetry.trueHeadingDeg,
+            trueHeadingDeg = trueHeading,
             declinationDeg = telemetry.declinationDeg,
             vaultReady = vaultReady,
             onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
@@ -544,24 +623,67 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 }
             },
             onEditPin = { pin -> viewing = null; editing = pin; sheet = true },
+            // PinMarkerSheet confirms the delete itself (naming the record),
+            // so this path invokes only after that confirmation.
             onDeletePin = { pin -> model.deletePin(pin.id); viewing = null }
         )
     }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
         PinDropSheet(editing, dropLat, dropLon, dropSource, dropAccuracy,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
-            onDelete = editing?.let { pin -> { model.deletePin(pin.id); sheet = false } },
+            onDelete = editing?.let { pin -> { pendingDelete = pin; sheet = false } },
             error = state.actionError)
     }
-    if (exportGpx != null) AlertDialog(onDismissRequest = { exportGpx = null },
+    // HD-13: the exact record title is named and Cancel is neutral; nothing
+    // is deleted until the user confirms in this dialog.
+    pendingDelete?.let { pin ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete pin?") },
+            text = { Text("\"${pin.title}\" (${pin.type}) will be deleted from the encrypted vault. This cannot be undone.") },
+            confirmButton = {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                    model.deletePin(pin.id)
+                    pendingDelete = null
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+    if (exportGpx != null && !exportPrivateReview) AlertDialog(onDismissRequest = { cancelExport() },
         title = { Text("Export locations") },
-        text = { Text("Standard export excludes all secret fishing spots and private vault locations. Including private locations writes an UNENCRYPTED file to your chosen destination, including secret spots and tracks. This never unlocks mesh sharing.") },
-        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { launchExport(false) }) { Text("Standard export") } },
-        dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { launchExport(true) }) { Text("Confirm private plaintext export") } })
+        text = {
+            Column {
+                Text("Standard export excludes all secret fishing spots and private vault locations.")
+                TextButton(onClick = { exportPrivateReview = true }) {
+                    Text("Review private plaintext export…")
+                }
+            }
+        },
+        confirmButton = { CyberdeckButton(onClick = { launchExport(false) }) { Text("Standard export") } },
+        dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { cancelExport() }) { Text("Cancel") } })
+    if (exportGpx != null && exportPrivateReview) AlertDialog(onDismissRequest = { cancelExport() },
+        title = { Text("Export private locations?") },
+        text = {
+            Text(
+                "This writes an UNENCRYPTED ${if (exportGpx == true) "GPX" else "GeoJSON"} file to your chosen destination containing " +
+                    "secret fishing spots, private vault pins and breadcrumb tracks. Anyone who can read the file can see them. " +
+                    "This never unlocks mesh sharing."
+            )
+        },
+        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { launchExport(true) }) { Text("Export private plaintext") } },
+        dismissButton = { CyberdeckButton(onClick = { cancelExport() }) { Text("Cancel") } })
     if (removePack && pack != null) AlertDialog(onDismissRequest = { removePack = false },
         title = { Text("Remove offline pack?") },
         text = { Text("Remove ${pack.name} from this app. Encrypted vault pins and tracks are not removed.") },
-        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.removeMapPack(pack); removePack = false }) { Text("Remove pack") } },
+        confirmButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+            model.removeMapPack(pack)
+            // HD-06: do not restore a pack that no longer exists.
+            if (layerPreferences.packId() == pack.id) layerPreferences.savePackId(null)
+            removePack = false
+        }) { Text("Remove pack") } },
         dismissButton = { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { removePack = false }) { Text("Cancel") } })
 }
 
@@ -1114,8 +1236,10 @@ private fun RangefinderSheet(
         val target = preview ?: return@remember null
         val from = observer ?: return@remember null
         runCatching {
+            // HD-14: relative guidance is true-north based - a magnetic
+            // fallback would produce a false turn cue.
             BearingGuidanceCalculator.compute(
-                from, trueHeadingDeg ?: magneticHeadingDeg,
+                from, trueHeadingDeg,
                 target.target, title.trim().ifBlank { "Rangefinder waypoint" }
             )
         }.getOrNull()
@@ -1248,5 +1372,66 @@ private fun RangefinderSheet(
             }
         ) { Text("Drop rangefinder pin") }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * HD-14: a usable TRUE heading needs a finite value and at least medium
+ * sensor accuracy. Magnetic-only readings never pass here: they are not true
+ * north and stay labelled as magnetic in the instruments instead.
+ */
+internal fun usableTrueHeadingDeg(trueHeadingDeg: Double?, accuracy: String): Double? =
+    trueHeadingDeg?.takeIf { it.isFinite() && (accuracy == "HIGH" || accuracy == "MEDIUM") }
+
+/**
+ * HD-14: nullable circular smoothing. A null (or non-finite) target clears
+ * the value so a previous heading never lingers; the first reading is used
+ * as-is instead of easing from an arbitrary 0° that would look like north.
+ */
+internal fun nextSmoothedHeadingDeg(previousDeg: Double?, targetDeg: Double?, alpha: Double): Double? {
+    if (targetDeg == null || !targetDeg.isFinite()) return null
+    val previous = previousDeg?.takeIf { it.isFinite() }
+        ?: return CompassTapeMath.normalizeDegrees(targetDeg)
+    return CompassTapeMath.smoothHeadingDegrees(previous, targetDeg, alpha)
+}
+
+/**
+ * HD-08: the short provider credit that stays visible on the map. Live modes
+ * use their raster provider's required credit; Offline shows the installed
+ * pack's own attribution (packs without one are identified by name).
+ */
+internal fun mapCreditLine(mode: MapLayerMode, packAttribution: String?, packName: String?): String =
+    when (mode) {
+        MapLayerMode.OFFLINE -> packAttribution?.takeIf { it.isNotBlank() }
+            ?: packName?.takeIf { it.isNotBlank() }?.let { "Offline pack: $it" }
+            ?: "Offline layers · no tile provider"
+        else -> LiveMapStyle.attribution(mode)
+    }
+
+/**
+ * HD-14 fallback instrument: shown instead of the compass tape when no true
+ * heading is known. It never prints a heading badge, and any magnetic reading
+ * is explicitly labelled magnetic - never presented as north.
+ */
+@Composable
+private fun HeadingUnavailableStrip(magneticHeadingDeg: Double?, accuracy: String, modifier: Modifier = Modifier) {
+    val magnetic = magneticHeadingDeg?.takeIf { it.isFinite() }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("No true heading", style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (magnetic != null) "Magnetic ${CompassTapeMath.formatHeadingBadge(magnetic)} · not true north · $accuracy"
+                else "Compass $accuracy",
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
     }
 }

@@ -82,13 +82,14 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         Text("Hold to talk • release to transcribe", Modifier.padding(16.dp))
                     }
                 }
+                Text(voice.status)
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.voice.stop() }) { Text("Stop audio") }
                 Text("Shared GGUF folder: ${state.sharedGgufDir.ifBlank { "not resolved yet" }}")
                 if (state.sharedGgufFiles.isEmpty()) {
                     Text("No .gguf files discovered in the shared folder yet.")
                 } else {
                     state.sharedGgufFiles.take(20).forEach { Text(it) }
                 }
-                Text(voice.status)
                 state.response?.let { response ->
                     Text(response.text)
                     response.toolResults.forEach { Text("Executed local tool: ${it.tool}") }
@@ -97,7 +98,6 @@ fun HoundOrbSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.voice.speak(response.text) }) { Text("Read aloud offline") }
                 }
                 Text(state.message)
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.voice.stop() }) { Text("Stop audio") }
             }
             Spacer(Modifier.height(24.dp))
         }

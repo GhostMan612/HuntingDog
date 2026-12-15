@@ -37,3 +37,50 @@ object ActivityMapDefaults {
     fun onboardingActivities(context: Context): List<ActivityDefinition> =
         loadTaxonomy(context)?.onboardingActivities().orEmpty()
 }
+
+/**
+ * HD-06: the explicit map layer choice must survive MapScreen leaving
+ * composition (tab switches), rotation and process death. MapScreen owns the
+ * choice; this store persists it. The activity id is part of the key so
+ * changing the activity still re-applies that activity's default stack
+ * ([ActivityMapDefaults]) until the user explicitly picks a layer.
+ *
+ * Only the non-private layer mode and the offline pack id are stored here -
+ * never coordinates or vault content. The read/write lambdas keep the logic
+ * JVM-testable; [forContext] backs it with SharedPreferences.
+ */
+class MapLayerPreferences(
+    private val read: (String) -> String?,
+    private val write: (String, String?) -> Unit
+) {
+    fun layerMode(activityId: String?): MapLayerMode? = parseLayerMode(read(layerModeKey(activityId)))
+
+    fun saveLayerMode(activityId: String?, mode: MapLayerMode) = write(layerModeKey(activityId), mode.name)
+
+    fun packId(): String? = read(KEY_PACK_ID)?.takeIf { it.isNotBlank() }
+
+    fun savePackId(id: String?) = write(KEY_PACK_ID, id)
+
+    companion object {
+        private const val PREFS_FILE = "map_layer_preferences"
+        private const val KEY_PACK_ID = "offline_pack_id"
+        private const val LAYER_MODE_PREFIX = "layer_mode"
+
+        internal fun layerModeKey(activityId: String?): String = "$LAYER_MODE_PREFIX:${activityId ?: "default"}"
+
+        internal fun parseLayerMode(raw: String?): MapLayerMode? =
+            raw?.let { name -> MapLayerMode.entries.firstOrNull { it.name == name } }
+
+        fun forContext(context: Context): MapLayerPreferences {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            return MapLayerPreferences(
+                read = { key -> prefs.getString(key, null) },
+                write = { key, value ->
+                    val editor = prefs.edit()
+                    if (value == null) editor.remove(key) else editor.putString(key, value)
+                    editor.apply()
+                }
+            )
+        }
+    }
+}

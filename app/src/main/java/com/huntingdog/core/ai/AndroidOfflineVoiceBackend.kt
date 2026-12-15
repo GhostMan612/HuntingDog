@@ -78,9 +78,12 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
 
     override fun finishListening() { recognizer?.stopListening() }
 
-    override fun speak(text: String, onUnavailable: (String) -> Unit): Boolean {
-        if (!requestFocus(onUnavailable)) return false
+    override fun speak(text: String, onUnavailable: (String) -> Unit): Boolean =
+        speak(text, {}, onUnavailable)
+
+    override fun speak(text: String, onComplete: () -> Unit, onUnavailable: (String) -> Unit): Boolean {
         val current = ++generation
+        if (!requestFocus { message -> if (generation == current) onUnavailable(message) }) return false
         return try {
             tts = TextToSpeech(application) { status ->
                 if (generation == current) {
@@ -98,7 +101,10 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
                         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
                             override fun onDone(utteranceId: String?) {
-                                if (generation == current) releaseTts()
+                                if (generation == current) {
+                                    releaseTts()
+                                    onComplete()
+                                }
                             }
                             override fun onError(utteranceId: String?) {
                                 if (generation == current) {

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -102,6 +103,8 @@ import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.SurvivalCategories
 import com.huntingdog.data.vault.AppLockMode
 import com.huntingdog.data.vault.AppLockUiState
+import com.huntingdog.data.vault.JournalEntry
+import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.ui.theme.HuntingDogTheme
 import com.huntingdog.ui.map.ActivityMapDefaults
 import com.huntingdog.ui.theme.cyberdeck.BrassFrame
@@ -156,6 +159,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
     var survivalMenuExpanded by remember { mutableStateOf(false) }
     var expandedGuideIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // HD-13: deletion asks first, naming the exact record. Cancel keeps the
+    // surrounding list/edit context; nothing is removed on a failed write.
+    var pendingJournalDelete by remember { mutableStateOf<JournalEntry?>(null) }
+    var pendingPinDelete by remember { mutableStateOf<VaultPin?>(null) }
     val uiContext = LocalContext.current
     val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
@@ -451,7 +458,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 FieldCard {
                                     Text(entry.title, style = MaterialTheme.typography.titleMedium)
                                     Text(entry.body)
-                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deleteJournal(entry.id) }) { Text("Delete entry") }
+                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingJournalDelete = entry }) { Text("Delete entry") }
                                 }
                             }
                             item {
@@ -485,7 +492,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                             Text("${pin.lat}, ${pin.lon}")
                                         }
                                     }
-                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deletePin(pin.id) }) { Text("Delete pin") }
+                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingPinDelete = pin }) { Text("Delete pin") }
                                 }
                             }
                         }
@@ -494,6 +501,42 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
                 }
             }
+        }
+        pendingJournalDelete?.let { entry ->
+            AlertDialog(
+                onDismissRequest = { pendingJournalDelete = null },
+                title = { Text("Delete journal entry?") },
+                text = { Text("\"${entry.title}\" will be permanently deleted. This cannot be undone.") },
+                confirmButton = {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                        model.deleteJournal(entry.id)
+                        pendingJournalDelete = null
+                    }) { Text("Delete") }
+                },
+                dismissButton = {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingJournalDelete = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+        pendingPinDelete?.let { pin ->
+            AlertDialog(
+                onDismissRequest = { pendingPinDelete = null },
+                title = { Text("Delete pin?") },
+                text = { Text("\"${pin.title}\" will be removed from the vault. A deletion record is kept for mesh merge.") },
+                confirmButton = {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                        model.deletePin(pin.id)
+                        pendingPinDelete = null
+                    }) { Text("Delete") }
+                },
+                dismissButton = {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingPinDelete = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
         dnrUrl?.let { url -> DnrMiniBrowserScreen(url) { dnrUrl = null } }

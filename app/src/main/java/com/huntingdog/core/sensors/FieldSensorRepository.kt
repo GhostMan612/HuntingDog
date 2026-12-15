@@ -93,19 +93,56 @@ internal fun haversineDistanceMeters(fromLat: Double, fromLon: Double, toLat: Do
     return 2 * earthRadiusMeters * asin(sqrt(a.coerceIn(0.0, 1.0)))
 }
 
-internal fun acceptFix(previous: FixSample?, candidate: FixSample, maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS): Boolean {
+// HD-15: one fix answers two separate questions. "Movement" decides whether
+// the anchor (and therefore the coordinate an SOS pack carries) may move;
+// "observation" decides whether the position is still known to be current.
+// A stationary but accurate fix fails the 5 m movement gate yet remains a
+// trustworthy observation, so freshness must not age out while updates keep
+// arriving. Both answers keep the range, accuracy, monotonic-time and speed
+// checks; only movement also requires the 5 m step.
+internal data class FixAssessment(
+    val trustworthyObservation: Boolean,
+    val acceptedMovement: Boolean
+)
+
+internal fun assessFix(
+    previous: FixSample?,
+    candidate: FixSample,
+    maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS
+): FixAssessment {
     if (!candidate.latitude.isFinite() || candidate.latitude !in -90.0..90.0 ||
-        !candidate.longitude.isFinite() || candidate.longitude !in -180.0..180.0) return false
-    val accuracy = candidate.accuracyMeters ?: return false
-    if (!accuracy.isFinite() || accuracy > maxAccuracyMeters) return false
-    val prev = previous ?: return true
+        !candidate.longitude.isFinite() || candidate.longitude !in -180.0..180.0) {
+        return FixAssessment(trustworthyObservation = false, acceptedMovement = false)
+    }
+    val accuracy = candidate.accuracyMeters ?: return FixAssessment(false, false)
+    if (!accuracy.isFinite() || accuracy > maxAccuracyMeters) return FixAssessment(false, false)
+    val prev = previous ?: return FixAssessment(trustworthyObservation = true, acceptedMovement = true)
     val dtSeconds = (candidate.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1_000_000_000.0
-    if (dtSeconds <= 0.0) return false
+    if (dtSeconds <= 0.0) return FixAssessment(false, false)
     val distanceMeters = haversineDistanceMeters(prev.latitude, prev.longitude, candidate.latitude, candidate.longitude)
-    if (distanceMeters < ACCEPT_FIX_MIN_DISTANCE_METERS) return false
-    if (distanceMeters / dtSeconds > ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND) return false
-    return true
+    if (distanceMeters / dtSeconds > ACCEPT_FIX_MAX_SPEED_METERS_PER_SECOND) return FixAssessment(false, false)
+    return FixAssessment(
+        trustworthyObservation = true,
+        acceptedMovement = distanceMeters >= ACCEPT_FIX_MIN_DISTANCE_METERS
+    )
 }
+
+internal fun acceptFix(previous: FixSample?, candidate: FixSample, maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS): Boolean =
+    assessFix(previous, candidate, maxAccuracyMeters).acceptedMovement
+
+// HD-15: the published fix age follows the last trustworthy OBSERVATION, not
+// the movement anchor. Only a real location callback advances the observation
+// timestamp, so the one-second publisher tick can never revive an old point.
+// A null observation fails closed (stale); clock skew clamps to zero.
+internal fun observedFixAgeMs(nowElapsedNanos: Long, observedAtElapsedNanos: Long?): Long? =
+    observedAtElapsedNanos?.let { ((nowElapsedNanos - it) / 1_000_000L).coerceAtLeast(0L) }
+
+internal fun isFixFresh(ageMs: Long?, maxAgeMs: Long = MAX_USABLE_FIX_AGE_MS): Boolean =
+    ageMs != null && ageMs <= maxAgeMs
+
+// An out-of-order callback must never move the observation time backwards.
+internal fun advanceObservationNanos(previous: Long?, candidate: Long): Long =
+    if (previous == null || candidate > previous) candidate else previous
 
 // A-P3-37: the book's circular EMA. Heading is an angle — naive linear
 // averaging of 359° and 1° snaps to 180°. Average on the unit circle (atan2
@@ -153,6 +190,9 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
         var gnssRegistered = false
         var fix: Location? = null
         var lastAcceptedFix: FixSample? = null
+        // HD-15: the newest trustworthy observation, independent of the 5 m
+        // movement anchor above. Freshness follows this, not lastAcceptedFix.
+        var lastObservationElapsedNanos: Long? = null
         var satellites = 0
         var heading: Double? = null
         var headingAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE
@@ -176,8 +216,10 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
             lastPublishedNanos = elapsed
             val now = System.currentTimeMillis()
             val location = fix
-            val age = location?.let { ((elapsed - it.elapsedRealtimeNanos) / 1_000_000).coerceAtLeast(0) }
-            val fresh = age != null && age <= 120_000
+            // HD-15: age is measured from the last trustworthy observation, so
+            // a stationary user stays current while fixes keep arriving.
+            val age = if (location != null) observedFixAgeMs(elapsed, lastObservationElapsedNanos) else null
+            val fresh = isFixFresh(age)
             val gnssState = deriveGnssState(
                 fine = fine,
                 coarse = coarse,
@@ -283,21 +325,31 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                     // distance/speed plausibility gates still apply. A coarse
                     // fix can never enter an SOS pack: createMeshSos requires
                     // gnssState FIX, which a coarse-only grant cannot reach.
-                    val accepted = if (coarseFix) acceptFix(lastAcceptedFix, sample, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS)
-                        else acceptFix(lastAcceptedFix, sample)
-                    if (accepted) {
-                        lastAcceptedFix = sample
-                        fix = Location(location)
-                        publish(true)
+                    // HD-15: a fix that passes every gate except the 5 m step is
+                    // still an observation: it refreshes freshness without
+                    // moving the anchor or the published coordinate.
+                    val assessment = if (coarseFix) assessFix(lastAcceptedFix, sample, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS)
+                        else assessFix(lastAcceptedFix, sample)
+                    if (assessment.trustworthyObservation) {
+                        lastObservationElapsedNanos = advanceObservationNanos(lastObservationElapsedNanos, sample.elapsedRealtimeNanos)
+                        if (assessment.acceptedMovement) {
+                            lastAcceptedFix = sample
+                            fix = Location(location)
+                            publish(true)
+                        } else {
+                            publish()
+                        }
                     }
                 }
             }
             override fun onProviderEnabled(provider: String) { publish(true) }
             override fun onProviderDisabled(provider: String) {
-                if (provider == LocationManager.GPS_PROVIDER) { fix = null; lastAcceptedFix = null; satellites = 0 }
+                if (provider == LocationManager.GPS_PROVIDER) {
+                    fix = null; lastAcceptedFix = null; lastObservationElapsedNanos = null; satellites = 0
+                }
                 // P3-j: same for a coarse (network) fix when its provider dies.
                 if (provider == LocationManager.NETWORK_PROVIDER && fix?.provider == LocationManager.NETWORK_PROVIDER) {
-                    fix = null; lastAcceptedFix = null
+                    fix = null; lastAcceptedFix = null; lastObservationElapsedNanos = null
                 }
                 publish(true)
             }
