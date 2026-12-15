@@ -58,6 +58,9 @@ import com.huntingdog.core.map.RemoteMarkerOrigin
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.map.computeRemoteMarker
 import com.huntingdog.core.sensors.DashboardLayout
+import com.huntingdog.core.sensors.FixReading
+import com.huntingdog.core.sensors.FixSource
+import com.huntingdog.core.sensors.FixState
 import com.huntingdog.core.sensors.DashboardScope
 import com.huntingdog.core.sensors.FieldTelemetry
 import com.huntingdog.ui.sensors.DashboardOverlay
@@ -112,6 +115,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var showTileInfo by remember { mutableStateOf(false) }
     var lastKnownLoc by remember { mutableStateOf<GeoCoordinate?>(null) }
     var lastKnownAccuracy by remember { mutableStateOf<Float?>(null) }
+    var lastKnownTimeMs by remember { mutableStateOf<Long?>(null) }
     fun queryLastKnown() {
         runCatching {
             val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -119,6 +123,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             if (loc != null) {
                 lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
                 lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
+                 lastKnownTimeMs = loc.time
             }
         }
     }
@@ -136,6 +141,28 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             ) == PackageManager.PERMISSION_GRANTED
         ) queryLastKnown()
     }
+    // HD-02: one freshness rule for guidance, measurement and pin entry.
+    // A remembered or last-known point is labelled and expires; it never
+    // silently drives a bearing.
+    val gnssFix = FixReading(
+        latitude = telemetry.latitude,
+        longitude = telemetry.longitude,
+        accuracyMeters = telemetry.accuracyMeters,
+        ageMs = telemetry.fixAgeMs,
+        source = FixSource.GNSS
+    )
+    val lastKnownFix = FixReading(
+        latitude = lastKnownLoc?.lat,
+        longitude = lastKnownLoc?.lon,
+        accuracyMeters = lastKnownAccuracy,
+        ageMs = lastKnownTimeMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) },
+        source = FixSource.LAST_KNOWN
+    )
+    val currentFix = if (gnssFix.state != FixState.ABSENT) gnssFix else lastKnownFix
+    val guidanceFix = currentFix.takeIf { it.usableForGuidance }
+    val guidanceLocation = guidanceFix?.let { GeoCoordinate(it.latitude!!, it.longitude!!) }
+    // Display only: the puck still shows the last coordinate, but nothing
+    // downstream treats it as current.
     val telemetryLocation = if (telemetry.latitude != null && telemetry.longitude != null) {
         GeoCoordinate(telemetry.latitude, telemetry.longitude)
     } else {
@@ -163,8 +190,10 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var reconSheet by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<VaultPin?>(null) }
     var viewing by remember { mutableStateOf<VaultPin?>(null) }
-    var dropLat by remember { mutableStateOf(46.0) }
-    var dropLon by remember { mutableStateOf(-94.5) }
+    var dropLat by remember { mutableStateOf<Double?>(null) }
+    var dropLon by remember { mutableStateOf<Double?>(null) }
+    var dropSource by remember { mutableStateOf<FixSource?>(null) }
+    var dropAccuracy by remember { mutableStateOf<Float?>(null) }
     val wind = state.windText
     var activeStandId by remember { mutableStateOf<String?>(null) }
     var guidanceDismissedFor by remember { mutableStateOf<String?>(null) }
@@ -173,8 +202,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     // bearing + distance from the current fix. Additive — no navigation
     // behavior changes; dismissing only hides the card for this pin.
     val guidanceTargetPin = state.pins.firstOrNull { it.id == activeStandId }
-    val guidance = remember(telemetryLocation, rawHeading, guidanceTargetPin) {
-        val from = telemetryLocation
+    val guidance = remember(guidanceLocation, rawHeading, guidanceTargetPin) {
+        val from = guidanceLocation
         val target = guidanceTargetPin
         if (from == null || target == null) null else runCatching {
             BearingGuidanceCalculator.compute(
@@ -220,7 +249,11 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             wind.toDoubleOrNull(), activeStandId, now, if (layerMode == MapLayerMode.OFFLINE) pack else null,
             onDrop = { lat, lon ->
                 if (!vaultReady) model.reportVaultNotReady()
-                else { editing = null; dropLat = lat; dropLon = lon; sheet = true }
+                else {
+                    editing = null; dropLat = lat; dropLon = lon
+                    dropSource = FixSource.MAP_SELECTION; dropAccuracy = null
+                    sheet = true
+                }
             },
             onSelect = { id -> viewing = state.pins.firstOrNull { it.id == id }; activeStandId = id },
             modifier = Modifier.fillMaxSize(),
@@ -350,7 +383,19 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CyberdeckButton(enabled = vaultReady, onClick = { editing = null; sheet = true }) { Text("Drop pin") }
+                    CyberdeckButton(enabled = vaultReady, onClick = {
+                        editing = null
+                        // HD-01: freeze the fix at tap. A stale, coarse or
+                        // absent fix leaves the fields empty instead of
+                        // reusing the previous point.
+                        val frozen = currentFix
+                        val precise = frozen.takeIf { it.usableForPrecisePin }
+                        dropLat = precise?.latitude
+                        dropLon = precise?.longitude
+                        dropAccuracy = precise?.accuracyMeters
+                        dropSource = if (precise != null) frozen.source else null
+                        sheet = true
+                    }) { Text("Drop pin") }
                     CyberdeckButton(onClick = { toolsSheet = true }) { Text("Map tools") }
                 }
                 Box(
@@ -454,7 +499,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
     if (rangefinderSheet) ModalBottomSheet(onDismissRequest = { rangefinderSheet = false }) {
         RangefinderSheet(
-            observer = telemetryLocation,
+            observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
             trueHeadingDeg = telemetry.trueHeadingDeg,
             declinationDeg = telemetry.declinationDeg,
@@ -465,7 +510,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     }
     if (remoteMarkerSheet) ModalBottomSheet(onDismissRequest = { remoteMarkerSheet = false }) {
         RemoteMarkerSheet(
-            observer = telemetryLocation,
+            observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
             trueHeadingDeg = telemetry.trueHeadingDeg,
             declinationDeg = telemetry.declinationDeg,
@@ -503,7 +548,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         )
     }
     if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
-        PinDropSheet(editing, dropLat, dropLon,
+        PinDropSheet(editing, dropLat, dropLon, dropSource, dropAccuracy,
             onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
             onDelete = editing?.let { pin -> { model.deletePin(pin.id); sheet = false } },
             error = state.actionError)
@@ -747,11 +792,12 @@ private fun MapToolsSheet(
 
 @Composable
 private fun PinDropSheet(
-    existing: VaultPin?, lat: Double, lon: Double, onSave: (VaultPin) -> Unit, onDelete: (() -> Unit)?, error: String?
+    existing: VaultPin?, lat: Double?, lon: Double?, source: FixSource?, accuracyMeters: Float?,
+    onSave: (VaultPin) -> Unit, onDelete: (() -> Unit)?, error: String?
 ) {
     var title by remember { mutableStateOf(existing?.title.orEmpty()) }
-    var latitude by remember { mutableStateOf((existing?.lat ?: lat).toString()) }
-    var longitude by remember { mutableStateOf((existing?.lon ?: lon).toString()) }
+    var latitude by remember { mutableStateOf((existing?.lat ?: lat)?.toString().orEmpty()) }
+    var longitude by remember { mutableStateOf((existing?.lon ?: lon)?.toString().orEmpty()) }
     var type by remember { mutableStateOf(existing?.type ?: PinType.TRAIL_MARKER) }
     var visibility by remember { mutableStateOf(existing?.visibility ?: PinVisibility.PRIVATE_VAULT) }
     var bearing by remember { mutableStateOf(existing?.facingBearingDeg?.toString().orEmpty()) }
@@ -790,6 +836,17 @@ private fun PinDropSheet(
         }
         OutlinedTextField(latitude, { latitude = it }, label = { Text("Latitude") })
         OutlinedTextField(longitude, { longitude = it }, label = { Text("Longitude") })
+        if (existing == null) {
+            val fixNote = when {
+                source == FixSource.GNSS && lat != null ->
+                    "Filled from the GPS fix at tap" + (accuracyMeters?.let { " (${it.toInt()} m)" } ?: "") + "."
+                source == FixSource.LAST_KNOWN && lat != null ->
+                    "Filled from the last known location" + (accuracyMeters?.let { " (${it.toInt()} m)" } ?: "") + " - not a live fix."
+                source == FixSource.MAP_SELECTION -> "From a map long-press selection."
+                else -> "No current location - enter coordinates manually, or long-press the map."
+            }
+            Text(fixNote, style = MaterialTheme.typography.bodySmall)
+        }
         OutlinedTextField(bearing, { bearing = it }, label = { Text("Facing bearing ° (optional)") })
         if (type == PinType.TRAP) {
             OutlinedTextField(interval, { interval = it }, label = { Text("Trap check interval hours") })
@@ -825,6 +882,9 @@ private fun PinDropSheet(
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             try {
                 val now = System.currentTimeMillis()
+                require(latitude.isNotBlank() && longitude.isNotBlank()) {
+                    "Enter coordinates: no current fix was available."
+                }
                 // Geofence: a partial box (some bounds entered, others
                 // blank) has no well-defined rectangle — require all four
                 // or none. buildStored returns null when no shape survives,
@@ -857,7 +917,7 @@ private fun PinDropSheet(
                 // (partial box, out-of-range bounds); everything else keeps
                 // the existing generic hint.
                 localError = failure.message?.takeIf {
-                    it.contains("box bounds") || it.contains("Geofence")
+                    it.contains("box bounds") || it.contains("Geofence") || it.contains("coordinates")
                 } ?: "Check title (max ${VaultPolicy.MAX_TITLE_CHARS} chars), notes (max ${VaultPolicy.MAX_NOTES_CHARS} chars), coordinates, bearing (0–359.99), and interval (1–720h)."
             }
         }) { Text("Save tactical pin") }
