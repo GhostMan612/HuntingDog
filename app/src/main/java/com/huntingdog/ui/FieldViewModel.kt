@@ -22,6 +22,7 @@ import com.huntingdog.data.vault.JournalEntry
 import com.huntingdog.data.vault.PinType
 import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
+import com.huntingdog.data.vault.RoomRecordingSessionStore
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
 import com.huntingdog.core.vault.TransferGeofence
@@ -81,6 +82,7 @@ import com.huntingdog.core.map.OfflineMapPackManager
 import com.huntingdog.core.map.readBytesBounded
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.core.sensors.FieldSensorRepository
+import com.huntingdog.core.sensors.RecordingStoreProvider
 import java.io.File
 import java.time.Instant
 import java.util.Locale
@@ -444,6 +446,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 database = opened
+                // Field audit HD-04: the recorder service persists through this
+                // store only while the vault is open; it never opens the vault
+                // itself, so the app-lock invariant holds.
+                RecordingStoreProvider.install(RoomRecordingSessionStore(opened.recordingSessionDao()))
                 val repository = VaultRepository(opened.dao()) { entitlement.snapshot.value }
                 vault = repository
                 mutable.update { it.copy(vaultLoading = false) }
@@ -599,6 +605,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun lockApp() {
         if (!appLock.isSet) return
+        RecordingStoreProvider.clear()
         val jobToCancel = vaultJob
         vaultJob = null
         vault = null
@@ -2373,6 +2380,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
+        RecordingStoreProvider.clear()
         database?.close()
         atlas?.close()
     }

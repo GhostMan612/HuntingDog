@@ -66,6 +66,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -79,10 +80,16 @@ import com.huntingdog.MainActivity
 import com.huntingdog.R
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class TrackRecordingService : Service(), LocationListener {
     private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
@@ -102,6 +109,25 @@ class TrackRecordingService : Service(), LocationListener {
     private val partialSaveInProgress = AtomicBoolean(false)
     private var partialSaveCount = 0
 
+    /**
+     * Field audit HD-04: durable session writes, serialized on one background
+     * thread so fixes keep their order and SQLCipher never runs on the main
+     * looper. The store is installed by the app while the vault is open
+     * (RecordingStoreProvider); with the vault locked there is nothing to
+     * persist and the service says so instead of claiming a save.
+     */
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "track-recording-persist")
+    }
+    private val persistScope = CoroutineScope(SupervisorJob() + persistExecutor.asCoroutineDispatcher())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sessionCoordinator: RecorderSessionCoordinator? = null
+
+    private fun coordinator(): RecorderSessionCoordinator? {
+        val store = RecordingStoreProvider.current() ?: return null
+        return sessionCoordinator ?: RecorderSessionCoordinator(store).also { sessionCoordinator = it }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -110,6 +136,8 @@ class TrackRecordingService : Service(), LocationListener {
     }
 
     override fun onDestroy() {
+        persistScope.cancel()
+        persistExecutor.shutdown()
         cachedNotificationBuilder = null
         runCatching { locations.removeUpdates(this) }
         // onStartCommand() bails out with stopSelf() when the location
@@ -152,16 +180,14 @@ class TrackRecordingService : Service(), LocationListener {
         // as before — the plain startRecording() intent carries no action.
         when (intent?.action) {
             STOP_TRACK_RECORDING, ACTION_TRACK_RECORD_STOP -> {
-                if (saveAndStop() == null) {
-                    Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
-                }
-                stopSelf()
+                stopAndPersist()
                 return START_NOT_STICKY
             }
             ACTION_TRACK_RECORD_PAUSE -> {
                 if (recorder.pause(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = true
                     refreshNotification()
+                    persistScope.launch { runCatching { coordinator()?.pause() } }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -172,6 +198,7 @@ class TrackRecordingService : Service(), LocationListener {
                 if (recorder.resume(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = false
                     refreshNotification()
+                    persistScope.launch { runCatching { coordinator()?.resume() } }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -195,7 +222,15 @@ class TrackRecordingService : Service(), LocationListener {
             recorder.discard()
             statisticsMutable.value = null
             isRecordingMutable.value = false
-            stopSelf()
+            val discarded = coordinator()
+            if (discarded == null) {
+                stopSelf()
+            } else {
+                persistScope.launch {
+                    runCatching { discarded.discard() }
+                    mainHandler.post { stopSelf() }
+                }
+            }
             return START_NOT_STICKY
         }
 
@@ -223,6 +258,11 @@ class TrackRecordingService : Service(), LocationListener {
         recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
+        coordinator()?.let { durable ->
+            persistScope.launch {
+                runCatching { durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME) }
+            }
+        }
         try {
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
@@ -242,6 +282,41 @@ class TrackRecordingService : Service(), LocationListener {
         statisticsMutable.value = null
         isPausedMutable.value = false
         return track
+    }
+
+    /**
+     * Stops the session and finalizes the durable copy exactly once. The
+     * "saved" toast is shown only after the store transaction succeeded; a
+     * locked vault (no store installed) is reported as not saved instead of
+     * pretending the in-memory track is safe. A repeated stop returns the
+     * same finished track and never duplicates rows.
+     */
+    private fun stopAndPersist() {
+        val inMemory = saveAndStop()
+        val durable = coordinator()
+        if (durable == null) {
+            Toast.makeText(
+                this,
+                if (inMemory == null) R.string.track_recording_nothing_to_save
+                else R.string.track_recording_not_saved_locked,
+                Toast.LENGTH_SHORT
+            ).show()
+            stopSelf()
+            return
+        }
+        persistScope.launch {
+            val finished = runCatching { durable.finish() }
+            finished.getOrNull()?.let { lastCompletedTrackMutable.value = it }
+            val message = when {
+                finished.isFailure -> R.string.track_recording_save_failed
+                finished.getOrNull() == null && inMemory == null -> R.string.track_recording_nothing_to_save
+                else -> R.string.track_recording_saved
+            }
+            mainHandler.post {
+                Toast.makeText(this@TrackRecordingService, message, Toast.LENGTH_SHORT).show()
+                stopSelf()
+            }
+        }
     }
 
     /**
@@ -305,6 +380,17 @@ class TrackRecordingService : Service(), LocationListener {
             )
             if (accepted) {
                 statisticsMutable.value = recorder.statistics
+                persistScope.launch {
+                    runCatching {
+                        coordinator()?.appendFix(
+                            location.latitude, location.longitude,
+                            location.takeIf { it.hasAltitude() }?.altitude,
+                            location.takeIf { it.hasAccuracy() }?.accuracy,
+                            location.takeIf { it.hasBearing() }?.bearing,
+                            location.elapsedRealtimeNanos
+                        )
+                    }
+                }
                 if (warningNotification) {
                     warningNotification = false
                     if (canPostNotifications()) {
@@ -364,7 +450,14 @@ class TrackRecordingService : Service(), LocationListener {
                     if (recorder.isPaused) R.string.track_recording_paused else R.string.track_recording
                 )
             )
-            .addAction(0, context.getString(R.string.track_recording_stop_and_save), exitPendingIntent(context))
+            .addAction(
+                0,
+                context.getString(
+                    if (RecordingStoreProvider.current() == null) R.string.track_recording_stop
+                    else R.string.track_recording_stop_and_save
+                ),
+                exitPendingIntent(context)
+            )
             .setContentIntent(contentPendingIntent(context))
             .setColor(ContextCompat.getColor(context, R.color.notification))
         cachedNotificationBuilder = builder
