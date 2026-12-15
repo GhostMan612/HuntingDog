@@ -1,9 +1,9 @@
-# Device QA receipt - BLU B160V (Free edition)
+# Device QA receipt - BLU B160V (Free and Pro editions)
 
 Date: 2026-12-15
 Device: BLU B160V (`7040016025040287`), Android 14 / API 34, arm64-v8a
 Build: `field-audit-remediation` head (the commit closing the HD-28/33/34/48 review fixes)
-Gate: `python tools/verify_android_vault.py --serial 7040016025040287 --edition free --instrument-timeout 900`
+Gate: `python tools/verify_android_vault.py --serial 7040016025040287 --edition free --instrument-timeout 900` (and `--edition pro`)
 
 ## Result: PASSED
 
@@ -25,7 +25,8 @@ including the durable recorder and the process-death vault proof.
 
 ## What it does not prove
 
-- Pro edition: not built for this device in this pass (the native build is hours long).
+- Nothing about the Pro edition remains unrun: the Pro gate also passed on this device
+  (process restart write PID `23326`, read PID `23390`).
 - Hardware-backed key claims: the device reports TEE, not StrongBox; this is not a Moto
   hardware gate.
 - Two-device mesh interop (HD-48): the radios were not exercised between devices here.
