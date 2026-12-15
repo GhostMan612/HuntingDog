@@ -268,6 +268,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     // HD-27: the real recorder state, visible on every tab.
     val trackRecording by TrackRecordingService.isRecording.collectAsStateWithLifecycle()
     val trackRecordingPaused by TrackRecordingService.isPaused.collectAsStateWithLifecycle()
+    val trackDroppedFixes by TrackRecordingService.droppedFixes.collectAsStateWithLifecycle()
     LaunchedEffect(tab) { if (tab != "Map") mapFullScreen = false }
     val uiContext = LocalContext.current
     // HD-43: the launch hold runs once and the completed flag is saved across
@@ -507,6 +508,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 RecordingBanner(
                     recording = trackRecording,
                     paused = trackRecordingPaused,
+                    droppedFixes = trackDroppedFixes,
                     onStop = { TrackRecordingService.stopRecording(uiContext) }
                 )
             }
@@ -1713,7 +1715,7 @@ private fun SurvivalGuideCard(guide: SurvivalGuide, expanded: Boolean, onToggle:
 }
 /** HD-27: recorder state and stop control, independent of any tab's dashboard. */
 @Composable
-private fun RecordingBanner(recording: Boolean, paused: Boolean, onStop: () -> Unit) {
+private fun RecordingBanner(recording: Boolean, paused: Boolean, droppedFixes: Int, onStop: () -> Unit) {
     if (!recording) return
     Row(
         Modifier
@@ -1727,6 +1729,15 @@ private fun RecordingBanner(recording: Boolean, paused: Boolean, onStop: () -> U
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f)
         )
+        // HD-04: a fix accepted in memory but not written durably is counted,
+        // never silently lost.
+        if (droppedFixes > 0) {
+            Text(
+                "$droppedFixes not saved",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onStop) { Text("Stop") }
     }
 }

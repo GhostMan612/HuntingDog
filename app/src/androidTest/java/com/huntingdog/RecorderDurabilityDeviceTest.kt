@@ -40,6 +40,8 @@ class RecorderDurabilityDeviceTest {
             // Process death: a brand-new coordinator over the same store,
             // sharing no in-memory state with the first one.
             val reopened = RecorderSessionCoordinator(store) { now + 60_000 }
+            assertEquals(id, reopened.startOrResume("Field track"))
+            assertTrue(reopened.appendFix(45.001, -93.0, null, 5f, null, 3_000_000_000L))
             val committed = mutableListOf<String>()
             val track = reopened.finishAndCommit { finished ->
                 committed += finished.id
@@ -47,9 +49,9 @@ class RecorderDurabilityDeviceTest {
             }
             assertNotNull(track)
             assertEquals(id, track!!.id)
-            assertEquals(2, track.points.size)
+            assertEquals(3, track.points.size)
             assertEquals(listOf(id), committed)
-            assertEquals(2, store.fixCountForSession(id))
+            assertEquals(3, store.fixCountForSession(id))
 
             // Stop twice: same track, no second commit, no duplicated rows.
             val again = reopened.finishAndCommit { finished ->

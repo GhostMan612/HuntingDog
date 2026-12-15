@@ -5,6 +5,7 @@ package com.huntingdog
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -23,6 +24,7 @@ class UxAssetsDeviceTest {
         compose.onNodeWithText("Wind from", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Map tools").performClick()
         compose.onNodeWithText("Import offline pack").performScrollTo().assertIsDisplayed()
+                compose.onNodeWithContentDescription("Expand Wind").performScrollTo().performClick()
         compose.onNodeWithText("Wind from", substring = true).performScrollTo().assertExists()
     }
 }

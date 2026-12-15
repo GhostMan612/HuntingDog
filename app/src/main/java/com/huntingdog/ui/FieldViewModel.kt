@@ -425,7 +425,9 @@ data class VaultImportPlan(
 
     /** HD-28: pin slots after the default import plus the user's per-record choices. */
     fun pinsAfterImport(choices: VaultImportReplaceChoices = VaultImportReplaceChoices()): Int =
-        localPinCount + countsWith(choices).pins.importedByDefault
+        // Only brand-new records take a slot: archiveNewer / conflictsReplaced
+        // replace an existing id.
+        localPinCount + countsWith(choices).pins.added
 
     /**
      * HD-28: the preview counts after per-record choices. A chosen conflict
@@ -1761,32 +1763,29 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     val rollback = plan.rollbackFor(
                         payload, localPins, localTracks, localJournal, resolution, replace
                     )
-                    val counts = checkNotNull(vault) { "Encrypted vault is still opening." }
-                        .importVaultTransfer(selected)
-                    Triple(plan, counts, rollback)
-                }
-                val (plan, counts, rollback) = outcome
-                lastImportRollback = rollback.takeUnless { it.isEmpty }
-                undoImportMutable.value = lastImportRollback != null
-                // HD-28: this import supersedes any earlier undo. The new
-                // rollback is sealed to disk so it survives process death; an
-                // empty import clears the old record instead of leaving a
-                // stale one that no longer matches "the last import".
-                val undoJournal = importUndoJournal
-                val durableUndo = withContext(Dispatchers.IO) {
-                    val snapshot = lastImportRollback
-                    when {
+                    // HD-28: this import supersedes any earlier undo, so the
+                    // new rollback is sealed to disk BEFORE the vault changes.
+                    // A crash can therefore never leave the previous import's
+                    // undo behind to clobber this one; an empty rollback
+                    // clears the old record.
+                    val undoJournal = importUndoJournal
+                    val durableUndo = when {
                         undoJournal == null -> false
-                        snapshot == null -> runCatching { undoJournal.clear() }.isSuccess
+                        rollback.isEmpty -> runCatching { undoJournal.clear() }.isSuccess
                         else -> {
-                            val saved = runCatching { undoJournal.save(snapshot) }.isSuccess
-                            // A failed save must not leave the superseded
-                            // rollback behind to be offered after a restart.
+                            val saved = runCatching { undoJournal.save(rollback) }.isSuccess
                             if (!saved) runCatching { undoJournal.clear() }
                             saved
                         }
                     }
+                    val counts = checkNotNull(vault) { "Encrypted vault is still opening." }
+                        .importVaultTransfer(selected)
+                    Triple(plan, counts, rollback to durableUndo)
                 }
+                val (plan, counts, undo) = outcome
+                val (rollback, durableUndo) = undo
+                lastImportRollback = rollback.takeUnless { it.isEmpty }
+                undoImportMutable.value = lastImportRollback != null && durableUndo
                 var personaNote = "Persona unchanged."
                 val transferPersona = payload.persona
                 if (restorePersona && transferPersona != null) {

@@ -6,6 +6,9 @@ package com.huntingdog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -76,8 +79,10 @@ class ReconVaultDeviceTest {
     @Test fun reconSheetReachableAndFreeIsReadOnly() {
         compose.waitForAppContent()
         compose.onNodeWithText("Map tools").performClick()
+        // HD-21: the tools are vertical folds now - expand before opening.
+        compose.onNodeWithContentDescription("Expand Inspection planning").performScrollTo().performClick()
         compose.onNodeWithText("Recon mission planner").performClick()
-        compose.onNodeWithText("Recon mission planner").assertIsDisplayed()
+        compose.onNodeWithText("Lawful non-hunting inspection only", substring = true).assertIsDisplayed()
         compose.waitUntil(5000) {
             compose.onAllNodesWithText("Lawful non-hunting inspection only", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()

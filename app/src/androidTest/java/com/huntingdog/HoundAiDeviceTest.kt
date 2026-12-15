@@ -52,6 +52,8 @@ class HoundAiDeviceTest {
         val store = PersonaStore(File(context.noBackupFilesDir, "persona"))
         val before = store.read()
         compose.onNodeWithContentDescription("Open Settings").performClick()
+        // HD-20: AI configuration is a collapsed fold in the Tune drawer.
+        compose.onNodeWithText("Hound AI configuration").performScrollTo().performClick()
         compose.onNodeWithText("Hound Mind & Soul").performScrollTo().assertIsDisplayed()
         if (BuildConfig.IS_PRO_EDITION) {
             compose.onNodeWithText("soul.md").performScrollTo()

@@ -1290,7 +1290,7 @@ private fun MapToolsSheet(
             )
         }
 
-        MapToolsGroup(title = "Inspection planning", subtitle = "Recon mission planner") {
+        MapToolsGroup(title = "Inspection planning", subtitle = "Plan a lawful inspection route") {
             CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRecon, modifier = Modifier.fillMaxWidth()) {
                 Text("Recon mission planner")
             }

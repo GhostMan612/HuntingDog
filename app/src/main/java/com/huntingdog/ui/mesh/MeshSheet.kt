@@ -85,7 +85,10 @@ internal fun meshRadioFailureMessage(bearer: MeshBearer, message: String): Strin
         MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> false
     }
     if (!namesBearer) return null
-    val failure = listOf("failed", "could not", "unavailable", "is off", "denied", "in use", "not active")
+    val failure = listOf(
+        "failed", "could not", "unavailable", "is off", "denied", "in use", "not active",
+        "not formed", "did not join", "not available", "turned off"
+    )
         .any { text.contains(it, ignoreCase = true) }
     return text.takeIf { failure }
 }

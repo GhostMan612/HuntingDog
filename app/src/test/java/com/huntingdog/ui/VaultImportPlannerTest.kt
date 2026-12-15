@@ -291,7 +291,8 @@ class VaultImportPlannerTest {
         assertEquals(0, counts.tracks.conflicts)
         assertEquals(1, counts.tracks.conflictsReplaced)
         assertEquals(1, counts.journal.conflicts)
-        assertEquals(1, plan.pinsAfterImport(chosen) - plan.pinsAfterDefaultImport)
+        // Replacing an existing id takes no new pin slot.
+        assertEquals(0, plan.pinsAfterImport(chosen) - plan.pinsAfterDefaultImport)
 
         val toggledBack = chosen.toggled(VaultImportRecordKind.PIN, "p1")
         assertFalse(toggledBack.isReplaced(VaultImportRecordKind.PIN, "p1"))

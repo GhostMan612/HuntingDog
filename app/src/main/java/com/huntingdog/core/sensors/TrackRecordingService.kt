@@ -311,10 +311,12 @@ class TrackRecordingService : Service(), LocationListener {
         // Subscribe to location updates. This call is idempotent, and the
         // service — not the activity — owns the listener, so the recording
         // survives the activity being backgrounded.
-        recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
+        val started = recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
-        droppedFixesMutable.value = 0
+        // Only a real new session resets the count: a re-delivered start while
+        // recording must not zero earlier drops.
+        if (started) droppedFixesMutable.value = 0
         persist { true }
         try {
             locations.requestLocationUpdates(

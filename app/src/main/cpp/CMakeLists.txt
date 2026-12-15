@@ -12,7 +12,7 @@ include(FetchContent)
 FetchContent_Declare(
     llama_cpp
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-    # WO-010 pins tag b8999 (= commit b97ebdc98f6053604a19d681c08d8087601b96e0).
+    # WO-010 pins tag b8999 (= commit b97ebdc98f6053604a19d861c08d8087601b96e0).
     # The tag is used because GIT_SHALLOW cannot check out an arbitrary commit;
     # if upstream ever moves the tag, pin the hash AND set GIT_SHALLOW FALSE.
     GIT_TAG b8999
