@@ -80,6 +80,7 @@ import com.huntingdog.MainActivity
 import com.huntingdog.R
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.RecordingSessionStore
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -122,10 +123,31 @@ class TrackRecordingService : Service(), LocationListener {
     private val persistScope = CoroutineScope(SupervisorJob() + persistExecutor.asCoroutineDispatcher())
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sessionCoordinator: RecorderSessionCoordinator? = null
+    private var coordinatorStore: RecordingSessionStore? = null
 
     private fun coordinator(): RecorderSessionCoordinator? {
         val store = RecordingStoreProvider.current() ?: return null
-        return sessionCoordinator ?: RecorderSessionCoordinator(store).also { sessionCoordinator = it }
+        // The vault can lock and unlock while recording. A coordinator bound to
+        // the closed database must never be reused after the store is replaced.
+        if (coordinatorStore !== store) {
+            coordinatorStore = store
+            sessionCoordinator = RecorderSessionCoordinator(store)
+        }
+        return sessionCoordinator
+    }
+
+    /**
+     * Serializes one durable-session action on the persist thread, re-attaching
+     * to the (possibly resumed) session first. startOrResume is idempotent, so
+     * this also recovers the session after a vault lock/unlock cycle without
+     * losing later fixes.
+     */
+    private fun persist(action: suspend (RecorderSessionCoordinator) -> Unit) {
+        val durable = coordinator() ?: return
+        persistScope.launch {
+            runCatching { durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME) }
+            runCatching { action(durable) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -187,7 +209,7 @@ class TrackRecordingService : Service(), LocationListener {
                 if (recorder.pause(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = true
                     refreshNotification()
-                    persistScope.launch { runCatching { coordinator()?.pause() } }
+                    persist { it.pause() }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -198,7 +220,7 @@ class TrackRecordingService : Service(), LocationListener {
                 if (recorder.resume(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = false
                     refreshNotification()
-                    persistScope.launch { runCatching { coordinator()?.resume() } }
+                    persist { it.resume() }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -258,11 +280,7 @@ class TrackRecordingService : Service(), LocationListener {
         recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
-        coordinator()?.let { durable ->
-            persistScope.launch {
-                runCatching { durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME) }
-            }
-        }
+        persist { }
         try {
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
@@ -380,16 +398,14 @@ class TrackRecordingService : Service(), LocationListener {
             )
             if (accepted) {
                 statisticsMutable.value = recorder.statistics
-                persistScope.launch {
-                    runCatching {
-                        coordinator()?.appendFix(
-                            location.latitude, location.longitude,
-                            location.takeIf { it.hasAltitude() }?.altitude,
-                            location.takeIf { it.hasAccuracy() }?.accuracy,
-                            location.takeIf { it.hasBearing() }?.bearing,
-                            location.elapsedRealtimeNanos
-                        )
-                    }
+                persist {
+                    it.appendFix(
+                        location.latitude, location.longitude,
+                        location.takeIf { it.hasAltitude() }?.altitude,
+                        location.takeIf { it.hasAccuracy() }?.accuracy,
+                        location.takeIf { it.hasBearing() }?.bearing,
+                        location.elapsedRealtimeNanos
+                    )
                 }
                 if (warningNotification) {
                     warningNotification = false
