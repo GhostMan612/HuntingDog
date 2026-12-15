@@ -416,7 +416,7 @@ data class VaultImportPlan(
     /** HD-28: every conflicting record, so the preview can resolve them one by one. */
     val conflicts: List<VaultImportConflict> = emptyList()
 ) {
-    val pinsAfterDefaultImport: Int get() = localPinCount + pinCounts.importedByDefault
+    val pinsAfterDefaultImport: Int get() = localPinCount + pinCounts.added
     val hasConflicts: Boolean
         get() = pinCounts.conflicts + trackCounts.conflicts + journalCounts.conflicts > 0
     val keptLocalTotal: Int get() = pinCounts.keptLocal + trackCounts.keptLocal + journalCounts.keptLocal
@@ -1785,7 +1785,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val (plan, counts, undo) = outcome
                 val (rollback, durableUndo) = undo
                 lastImportRollback = rollback.takeUnless { it.isEmpty }
-                undoImportMutable.value = lastImportRollback != null && durableUndo
+                undoImportMutable.value = lastImportRollback != null
                 var personaNote = "Persona unchanged."
                 val transferPersona = payload.persona
                 if (restorePersona && transferPersona != null) {
@@ -1813,7 +1813,11 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val overLimitNote = if (plan.overPinLimitTotal > 0) {
                     " ${plan.overPinLimitTotal} new pin(s) stayed in the archive: the ${if (plan.pinLimit == Int.MAX_VALUE) "pin" else "Free ($plan.pinLimit-pin)"} limit is full. Upgrade, or delete pins, then import again."
                 } else ""
-                val replacedConflicts = plan.countsWith(replace).conflictsReplaced
+                val replacedConflicts = if (resolution == VaultImportResolution.PREFER_ARCHIVE) {
+                    plan.conflictTotal
+                } else {
+                    plan.countsWith(replace).conflictsReplaced
+                }
                 val undoNote = when {
                     lastImportRollback == null -> ""
                     durableUndo -> " Undo is available: it survives lock and restart until you use it or import again."
@@ -1869,8 +1873,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     repository.importVaultTransfer(rollback.replacedLocal)
                     rollback.addedJournalIds.forEach { dao.deleteJournal(it) }
                     rollback.addedTrackIds.forEach { dao.deleteTrack(it) }
-                    val now = System.currentTimeMillis()
-                    rollback.addedPinIds.forEach { dao.deletePin(it, now) }
+                    rollback.addedPinIds.forEach { dao.hardDeletePin(it) }
                 }
                 lastImportRollback = null
                 undoImportMutable.value = false
@@ -1880,7 +1883,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 mindMutable.update {
                     it.copy(
                         transferMessage = "Last import undone: overwritten records were restored and " +
-                            "the records it added were removed (pins are tombstoned)." +
+                            "the records it added were removed." +
                             if (cleared) " The saved undo record was cleared."
                             else " The saved undo record could not be removed and may be offered again after a restart."
                     )

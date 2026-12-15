@@ -39,11 +39,10 @@ object CyberdeckShapes {
     fun chamferedOutlinePoints(widthPx: Float, heightPx: Float, chamferPx: Float): List<Offset> {
         // A control can be narrower than the chrome inset (the inner outline is
         // size - 2 * inset), which used to make the upper bound negative and
-        // throw from coerceIn on device. Clamp to a non-negative range.
-        val maxChamfer = (minOf(widthPx, heightPx) / 2f).coerceAtLeast(0f)
-        val c = chamferPx.coerceIn(0f, maxChamfer)
-        val w = widthPx
-        val h = heightPx
+        // throw from coerceIn on device. Non-finite or negative sizes collapse.
+        val w = widthPx.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val h = heightPx.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val c = chamferPx.takeIf { it.isFinite() }?.coerceIn(0f, minOf(w, h) / 2f) ?: 0f
         return listOf(
             Offset(c, 0f),
             Offset(w - c, 0f),

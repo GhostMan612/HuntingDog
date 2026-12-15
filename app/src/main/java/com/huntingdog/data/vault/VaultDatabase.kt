@@ -160,6 +160,14 @@ interface VaultDao {
     @Query("UPDATE tactical_pins SET deleted = 1, deleted_at_utc = :deletedAtUtc WHERE pin_id = :id")
     suspend fun deletePin(id: String, deletedAtUtc: Long)
 
+    /**
+     * Removes a row outright. Used only to undo an import that added it - a
+     * tombstone there would permanently block re-importing the same archive
+     * (field audit HD-28 review).
+     */
+    @Query("DELETE FROM tactical_pins WHERE pin_id = :id")
+    suspend fun hardDeletePin(id: String)
+
     /** Pin ids currently tombstoned; a re-shared pin with one of these ids is dropped on import. */
     @Query("SELECT pin_id FROM tactical_pins WHERE deleted = 1")
     suspend fun deletedPinIds(): List<String>

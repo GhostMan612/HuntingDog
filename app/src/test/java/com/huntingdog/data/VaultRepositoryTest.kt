@@ -231,6 +231,10 @@ class VaultRepositoryTest {
                 if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it
             }
         }
+
+        override suspend fun hardDeletePin(id: String) {
+            pinFlow.value = pins().filterNot { it.id == id }
+        }
         override suspend fun deletedPinIds() = pins().filter { it.deletedFlag }.map { it.id }
         override suspend fun ledgerPage(limit: Int, offset: Int) =
             ledgerList.sortedWith(

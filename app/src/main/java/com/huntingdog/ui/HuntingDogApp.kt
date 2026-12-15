@@ -1733,7 +1733,7 @@ private fun RecordingBanner(recording: Boolean, paused: Boolean, droppedFixes: I
         // never silently lost.
         if (droppedFixes > 0) {
             Text(
-                "$droppedFixes not saved",
+                "$droppedFixes fix(es) not saved",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error
             )

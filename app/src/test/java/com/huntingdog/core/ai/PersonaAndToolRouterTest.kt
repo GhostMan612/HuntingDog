@@ -232,6 +232,10 @@ private class MemoryVaultDao : VaultDao {
     override suspend fun deletePin(id: String, deletedAtUtc: Long) {
         pinFlow.value = pins().map { if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it }
     }
+
+    override suspend fun hardDeletePin(id: String) {
+        pinFlow.value = pins().filterNot { it.id == id }
+    }
     override suspend fun deletedPinIds() = pins().filter { it.deletedFlag }.map { it.id }
     override fun observeTracks() = trackFlow
     override suspend fun trackById(id: String) = trackFlow.value.firstOrNull { it.id == id }
