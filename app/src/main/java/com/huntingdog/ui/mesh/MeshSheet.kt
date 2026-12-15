@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshPermissionPolicy
@@ -70,6 +73,17 @@ internal fun meshRadioName(bearer: MeshBearer): String = when (bearer) {
     MeshBearer.QR_OFFLINE -> "QR"
 }
 
+// Hoisted out of the per-row derivation: these are compiled once, not on
+// every recomposition of the mesh sheet.
+private val BLE_BEARER_PATTERN = Regex("\\bBLE\\b|\\bBluetooth\\b", RegexOption.IGNORE_CASE)
+private val WIFI_DIRECT_BEARER_PATTERN = Regex("\\bWi-?Fi(\\s+Direct)?\\b", RegexOption.IGNORE_CASE)
+// Sentence/clause boundaries for attributing a failure to one transport.
+private val BEARER_CLAUSE_SEPARATOR = Regex("[.;!?]\\s+|\\s+-\\s+|\\n+")
+private val BEARER_FAILURE_WORDS = listOf(
+    "failed", "could not", "unavailable", "is off", "denied", "in use", "not active",
+    "not formed", "did not join", "not available", "turned off"
+)
+
 /**
  * The transport's own failure text for [bearer], or null when [message] is
  * not about that transport or does not describe a failure. This only labels
@@ -79,17 +93,21 @@ internal fun meshRadioFailureMessage(bearer: MeshBearer, message: String): Strin
     val text = message.trim()
     if (text.isEmpty()) return null
     // Word boundaries: "available" must not count as a BLE message.
-    val namesBearer = when (bearer) {
-        MeshBearer.BLE -> Regex("\\bBLE\\b|\\bBluetooth\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        MeshBearer.WIFI_DIRECT -> Regex("\\bWi-?Fi(\\s+Direct)?\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> false
+    val namePattern = when (bearer) {
+        MeshBearer.BLE -> BLE_BEARER_PATTERN
+        MeshBearer.WIFI_DIRECT -> WIFI_DIRECT_BEARER_PATTERN
+        MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> return null
     }
-    if (!namesBearer) return null
-    val failure = listOf(
-        "failed", "could not", "unavailable", "is off", "denied", "in use", "not active",
-        "not formed", "did not join", "not available", "turned off"
-    )
-        .any { text.contains(it, ignoreCase = true) }
+    // Clause-local matching is a heuristic, not attribution: the transport
+    // reports one shared free-text message, so a failure that names no
+    // transport, or a success clause repeating a failing transport's name,
+    // cannot be told apart perfectly. Restricting the failure word to the
+    // same clause at least keeps a transport that appears only in a success
+    // clause ("Wi-Fi Direct failed; BLE discovery is active") out of error.
+    val failure = text.split(BEARER_CLAUSE_SEPARATOR).any { clause ->
+        namePattern.containsMatchIn(clause) &&
+            BEARER_FAILURE_WORDS.any { clause.contains(it, ignoreCase = true) }
+    }
     return text.takeIf { failure }
 }
 
@@ -267,6 +285,17 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
             (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
                 ?.isWifiEnabled == true
         }.getOrDefault(false)
+    }
+    // HD-48: the user can enable Bluetooth or Wi-Fi in system settings and
+    // come back; no radio-state broadcast is registered here, so re-read the
+    // adapters on ON_RESUME by bumping the same recheck tick Retry uses.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) radioRecheckTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()

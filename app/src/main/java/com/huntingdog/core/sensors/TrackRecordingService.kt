@@ -94,6 +94,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/**
+ * HD-04: the one decision behind the dropped-fix counter. A fix accepted in
+ * memory is counted as dropped when there is no store to write it to, when
+ * the durable append was rejected, or when it threw. Pure, so the truth table
+ * is JVM-tested without an Android service.
+ */
+internal object DroppedFixCounter {
+    fun shouldCount(hasStore: Boolean, appendAccepted: Boolean, threw: Boolean): Boolean =
+        !hasStore || threw || !appendAccepted
+}
+
 class TrackRecordingService : Service(), LocationListener {
     private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
     private val recorder = TrackRecordingStateMachine()
@@ -151,7 +162,11 @@ class TrackRecordingService : Service(), LocationListener {
         val previous = sessionCoordinator
         val durable = coordinator()
         if (durable == null) {
-            if (countDropOnFailure) recordDroppedFix()
+            if (countDropOnFailure &&
+                DroppedFixCounter.shouldCount(hasStore = false, appendAccepted = false, threw = false)
+            ) {
+                recordDroppedFix()
+            }
             return
         }
         val reattached = durable !== previous
@@ -168,13 +183,22 @@ class TrackRecordingService : Service(), LocationListener {
                     durable.pause()
                     durable.resume()
                 }
-                if (!action(durable) && countDropOnFailure) recordDroppedFix()
+                val appendAccepted = action(durable)
+                if (countDropOnFailure &&
+                    DroppedFixCounter.shouldCount(hasStore = true, appendAccepted = appendAccepted, threw = false)
+                ) {
+                    recordDroppedFix()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // The vault can close under the service; the next action
                 // rebinds to a fresh store. A fix lost this way is counted.
-                if (countDropOnFailure) recordDroppedFix()
+                if (countDropOnFailure &&
+                    DroppedFixCounter.shouldCount(hasStore = true, appendAccepted = false, threw = true)
+                ) {
+                    recordDroppedFix()
+                }
             }
         }
     }

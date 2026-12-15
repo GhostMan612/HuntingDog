@@ -108,6 +108,42 @@ class MeshRadioStatusTest {
         assertNull(meshRadioFailureMessage(MeshBearer.WIFI_DIRECT, bleError))
     }
 
+    // HD-48: the bearer name matches whole words only - "available" is not BLE,
+    // and a bare "available" is not a failure either.
+    @Test fun bleNameRequiresAWholeWord() {
+        assertNull(meshRadioFailureMessage(MeshBearer.BLE, "Mesh sharing is available."))
+        assertNull(meshRadioFailureMessage(MeshBearer.WIFI_DIRECT, "Mesh sharing is available."))
+        assertNull(meshRadioFailureMessage(MeshBearer.BLE, "Bluetooth is available."))
+        assertEquals(
+            "Bluetooth is not available.",
+            meshRadioFailureMessage(MeshBearer.BLE, "Bluetooth is not available.")
+        )
+    }
+
+    @Test fun bluetoothOffIsAnError() {
+        val message = "Bluetooth is off. Turn it on in system settings."
+        assertEquals(message, meshRadioFailureMessage(MeshBearer.BLE, message))
+    }
+
+    @Test fun wifiListenerPortInUseIsAWifiError() {
+        val message = "Wi-Fi Direct listener could not start - port 1234 is in use"
+        assertEquals(message, meshRadioFailureMessage(MeshBearer.WIFI_DIRECT, message))
+        assertNull(meshRadioFailureMessage(MeshBearer.BLE, message))
+    }
+
+    // HD-48: one shared transport message can name both transports. A
+    // transport that appears only in a success clause must not be marked as
+    // an error because another transport failed in a different clause.
+    @Test fun mixedMessageDoesNotBlameTheTransportInASuccessClause() {
+        val wifiFailed = "Wi-Fi Direct discovery failed; BLE discovery is active."
+        assertEquals(wifiFailed, meshRadioFailureMessage(MeshBearer.WIFI_DIRECT, wifiFailed))
+        assertNull(meshRadioFailureMessage(MeshBearer.BLE, wifiFailed))
+
+        val bleFailed = "BLE scan failed. Wi-Fi Direct discovery is active."
+        assertEquals(bleFailed, meshRadioFailureMessage(MeshBearer.BLE, bleFailed))
+        assertNull(meshRadioFailureMessage(MeshBearer.WIFI_DIRECT, bleFailed))
+    }
+
     @Test fun unrelatedOrPositiveMessagesAreNotErrors() {
         assertNull(
             meshRadioFailureMessage(

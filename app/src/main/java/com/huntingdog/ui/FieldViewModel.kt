@@ -860,6 +860,36 @@ internal class VaultImportUndoJournal(
     }
 }
 
+/**
+ * HD-28: the durable half of the undo offer. An empty rollback clears the
+ * previous import's record; otherwise the rollback is sealed to disk and a
+ * failed save also clears the stale record (the import it described is
+ * already superseded). Returns whether the undo survives a restart - the
+ * in-memory rollback is offered by the caller either way.
+ */
+internal fun VaultImportUndoJournal.update(rollback: VaultImportRollback): Boolean =
+    if (rollback.isEmpty) {
+        runCatching { clear() }.isSuccess
+    } else {
+        val saved = runCatching { save(rollback) }.isSuccess
+        if (!saved) runCatching { clear() }
+        saved
+    }
+
+/**
+ * HD-28: the in-memory undo offered while the app lives. Null when the import
+ * replaced and added nothing, so there is nothing to undo.
+ */
+internal fun VaultImportRollback.inMemoryUndo(): VaultImportRollback? =
+    takeUnless { it.isEmpty }
+
+/** HD-28: the undo line in the import result; empty when no undo is offered. */
+internal fun vaultImportUndoNote(undoOffered: Boolean, durable: Boolean): String = when {
+    !undoOffered -> ""
+    durable -> " Undo is available: it survives lock and restart until you use it or import again."
+    else -> " Undo is available until this app closes: the durable undo record could not be saved."
+}
+
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
     val state = mutable.asStateFlow()
@@ -1768,23 +1798,14 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                     // A crash can therefore never leave the previous import's
                     // undo behind to clobber this one; an empty rollback
                     // clears the old record.
-                    val undoJournal = importUndoJournal
-                    val durableUndo = when {
-                        undoJournal == null -> false
-                        rollback.isEmpty -> runCatching { undoJournal.clear() }.isSuccess
-                        else -> {
-                            val saved = runCatching { undoJournal.save(rollback) }.isSuccess
-                            if (!saved) runCatching { undoJournal.clear() }
-                            saved
-                        }
-                    }
+                    val durableUndo = importUndoJournal?.update(rollback) ?: false
                     val counts = checkNotNull(vault) { "Encrypted vault is still opening." }
                         .importVaultTransfer(selected)
                     Triple(plan, counts, rollback to durableUndo)
                 }
                 val (plan, counts, undo) = outcome
                 val (rollback, durableUndo) = undo
-                lastImportRollback = rollback.takeUnless { it.isEmpty }
+                lastImportRollback = rollback.inMemoryUndo()
                 undoImportMutable.value = lastImportRollback != null
                 var personaNote = "Persona unchanged."
                 val transferPersona = payload.persona
@@ -1818,11 +1839,7 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     plan.countsWith(replace).conflictsReplaced
                 }
-                val undoNote = when {
-                    lastImportRollback == null -> ""
-                    durableUndo -> " Undo is available: it survives lock and restart until you use it or import again."
-                    else -> " Undo is available until this app closes: the durable undo record could not be saved."
-                }
+                val undoNote = vaultImportUndoNote(lastImportRollback != null, durableUndo)
                 mindMutable.update {
                     it.copy(
                         transferMessage = "Imported ${counts.pins} pins, ${counts.tracks} tracks, " +

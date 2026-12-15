@@ -14,8 +14,10 @@ import com.huntingdog.data.vault.JournalEntry
 import com.huntingdog.data.vault.PinType
 import com.huntingdog.data.vault.PinVisibility
 import com.huntingdog.data.vault.VaultPin
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -407,11 +409,69 @@ class VaultImportPlannerTest {
         assertNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
     }
 
-    /** In-memory [VaultImportUndoStorage]: only its bytes outlive a "process". */
-    private class MemoryUndoStorage : VaultImportUndoStorage {
+    // HD-28: a failed durable save must not hide the undo. The rollback stays
+    // in memory and is still offered, and the message says it dies with the
+    // app instead of claiming restart safety.
+    @Test
+    fun failedUndoSaveKeepsTheInMemoryUndoAndSaysItIsNotDurable() {
+        val storage = MemoryUndoStorage(failWrites = true)
+        val key = ByteArray(32) { 3 }
+        val archive = payload(pins = listOf(archivePin("p1", updatedAt = 300)))
+        val locals = listOf(localPin("p1", updatedAt = 100, title = "local p1"))
+        val plan = planVaultImport(archive, locals, emptyList(), emptyList(), 25)
+        val rollback = plan.rollbackFor(
+            archive, locals, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST
+        )
+        assertFalse(rollback.isEmpty)
+
+        val journal = VaultImportUndoJournal(storage) { key.copyOf() }
+        assertFalse("the failed save must be reported as not durable", journal.update(rollback))
+        assertNull("a failed save must not leave a stale record", journal.load())
+        // The rollback object itself is intact, so the caller still offers it.
+        assertNotNull(rollback.inMemoryUndo())
+        assertEquals(
+            " Undo is available until this app closes: the durable undo record could not be saved.",
+            vaultImportUndoNote(undoOffered = true, durable = false)
+        )
+        assertEquals(
+            " Undo is available: it survives lock and restart until you use it or import again.",
+            vaultImportUndoNote(undoOffered = true, durable = true)
+        )
+        assertEquals("", vaultImportUndoNote(undoOffered = false, durable = false))
+    }
+
+    // HD-28: an import that replaced nothing clears the previous import's
+    // durable undo instead of leaving it behind to clobber this one.
+    @Test
+    fun emptyRollbackClearsThePreviousUndoRecord() {
+        val storage = MemoryUndoStorage()
+        val key = ByteArray(32) { 5 }
+        val archive = payload(pins = listOf(archivePin("p1", updatedAt = 300)))
+        val locals = listOf(localPin("p1", updatedAt = 100, title = "local p1"))
+        val plan = planVaultImport(archive, locals, emptyList(), emptyList(), 25)
+        val rollback = plan.rollbackFor(
+            archive, locals, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST
+        )
+        VaultImportUndoJournal(storage) { key.copyOf() }.save(rollback)
+        assertNotNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+
+        val empty = VaultImportRollback(payload(), emptyList(), emptyList(), emptyList())
+        assertTrue(empty.isEmpty)
+        assertTrue(VaultImportUndoJournal(storage) { key.copyOf() }.update(empty))
+        assertNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+    }
+
+    /**
+     * In-memory [VaultImportUndoStorage]: only its bytes outlive a "process".
+     * [failWrites] simulates a full disk so the non-durable undo path runs.
+     */
+    private class MemoryUndoStorage(private val failWrites: Boolean = false) : VaultImportUndoStorage {
         var bytes: ByteArray? = null
         override fun read(): ByteArray? = bytes?.copyOf()
-        override fun write(bytes: ByteArray) { this.bytes = bytes.copyOf() }
+        override fun write(bytes: ByteArray) {
+            if (failWrites) throw IOException("no space left on device")
+            this.bytes = bytes.copyOf()
+        }
         override fun clear() { bytes = null }
     }
 }
