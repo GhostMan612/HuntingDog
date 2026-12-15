@@ -25,21 +25,42 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 // Cyberdeck theme pack (P2 follow-up): the square icon-button companion to
 // [CyberdeckButton]. Same chamfered shape, same brass chrome, same press
 // spring — for the Close / expand / browser controls that carry an icon
-// instead of text. 48dp touch target, icon centred. Animations stay on
-// scale / alpha (render thread).
+// instead of text. HD-35: 48 dp touch target, a 24 dp glyph by default
+// (independent of the target), an explicit button role and an optional
+// toggle state. Animations stay on scale / alpha (render thread).
 
+/** Default glyph size for [CyberdeckIconButton]; the touch target is [CYBERDECK_MIN_TOUCH_SIZE] (HD-35). */
+val CYBERDECK_ICON_SIZE: Dp = 24.dp
+
+/**
+ * The shared icon button.
+ *
+ * HD-35 contract: 48 dp minimum layout space, an explicit [role], an
+ * optional [toggleState] for expand/collapse or on/off controls, and a
+ * meaningful [onClickLabel]. [iconSize] only changes the drawn glyph, never
+ * the touch target.
+ */
 @Composable
 fun CyberdeckIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     icon: ImageVector,
-    contentDescription: String?
+    contentDescription: String?,
+    iconSize: Dp = CYBERDECK_ICON_SIZE,
+    role: Role = CYBERDECK_BUTTON_ROLE,
+    toggleState: ToggleableState? = null,
+    onClickLabel: String? = null
 ) {
     val palette = LocalCyberdeckPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -63,7 +84,9 @@ fun CyberdeckIconButton(
     val chamferPx = with(density) { CyberdeckShapes.COMPACT_CHAMFER.toPx() }
     Box(
         modifier
-            .size(48.dp)
+            // HD-35: the layout box is the touch target; the glyph below is
+            // free to be smaller (or larger) without changing it.
+            .size(CYBERDECK_MIN_TOUCH_SIZE)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -77,12 +100,21 @@ fun CyberdeckIconButton(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
+                role = role,
+                onClickLabel = onClickLabel,
                 onClick = onClick
-            ),
+            )
+            .semantics {
+                toggleState?.let { toggleableState = it }
+            },
         contentAlignment = Alignment.Center
     ) {
         CompositionLocalProvider(LocalContentColor provides Color(palette.raisedContent)) {
-            androidx.compose.material3.Icon(icon, contentDescription = contentDescription)
+            androidx.compose.material3.Icon(
+                icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize)
+            )
         }
         Canvas(Modifier.matchParentSize()) {
             drawBrassChrome(

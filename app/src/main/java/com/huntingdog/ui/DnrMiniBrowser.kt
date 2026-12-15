@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,7 +70,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
     var blockedMessage by remember(url) { mutableStateOf<String?>(null) }
-    var offlineError by remember(url) { mutableStateOf(false) }
+    var pageError by remember(url) { mutableStateOf<String?>(null) }
     var tlsError by remember(url) { mutableStateOf(false) }
     val webView = remember {
         WebView(context).apply {
@@ -90,7 +91,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     val target = request?.url?.toString().orEmpty()
                     if (DnrUrlPolicy.isAllowed(target)) {
                         blockedMessage = null
-                        offlineError = false
+                        pageError = null
                         tlsError = false
                         currentUrl = target
                         return false
@@ -108,7 +109,7 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                         return
                     }
                     if (!startedUrl.isNullOrBlank()) currentUrl = startedUrl
-                    offlineError = false
+                    pageError = null
                     tlsError = false
                 }
 
@@ -123,7 +124,9 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     request: WebResourceRequest?,
                     error: WebResourceError?
                 ) {
-                    if (request?.isForMainFrame == true) offlineError = true
+                    if (request?.isForMainFrame == true) {
+                        pageError = "No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab."
+                    }
                 }
 
                 override fun onReceivedHttpError(
@@ -131,7 +134,9 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                     request: WebResourceRequest?,
                     errorData: WebResourceResponse?
                 ) {
-                    if (request?.isForMainFrame == true) offlineError = true
+                    if (request?.isForMainFrame == true) {
+                        pageError = "The page could not be loaded (HTTP ${errorData?.statusCode ?: "error"})."
+                    }
                 }
 
                 override fun onReceivedSslError(
@@ -225,29 +230,46 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("Certificate error: the secure connection to this Minnesota DNR page could not be verified. The page was not loaded.")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
-                                tlsError = false
-                                webView.reload()
-                            }) { Text("Retry") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                                    tlsError = false
+                                    webView.reload()
+                                }) { Text("Retry") }
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onClose) {
+                                    Text("Back to Atlas")
+                                }
+                            }
                         }
                     }
-                    if (offlineError) {
+                    pageError?.let { message ->
                         Column(
                             Modifier.fillMaxSize()
                                 .background(MaterialTheme.colorScheme.background)
                                 .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("No connection. Official MN DNR pages need internet; offline reference data remains available in the Atlas tab.")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
-                                offlineError = false
-                                val target = currentUrl
-                                if (DnrUrlPolicy.isAllowed(target)) {
-                                    webView.loadUrl(target)
-                                } else {
-                                    webView.reload()
+                            Text(message)
+                            Text(
+                                "Requested: ${DnrUrlPolicy.hostOf(currentUrl) ?: currentUrl}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            // HD-38: the reference list stays underneath this
+                            // dialog, so going back returns to the same search
+                            // text and list position.
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                                    pageError = null
+                                    val target = currentUrl
+                                    if (DnrUrlPolicy.isAllowed(target)) {
+                                        webView.loadUrl(target)
+                                    } else {
+                                        webView.reload()
+                                    }
+                                }) { Text("Retry") }
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onClose) {
+                                    Text("Back to Atlas")
                                 }
-                            }) { Text("Retry") }
+                            }
                         }
                     }
                 }

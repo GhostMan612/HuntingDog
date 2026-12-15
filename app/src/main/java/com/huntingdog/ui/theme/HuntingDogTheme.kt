@@ -20,13 +20,42 @@ private val FieldDarkColors = darkColorScheme(
     onSurface = Color(0xFFE8F0EA)
 )
 
+// HD-34: red-light mode is not "the dark theme with a red primary". Every
+// role is resolved to a red-on-near-black value here - including containers,
+// outlines, error roles and inverse roles - so no Material component falls
+// back to a white or blue default (buttons, dialogs, disabled controls,
+// chips, text fields, snackbars). Values stay in the same low-luminance
+// family as the cyberdeck RedLight palette (CyberdeckPalette.kt).
 private val RedLightNightColors = darkColorScheme(
     primary = Color(0xFFFF3B30),
-    secondary = Color(0xFFB91C1C),
+    onPrimary = Color(0xFF1A0000),
+    primaryContainer = Color(0xFF4A0503),
+    onPrimaryContainer = Color(0xFFFFB4AB),
+    inversePrimary = Color(0xFF8A1F18),
+    secondary = Color(0xFFE05A50),
+    onSecondary = Color(0xFF1A0000),
+    secondaryContainer = Color(0xFF3A0A08),
+    onSecondaryContainer = Color(0xFFFFB4AB),
+    tertiary = Color(0xFFE05A50),
+    onTertiary = Color(0xFF1A0000),
+    tertiaryContainer = Color(0xFF3A0A08),
+    onTertiaryContainer = Color(0xFFFFDAD6),
     background = Color(0xFF050000),
-    surface = Color(0xFF140404),
     onBackground = Color(0xFFFF6B63),
-    onSurface = Color(0xFFFF6B63)
+    surface = Color(0xFF140404),
+    onSurface = Color(0xFFFF6B63),
+    surfaceVariant = Color(0xFF2A0A08),
+    onSurfaceVariant = Color(0xFFE8A09A),
+    surfaceTint = Color(0xFFFF3B30),
+    inverseSurface = Color(0xFF3A0A08),
+    inverseOnSurface = Color(0xFFFFDAD6),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF1A0000),
+    errorContainer = Color(0xFF4A0503),
+    onErrorContainer = Color(0xFFFFDAD6),
+    outline = Color(0xFF8A3A34),
+    outlineVariant = Color(0xFF5A1F1A),
+    scrim = Color(0xFF000000)
 )
 
 private val FieldLightColors = lightColorScheme(

@@ -12,8 +12,7 @@ import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.huntingdog.BuildConfig
 import com.huntingdog.core.ai.HoundToolRouter
@@ -37,7 +36,6 @@ import java.util.Locale
 @Composable
 fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
     var removal by remember { mutableStateOf<GgufModelSpec?>(null) }
-    val haptics = LocalHapticFeedback.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hound Mind & Soul", style = MaterialTheme.typography.titleLarge)
@@ -55,7 +53,7 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                     Text("Stored GGUF models (removal is always available)", style = MaterialTheme.typography.titleMedium)
                     state.models.forEach { spec ->
                         Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
-                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Remove ${spec.tier} model", onClick = { removal = spec }) { Text("Remove model") }
                     }
                 }
             } else {
@@ -66,14 +64,24 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                 OutlinedTextField(soul, { soul = it.take(65_536) }, label = { Text("soul.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(intent, { intent = it.take(65_536) }, label = { Text("intent.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
                 OutlinedTextField(memory, { memory = it.take(65_536) }, label = { Text("memory.md") }, modifier = Modifier.fillMaxWidth(), enabled = state.ready && !state.busy)
-                CyberdeckButton(enabled = state.ready && !state.busy, onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                CyberdeckButton(enabled = state.ready && !state.busy, onClickLabel = "Apply persona drafts", onClick = {
                     model.applyHoundPersona(PersonaStack(soul, intent, memory))
                 }) {
                     Text("Apply")
                 }
-                Text("Prefix: ${state.prefixTokens} tokens • ${if (state.shortened) "shortened" else "not shortened"}. " +
-                    "Rules mode counts exact UTF-8 byte tokens; a loaded native model must supply its own exact tokenizer.")
+                // HD-41: token accounting is a diagnostic, not a routine
+                // control; it is collapsed until asked for.
+                var tokenDetails by remember { mutableStateOf(false) }
+                CyberdeckButton(
+                    style = CyberdeckButtonStyle.Ghost,
+                    toggleState = if (tokenDetails) ToggleableState.On else ToggleableState.Off,
+                    onClickLabel = if (tokenDetails) "Hide token details" else "Show token details",
+                    onClick = { tokenDetails = !tokenDetails }
+                ) { Text(if (tokenDetails) "Hide token details" else "Token details") }
+                if (tokenDetails) {
+                    Text("Prefix: ${state.prefixTokens} tokens • ${if (state.shortened) "shortened" else "not shortened"}. " +
+                        "Rules mode counts exact UTF-8 byte tokens; a loaded native model must supply its own exact tokenizer.")
+                }
                 SharedModelFolderSection(model, state)
                 Text("Model import / download", style = MaterialTheme.typography.titleMedium)
                 Text("Obtain compatible Q4 weights and the expected SHA-256 independently from their publisher. Available storage must be at least twice the expected model size.")
@@ -108,12 +116,12 @@ fun HoundMindSoulSettings(model: FieldViewModel, state: HoundMindState) {
                     Text("${spec.tier} • ${spec.sizeBytes} bytes\nSHA-256: ${spec.sha256}")
                     if (state.loadedModel == spec.filename) {
                         Text("Loaded • GGUF native tokenizer")
-                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Unload model", onClick = { model.unloadHoundModel() }) { Text("Unload model") }
                     } else {
                         Text("Not loaded • Offline UTF-8 byte tokenizer")
-                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadHoundModel(spec) }) { Text("Load model") }
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Load ${spec.tier} model", onClick = { model.loadHoundModel(spec) }) { Text("Load model") }
                     }
-                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { removal = spec }) { Text("Remove model") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Remove ${spec.tier} model", onClick = { removal = spec }) { Text("Remove model") }
                 }
                 Text(state.message)
             }
@@ -195,13 +203,13 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                         status == SharedVerificationState.UNRECOGNIZED -> Text("Unrecognized file: listed only, never suggested or loaded.")
                         state.sharedLoadedModel == info.file -> {
                             Text("Loaded from the shared folder • GGUF native tokenizer")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.unloadHoundModel() }) { Text("Unload model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Unload shared model ${info.name}", onClick = { model.unloadHoundModel() }) { Text("Unload model") }
                         }
                         status == SharedVerificationState.FAILED -> {
                             Text("Failed verification — will not load")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { deleteTarget = info.file }) { Text("Delete file") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Delete failed file ${info.file}", onClick = { deleteTarget = info.file }) { Text("Delete file") }
                             if (SharedModelCatalog.entries.any { it.file.equals(info.file, ignoreCase = true) }) {
-                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && state.sharedDownload == null, onClick = { downloadTarget = SharedModelCatalog.entries.first { it.file.equals(info.file, ignoreCase = true) } }) { Text("Re-download") }
+                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy && state.sharedDownload == null, onClickLabel = "Re-download ${info.name}", onClick = { downloadTarget = SharedModelCatalog.entries.first { it.file.equals(info.file, ignoreCase = true) } }) { Text("Re-download") }
                             }
                         }
                         status == SharedVerificationState.INDEX_CATALOG_MISMATCH -> {
@@ -211,17 +219,17 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                         }
                         status == SharedVerificationState.VERIFIED -> {
                             Text("Verified • SHA-256 $shortSha…")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Load verified model ${info.name}", onClick = { model.loadSharedModel(info) }) { Text("Load model") }
                         }
                         status == SharedVerificationState.UNVERIFIED && info.file !in state.sharedUnconfirmedFiles -> {
                             // Known to a catalog/index (the loader verifies
                             // against that hash): load directly.
                             Text("Unverified • SHA-256 $shortSha…")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.loadSharedModel(info) }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Load unverified model ${info.name}", onClick = { model.loadSharedModel(info) }) { Text("Load model") }
                         }
                         status == SharedVerificationState.UNVERIFIED -> {
                             Text("Not verified • SHA-256 $shortSha…")
-                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { confirmLoad = info }) { Text("Load model") }
+                            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Confirm loading unverified model ${info.name}", onClick = { confirmLoad = info }) { Text("Load model") }
                         }
                         else -> {
                             Text("Load unavailable: this file could not be hashed, so it cannot be verified. Rescan to try again.")
@@ -230,7 +238,7 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
                     // Deletion guard (spec D13): the check runs first and
                     // decides the prompt — a live lease or a sole copy is
                     // never deleted silently.
-                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClickLabel = "Delete shared model ${info.file}", onClick = { model.requestSharedDeletion(info) }) { Text("Delete") }
                 }
             }
             state.sharedSuggestion?.let { suggestion ->
@@ -317,10 +325,22 @@ private fun SharedModelFolderSection(model: FieldViewModel, state: HoundMindStat
             val choice = choices[candidate.file.absolutePath]
             Text("${candidate.name} • ${formatSharedBytes(candidate.bytes)}${if (candidate.alreadyInSharedFolder) " • already in the shared folder" else ""}")
             Row {
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.MOVE }) {
+                CyberdeckButton(
+                    style = CyberdeckButtonStyle.Ghost,
+                    enabled = !state.busy,
+                    toggleState = if (choice == MigrationChoice.MOVE) ToggleableState.On else ToggleableState.Off,
+                    onClickLabel = "Choose move for ${candidate.name}",
+                    onClick = { choices[candidate.file.absolutePath] = MigrationChoice.MOVE }
+                ) {
                     Text(if (choice == MigrationChoice.MOVE) "✓ Move" else "Move")
                 }
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { choices[candidate.file.absolutePath] = MigrationChoice.SKIP }) {
+                CyberdeckButton(
+                    style = CyberdeckButtonStyle.Ghost,
+                    enabled = !state.busy,
+                    toggleState = if (choice == MigrationChoice.SKIP) ToggleableState.On else ToggleableState.Off,
+                    onClickLabel = "Choose skip for ${candidate.name}",
+                    onClick = { choices[candidate.file.absolutePath] = MigrationChoice.SKIP }
+                ) {
                     Text(if (choice == MigrationChoice.SKIP) "✓ Skip" else "Skip")
                 }
             }

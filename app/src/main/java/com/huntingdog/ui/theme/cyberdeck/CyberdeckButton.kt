@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -31,6 +32,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 // Cyberdeck theme pack (P1/P2): the one button component for the whole app.
@@ -42,6 +48,17 @@ import androidx.compose.ui.unit.dp
 /** Press scale: 3% shrink. Kept as a constant so tests can pin the range. */
 const val CYBERDECK_PRESS_SCALE: Float = 0.97f
 
+/**
+ * HD-35: every independent Cyberdeck control reserves at least 48 dp of
+ * LAYOUT space, whether or not its chrome or glyph is smaller. Compose can
+ * expand hit areas, so this is the contract the layout is built on rather
+ * than a visual accident.
+ */
+val CYBERDECK_MIN_TOUCH_SIZE: Dp = 48.dp
+
+/** Default accessibility role for Cyberdeck controls (HD-35). */
+val CYBERDECK_BUTTON_ROLE: Role = Role.Button
+
 enum class CyberdeckButtonStyle {
     /** Full chrome: border, inner line, top screws, gunmetal fill. */
     Primary,
@@ -51,6 +68,15 @@ enum class CyberdeckButtonStyle {
     Ghost
 }
 
+/**
+ * The shared text button.
+ *
+ * HD-35 contract: the layout is never smaller than [CYBERDECK_MIN_TOUCH_SIZE],
+ * the clickable exposes [role] (Button by default), and callers can supply a
+ * [toggleState] for on/off controls plus [onClickLabel] so TalkBack announces
+ * a meaningful action instead of a bare "button". Padding remains purely
+ * visual: it never decides the touch target.
+ */
 @Composable
 fun CyberdeckButton(
     onClick: () -> Unit,
@@ -58,6 +84,9 @@ fun CyberdeckButton(
     enabled: Boolean = true,
     style: CyberdeckButtonStyle = CyberdeckButtonStyle.Primary,
     pulse: Boolean = false,
+    role: Role = CYBERDECK_BUTTON_ROLE,
+    toggleState: ToggleableState? = null,
+    onClickLabel: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     val palette = LocalCyberdeckPalette.current
@@ -101,6 +130,12 @@ fun CyberdeckButton(
     val chamferPx = with(density) { chamfer.toPx() }
     Box(
         modifier
+            // HD-35: reserve the touch target in layout before any visual
+            // chrome is drawn; the chrome then fills the allocated space.
+            // defaultMinSize pushes the minimum constraints through the
+            // clickable below, so the hit area itself is 48 dp, not just the
+            // painted bounds.
+            .defaultMinSize(minWidth = CYBERDECK_MIN_TOUCH_SIZE, minHeight = CYBERDECK_MIN_TOUCH_SIZE)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -120,8 +155,13 @@ fun CyberdeckButton(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
+                role = role,
+                onClickLabel = onClickLabel,
                 onClick = onClick
             )
+            .semantics {
+                toggleState?.let { toggleableState = it }
+            }
     ) {
         Row(
             horizontalArrangement = Arrangement.Center,

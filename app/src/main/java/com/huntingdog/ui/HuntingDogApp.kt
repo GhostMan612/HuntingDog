@@ -3,6 +3,9 @@
 
 package com.huntingdog.ui
 
+import android.provider.Settings
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
@@ -16,7 +19,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,18 +30,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -76,14 +77,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -93,14 +97,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.huntingdog.BuildConfig
 import com.huntingdog.R
 import com.huntingdog.VerificationRequest
+import com.huntingdog.core.sensors.TrackRecordingService
 import com.huntingdog.data.atlas.AtlasRepository
+import com.huntingdog.data.atlas.PublicLand
+import com.huntingdog.data.atlas.ReferenceRegulation
+import com.huntingdog.data.atlas.ReferenceSearch
 import com.huntingdog.data.atlas.SurvivalCategories
+import com.huntingdog.data.atlas.SurvivalGuide
 import com.huntingdog.data.vault.AppLockMode
 import com.huntingdog.data.vault.AppLockUiState
 import com.huntingdog.data.vault.JournalEntry
@@ -120,8 +130,9 @@ import com.huntingdog.ui.ai.HoundMindSoulSettings
 import com.huntingdog.ui.billing.BillingUpgradeSection
 import com.huntingdog.ui.mesh.MeshSheet
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun sensorsActiveForTab(
     tab: String,
@@ -133,6 +144,105 @@ internal fun sensorsActiveForTab(
     // WO-013B (M2): the Settings drawer also activates sensors so opening it
     // from Atlas/Survival shows live telemetry instead of stale values.
     tab == "Map" || tab == "Vault" || meshSheetOpen || settingsDrawerOpen
+
+// HD-40: the two Vault collections, shown as segmented views.
+private const val VAULT_VIEW_PINS = "Saved pins"
+private const val VAULT_VIEW_JOURNAL = "Journal"
+
+/**
+ * HD-43: the branded launch screen holds for a short, fixed beat. The beat is
+ * skipped when the platform animation scale is off (reduced motion) and never
+ * repeats after an activity recreation because the completed flag is saved.
+ */
+internal fun launchHoldMillis(reduceMotion: Boolean): Long = if (reduceMotion) 0L else 1400L
+
+/** HD-43: crossfade length for the launch screen, honoring reduced motion. */
+internal fun launchFadeMillis(reduceMotion: Boolean): Int = if (reduceMotion) 0 else 400
+
+/** HD-43: only an incomplete launch waits, and never when motion is reduced. */
+internal fun shouldHoldLaunch(completed: Boolean, reduceMotion: Boolean): Boolean =
+    !completed && !reduceMotion
+
+/**
+ * HD-43: reduced motion follows the system animator duration scale. A missing
+ * or unreadable setting keeps the normal animation instead of failing.
+ */
+internal fun reduceMotionEnabled(context: android.content.Context): Boolean =
+    runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+
+/**
+ * HD-37: memory-only UI state that survives rotation but is never written to
+ * Android's saved-instance-state bundle. The private Vault drafts live here
+ * only until they are saved, explicitly discarded, or the app locks; per-tab
+ * list positions are not sensitive and simply keep each field screen where the
+ * user left it.
+ */
+class FieldMemory : ViewModel() {
+    var journalTitle by mutableStateOf("")
+    var journalBody by mutableStateOf("")
+    var pinTitle by mutableStateOf("")
+    var pinLat by mutableStateOf("")
+    var pinLon by mutableStateOf("")
+    var pinSecret by mutableStateOf(false)
+    var vaultSearch by mutableStateOf("")
+    var draftNotice by mutableStateOf<String?>(null)
+    // HD-39: categories seen this session. Memory only and never saved, but
+    // it keeps the Survival menu stable while search results change.
+    var survivalCategories by mutableStateOf<List<String>>(emptyList())
+
+    private val tabLists = mutableMapOf<String, LazyListState>()
+
+    val journalHasDraft: Boolean get() = journalTitle.isNotBlank() || journalBody.isNotBlank()
+    val pinHasDraft: Boolean get() = pinTitle.isNotBlank() || pinLat.isNotBlank() || pinLon.isNotBlank()
+    val hasDraft: Boolean get() = journalHasDraft || pinHasDraft
+
+    /** Non-sensitive scroll position, independent per tab. */
+    fun scrollState(tab: String): LazyListState = tabLists.getOrPut(tab) { LazyListState() }
+
+    fun noteSurvivalCategories(guides: List<SurvivalGuide>) {
+        val merged = (survivalCategories + guides.map { it.category }).distinct().sorted()
+        if (merged != survivalCategories) survivalCategories = merged
+    }
+
+    fun clearJournal() {
+        journalTitle = ""
+        journalBody = ""
+    }
+
+    fun clearPin() {
+        pinTitle = ""
+        pinLat = ""
+        pinLon = ""
+        pinSecret = false
+    }
+
+    /** Lock or decoy policy: private text must not linger in memory. */
+    fun purgeOnLock() {
+        if (hasDraft) draftNotice = "Unsaved Vault drafts were discarded when the app locked."
+        clearJournal()
+        clearPin()
+    }
+
+    fun discardJournal() {
+        clearJournal()
+        draftNotice = "Journal draft discarded."
+    }
+
+    fun discardPin() {
+        clearPin()
+        draftNotice = "Pin draft discarded."
+    }
+
+    fun dismissNotice() {
+        draftNotice = null
+    }
+}
 
 @Composable
 @OptIn(
@@ -146,24 +256,93 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     val telemetry by model.telemetry.collectAsStateWithLifecycle()
     val mind by model.mind.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("Map") }
-    // P6 layer 3: the animated launch screen shows once per process start,
-    // about 1.4s, then the app replaces it. Never indefinite.
-    var launching by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) { delay(1400); launching = false }
-    var meshSheet by remember { mutableStateOf(false) }
-    var settingsDrawerOpen by remember { mutableStateOf(false) }
-    var showGlobalSettings by remember { mutableStateOf(false) }
+    // HD-07: full-screen map hides the app bars; leaving the map restores them.
+    var mapFullScreen by rememberSaveable { mutableStateOf(false) }
+    // HD-27: the real recorder state, visible on every tab.
+    val trackRecording by TrackRecordingService.isRecording.collectAsStateWithLifecycle()
+    val trackRecordingPaused by TrackRecordingService.isPaused.collectAsStateWithLifecycle()
+    LaunchedEffect(tab) { if (tab != "Map") mapFullScreen = false }
+    val uiContext = LocalContext.current
+    // HD-43: the launch hold runs once and the completed flag is saved across
+    // activity recreation, so a rotation does not replay the branded delay.
+    // Reduced motion (the system animation scale is off) skips it entirely;
+    // otherwise the hold ends as soon as the offline reference is ready, and
+    // never lasts longer than the brand beat.
+    var launching by rememberSaveable { mutableStateOf(true) }
+    val reduceMotion = remember { reduceMotionEnabled(uiContext) }
+    val launchStartedAt = remember { SystemClock.elapsedRealtime() }
+    val waitedForLaunch = remember { launching }
+    LaunchedEffect(Unit) {
+        if (shouldHoldLaunch(launching, reduceMotion)) {
+            withTimeoutOrNull(launchHoldMillis(reduceMotion)) {
+                snapshotFlow { !state.referenceLoading }.first { it }
+            }
+        }
+        launching = false
+        if (BuildConfig.DEBUG && waitedForLaunch) {
+            Log.d(
+                "HuntingDogLaunch",
+                "launch screen ended after ${SystemClock.elapsedRealtime() - launchStartedAt} ms " +
+                    "(reduceMotion=$reduceMotion)"
+            )
+        }
+    }
+    var meshSheet by rememberSaveable { mutableStateOf(false) }
+    var settingsDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    var showGlobalSettings by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = mapFullScreen && !settingsDrawerOpen && !showGlobalSettings) { mapFullScreen = false }
     BackHandler(enabled = settingsDrawerOpen) { settingsDrawerOpen = false }
     BackHandler(enabled = showGlobalSettings) { showGlobalSettings = false }
-    var dnrUrl by remember { mutableStateOf<String?>(null) }
-    var survivalCategory by remember { mutableStateOf(SurvivalCategories.ALL) }
+    // HD-37: the browser URL is public reference text, not private draft
+    // state, so rotation can reopen the same page. Empty means closed.
+    var dnrUrl by rememberSaveable { mutableStateOf("") }
+    // HD-39: the category and expanded guides are non-sensitive and are
+    // restored after rotation, together with the search text.
+    var survivalCategory by rememberSaveable { mutableStateOf(SurvivalCategories.ALL) }
     var survivalMenuExpanded by remember { mutableStateOf(false) }
-    var expandedGuideIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val guideExpansionSaver = listSaver<Set<String>, String>(
+        save = { it.toList() },
+        restore = { it.toSet() }
+    )
+    var expandedGuideIds by rememberSaveable(stateSaver = guideExpansionSaver) {
+        mutableStateOf(emptySet<String>())
+    }
+    // HD-38: the Atlas search is ordinary (non-private) UI state.
+    var atlasSearch by rememberSaveable { mutableStateOf("") }
+    // HD-40: one segmented collection view instead of two long stacked lists.
+    var vaultView by rememberSaveable { mutableStateOf(VAULT_VIEW_PINS) }
+    var vaultAddOpen by rememberSaveable { mutableStateOf(false) }
+    var discardConfirm by rememberSaveable { mutableStateOf(false) }
     // HD-13: deletion asks first, naming the exact record. Cancel keeps the
     // surrounding list/edit context; nothing is removed on a failed write.
     var pendingJournalDelete by remember { mutableStateOf<JournalEntry?>(null) }
     var pendingPinDelete by remember { mutableStateOf<VaultPin?>(null) }
-    val uiContext = LocalContext.current
+    // HD-37: private drafts and per-tab scroll live in a ViewModel, so they
+    // survive rotation while staying out of saved-instance state. Locking the
+    // app purges the drafts.
+    val memory: FieldMemory = viewModel()
+    LaunchedEffect(lockState.mode) {
+        if (lockState.mode == AppLockMode.LOCKED || lockState.mode == AppLockMode.OBSCURED) {
+            memory.purgeOnLock()
+        }
+    }
+    // HD-36: focus returns to the Tune trigger when the drawer closes and
+    // moves into the drawer when it opens. No request is made on first
+    // composition, and none while the lock screen replaces the content.
+    val tuneFocus = remember { FocusRequester() }
+    val drawerFocus = remember { FocusRequester() }
+    var drawerWasOpen by remember { mutableStateOf(false) }
+    val contentVisible = lockState.mode == AppLockMode.DISABLED || lockState.mode == AppLockMode.UNLOCKED
+    LaunchedEffect(settingsDrawerOpen, showGlobalSettings, contentVisible) {
+        if (!contentVisible) return@LaunchedEffect
+        if (settingsDrawerOpen) {
+            drawerWasOpen = true
+            drawerFocus.requestFocus()
+        } else if (drawerWasOpen) {
+            drawerWasOpen = false
+            if (!showGlobalSettings) tuneFocus.requestFocus()
+        }
+    }
     val initialUiSettings = remember { UiPreferences.load(uiContext.applicationContext.noBackupFilesDir) }
     var dark by rememberSaveable { mutableStateOf(initialUiSettings.darkTheme) }
     var redLight by rememberSaveable { mutableStateOf(initialUiSettings.redLight) }
@@ -181,7 +360,17 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         }
     }
     LaunchedEffect(verification) {
-        verification?.let { tab = it.tab; redLight = it.night }
+        verification?.let {
+            redLight = it.night
+            if (it.tab == "Settings") {
+                // HD-26: /settings must open the real global settings
+                // hierarchy, not just switch the banner string.
+                showGlobalSettings = true
+            } else {
+                showGlobalSettings = false
+                tab = it.tab
+            }
+        }
     }
     val owner = LocalLifecycleOwner.current
     // Plan A (A-P2-12): mesh + Hound foreground follow the app lifecycle ONLY.
@@ -233,13 +422,15 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         }
     }
     var search by rememberSaveable { mutableStateOf("") }
-    // Private drafts must not enter Android's unencrypted saved-instance-state Bundle.
-    var entryTitle by remember { mutableStateOf("") }
-    var entryBody by remember { mutableStateOf("") }
-    var pinTitle by remember { mutableStateOf("") }
-    var lat by remember { mutableStateOf("") }
-    var lon by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf(false) }
+    // HD-39: the query is restored after process death while the model's guide
+    // list is not, so re-apply it once to keep text and results in sync. This is
+    // a no-op when the ViewModel already holds the filtered list.
+    LaunchedEffect(Unit) {
+        if (search.isNotBlank()) model.searchSurvival(search)
+    }
+    // HD-39: keep every category seen this session so the menu cannot shrink
+    // under an active search.
+    LaunchedEffect(state.guides) { memory.noteSurvivalCategories(state.guides) }
     val bannerTopPadding = androidx.compose.foundation.layout.WindowInsets
         .statusBars.asPaddingValues().calculateTopPadding()
     val tabs = listOf(
@@ -260,7 +451,11 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             onBiometric = { model.unlockAppLockWithBiometric() }
         )
         AppLockMode.OBSCURED -> DecoyScreen(onLock = { model.relockFromDecoy() })
-        else -> Crossfade(targetState = launching, animationSpec = tween(400), label = "launch-fade") { isLaunching ->
+        else -> Crossfade(
+            targetState = launching,
+            animationSpec = tween(launchFadeMillis(reduceMotion)),
+            label = "launch-fade"
+        ) { isLaunching ->
         if (isLaunching) {
           LaunchScreen(Modifier.fillMaxSize())
         } else if (showGlobalSettings) {
@@ -285,18 +480,28 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         Scaffold(modifier = Modifier.semantics {
             if (BuildConfig.DEBUG) contentDescription = "HuntingDog verify tab=${tab.lowercase()} night=${if (redLight) 1 else 0}"
         }, topBar = {
-            // Unified banner lives in the topBar slot so Scaffold applies the
-            // status-bar inset correctly (content-drawn banners sit under the
-            // status bar and their tap targets miss). No separate strip.
-            AppBanner(
-                tab = tab,
-                night = redLight,
-                onOpenGlobalSettings = { showGlobalSettings = true },
-                onOpenDrawer = { settingsDrawerOpen = true },
-                topPadding = bannerTopPadding
-            )
+            Column {
+                // Unified banner lives in the topBar slot so Scaffold applies the
+                // status-bar inset correctly (content-drawn banners sit under the
+                // status bar and their tap targets miss). No separate strip.
+                if (!mapFullScreen) AppBanner(
+                    tab = tab,
+                    night = redLight,
+                    onOpenGlobalSettings = { showGlobalSettings = true },
+                    onOpenDrawer = { settingsDrawerOpen = true },
+                    topPadding = bannerTopPadding,
+                    tuneModifier = Modifier.focusRequester(tuneFocus)
+                )
+                // HD-27: recorder state and Stop stay reachable without the
+                // dashboard, on every tab.
+                RecordingBanner(
+                    recording = trackRecording,
+                    paused = trackRecordingPaused,
+                    onStop = { TrackRecordingService.stopRecording(uiContext) }
+                )
+            }
         }, bottomBar = {
-            ShortNavigationBar {
+            if (!mapFullScreen) ShortNavigationBar {
                 tabs.forEach { (label, icons) ->
                     val selected = tab == label
                     ShortNavigationBarItem(
@@ -313,70 +518,124 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
         }) { padding ->
             if (tab == "Map") MapScreen(
                 state, model, redLight, telemetry, Modifier.padding(padding),
-                activityId = activityId
+                activityId = activityId,
+                fullScreen = mapFullScreen,
+                onToggleFullScreen = { mapFullScreen = !mapFullScreen }
             )
             else Column(Modifier.fillMaxSize().padding(padding)) {
                 LazyColumn(
+                    state = memory.scrollState(tab),
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                 state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 when (tab) {
                     "Atlas" -> {
-                        item { Text("Minnesota reference seed — not harvest clearance. Applicability dates below are unverified seed metadata.") }
+                        item { Text("Minnesota reference seed — not harvest clearance. Applicability dates are unverified seed metadata.") }
+                        item {
+                            OutlinedTextField(
+                                value = atlasSearch,
+                                onValueChange = { atlasSearch = it },
+                                label = { Text("Search regulations and public lands") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    if (atlasSearch.isNotEmpty()) {
+                                        IconButton(onClick = { atlasSearch = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear Atlas search")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         if (state.referenceLoading) item { LoadingRadar() }
                         state.referenceError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-                        if (!state.referenceLoading && state.referenceError == null && state.regulations.isEmpty()) {
-                            item { Text("No regulations in this pack. Verify with MN DNR.") }
-                        }
-                        items(state.regulations, key = { it.id }) { regulation ->
-                            FieldCard {
-                                Text(regulation.title, style = MaterialTheme.typography.titleMedium)
-                                Text(regulation.statusLabel, color = MaterialTheme.colorScheme.error)
-                                Text("Scope: ${regulation.scope}")
-                                Text("Effective range (unverified): ${regulation.effectiveFrom} – ${regulation.effectiveTo}")
-                                Text("Review status: ${regulation.verificationStatus}")
-                                Text(regulation.limits)
-                                Text(regulation.notes)
-                                Text("Source: ${regulation.sourceUrl}", style = MaterialTheme.typography.bodySmall)
-                                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { dnrUrl = regulation.sourceUrl }) { Text("View official source") }
+                        if (!state.referenceLoading && state.referenceError == null) {
+                            val visibleRegulations = ReferenceSearch.regulations(state.regulations, atlasSearch)
+                            val visibleLands = ReferenceSearch.lands(state.lands, atlasSearch)
+                            if (visibleRegulations.isEmpty() && visibleLands.isEmpty()) {
+                                item {
+                                    Text(
+                                        if (atlasSearch.isBlank()) "No regulations in this pack. Verify with MN DNR."
+                                        else "No matches for \"$atlasSearch\" in this offline pack."
+                                    )
+                                }
                             }
-                        }
-                        item { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }) { Text("MN DNR LakeFinder (online)") } }
-                        item { Text("Public lands • verify access and closures", style = MaterialTheme.typography.titleLarge) }
-                        items(state.lands, key = { it.id }) { land ->
-                            FieldCard { Text(land.name); Text(land.agency); Text(land.notes) }
+                            if (visibleRegulations.isNotEmpty()) {
+                                item { ReferenceSectionHeader("Regulations", visibleRegulations.size) }
+                                items(visibleRegulations, key = { it.id }) { regulation ->
+                                    AtlasRegulationCard(regulation) { dnrUrl = regulation.sourceUrl }
+                                }
+                            }
+                            item {
+                                CyberdeckButton(
+                                    style = CyberdeckButtonStyle.Ghost,
+                                    onClick = { dnrUrl = AtlasRepository.LAKEFINDER_URL }
+                                ) { Text("MN DNR LakeFinder (online)") }
+                            }
+                            if (visibleLands.isNotEmpty()) {
+                                item { ReferenceSectionHeader("Public lands", visibleLands.size) }
+                                items(visibleLands, key = { it.id }) { land -> AtlasLandCard(land) }
+                            }
                         }
                     }
                     "Survival" -> {
                         item { Text("Offline reference only. Seek emergency help when available; this seed is not medical advice.") }
                         item { OutlinedTextField(
                             value = search, onValueChange = { search = it; model.searchSurvival(it) },
-                            label = { Text("Search survival guides") }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Search survival guides") },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (search.isNotEmpty()) {
+                                    IconButton(onClick = { search = ""; model.searchSurvival("") }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear survival search")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                             enabled = !state.referenceLoading && state.referenceError == null
                         ) }
                         item {
                             Box {
-                                OutlinedTextField(
-                                    value = survivalCategory,
-                                    onValueChange = {},
-                                    readOnly = true,
-                                    label = { Text("Category") },
-                                    trailingIcon = {
-                                        IconButton(onClick = { survivalMenuExpanded = true }) {
-                                            Icon(
-                                                Icons.Default.KeyboardArrowDown,
-                                                contentDescription = "Choose survival category"
-                                            )
+                                // HD-39: the whole row opens the menu, not only
+                                // the arrow, and a retained category can always
+                                // be cleared from here.
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "Choose survival category"
+                                    ) { survivalMenuExpanded = true }
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Category", style = MaterialTheme.typography.labelMedium)
+                                            Text(survivalCategory, style = MaterialTheme.typography.bodyLarge)
                                         }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                        if (survivalCategory != SurvivalCategories.ALL) {
+                                            IconButton(onClick = { survivalCategory = SurvivalCategories.ALL }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear survival category")
+                                            }
+                                        }
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                                    }
+                                }
                                 DropdownMenu(
                                     expanded = survivalMenuExpanded,
                                     onDismissRequest = { survivalMenuExpanded = false }
                                 ) {
-                                    SurvivalCategories.options(state.guides).forEach { option ->
+                                    // HD-39: the retained category stays in the
+                                    // menu even when the current results no
+                                    // longer contain it; categories seen this
+                                    // session stay listed too.
+                                    SurvivalCategories.menu(
+                                        memory.survivalCategories + state.guides.map { it.category },
+                                        survivalCategory
+                                    ).forEach { option ->
                                         DropdownMenuItem(
                                             text = { Text(option) },
                                             onClick = {
@@ -388,6 +647,20 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                                 }
                             }
                         }
+                        if (search.isNotBlank() || survivalCategory != SurvivalCategories.ALL) {
+                            item {
+                                // HD-39: one tap clears both filters and returns
+                                // the full 14-guide list.
+                                CyberdeckButton(
+                                    style = CyberdeckButtonStyle.Ghost,
+                                    onClick = {
+                                        search = ""
+                                        survivalCategory = SurvivalCategories.ALL
+                                        model.searchSurvival("")
+                                    }
+                                ) { Text("Clear search and category") }
+                            }
+                        }
                         if (state.referenceLoading) item { CircularProgressIndicator() }
                         state.referenceError?.let { item { Text(it) } }
                         val visibleGuides = SurvivalCategories.filter(state.guides, survivalCategory)
@@ -395,104 +668,146 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             item { Text("No matching guides.") }
                         }
                         items(visibleGuides, key = { it.id }) { guide ->
-                            val expanded = guide.id in expandedGuideIds
-                            FieldCard {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(guide.title, style = MaterialTheme.typography.titleMedium)
-                                        Text(guide.category, style = MaterialTheme.typography.bodySmall)
+                            SurvivalGuideCard(
+                                guide = guide,
+                                expanded = guide.id in expandedGuideIds,
+                                onToggle = {
+                                    expandedGuideIds = if (guide.id in expandedGuideIds) {
+                                        expandedGuideIds - guide.id
+                                    } else {
+                                        expandedGuideIds + guide.id
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Text(
-                                            "Priority ${guide.priorityLevel}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                    CyberdeckIconButton(
-                                        onClick = {
-                                            expandedGuideIds = if (expanded) {
-                                                expandedGuideIds - guide.id
-                                            } else {
-                                                expandedGuideIds + guide.id
-                                            }
-                                        },
-                                        icon = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                        contentDescription = if (expanded) "Collapse guide" else "Expand guide"
-                                    )
                                 }
-                                if (expanded) {
-                                    guide.steps.split("\n").filter { it.isNotBlank() }.forEach { step ->
-                                        Text(step, style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    Text(guide.warnings, color = MaterialTheme.colorScheme.error)
-                                }
-                            }
+                            )
                         }
                     }
                     "Vault" -> {
                         item { Text("Private encrypted vault. Secret fishing spots are never mesh-exportable.") }
-                        item { VaultTransferSection(model) }
                         item {
-                            CyberdeckButton(onClick = { meshSheet = true }) { Text("Open Sovereign Mantle Mesh") }
+                            // HD-40: the Mesh entry stays visible and says
+                            // what travels over it.
+                            CyberdeckButton(onClick = { meshSheet = true }) {
+                                Text("Sovereign Mantle Mesh • encrypted peer sync")
+                            }
+                        }
+                        item {
+                            // HD-40: transfer is a migration job, not the
+                            // first thing every visit needs; it starts folded.
+                            SettingsFold(
+                                "Encrypted transfer",
+                                "Back up or move the vault (.hdvault) • collapsed by default"
+                            ) {
+                                VaultTransferSection(model)
+                            }
                         }
                         if (state.vaultLoading) item { LoadingRadar() }
                         state.vaultError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                         if (!state.vaultLoading && state.vaultError == null) {
-                            item {
-                                FieldCard {
-                                    Text("New journal entry", style = MaterialTheme.typography.titleMedium)
-                                    OutlinedTextField(entryTitle, { entryTitle = it }, label = { Text("Journal title") })
-                                    OutlinedTextField(entryBody, { entryBody = it }, label = { Text("Journal notes") })
-                                    CyberdeckButton(
-                                        enabled = entryTitle.isNotBlank() && entryBody.isNotBlank(),
-                                        onClick = { model.addJournal(entryTitle, entryBody) { entryTitle = ""; entryBody = "" } }
-                                    ) { Text("Save journal entry") }
-                                }
-                            }
-                            if (state.journal.isEmpty()) item { Text("No journal entries yet.") }
-                            items(state.journal, key = { "journal-${it.id}" }) { entry ->
-                                FieldCard {
-                                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
-                                    Text(entry.body)
-                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingJournalDelete = entry }) { Text("Delete entry") }
-                                }
-                            }
-                            item {
-                                FieldCard {
-                                    Text("New private pin", style = MaterialTheme.typography.titleMedium)
-                                    OutlinedTextField(pinTitle, { pinTitle = it }, label = { Text("Pin title") })
-                                    OutlinedTextField(lat, { lat = it }, label = { Text("Latitude") })
-                                    OutlinedTextField(lon, { lon = it }, label = { Text("Longitude") })
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Secret fishing spot")
-                                        Switch(secret, { secret = it })
-                                    }
-                                    CyberdeckButton(
-                                        enabled = pinTitle.isNotBlank() && lat.isNotBlank() && lon.isNotBlank(),
-                                        onClick = { model.addPin(pinTitle, lat, lon, secret) { pinTitle = ""; lat = ""; lon = ""; secret = false } }
-                                    ) { Text("Save private pin") }
-                                }
-                            }
-                            if (state.pins.isEmpty()) item { Text("No private pins yet.") }
-                            items(state.pins, key = { "pin-${it.id}" }) { pin ->
-                                FieldCard {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Image(
-                                            painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
-                                            contentDescription = pin.type.name,
-                                            modifier = Modifier.size(28.dp)
+                            memory.draftNotice?.let { notice ->
+                                item {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            notice,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        Column {
-                                            Text(pin.title, style = MaterialTheme.typography.titleMedium)
-                                            Text("${pin.type} • ${pin.visibility}")
-                                            Text("${pin.lat}, ${pin.lon}")
-                                        }
+                                        CyberdeckButton(
+                                            style = CyberdeckButtonStyle.Ghost,
+                                            onClick = { memory.dismissNotice() }
+                                        ) { Text("Dismiss") }
                                     }
-                                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingPinDelete = pin }) { Text("Delete pin") }
+                                }
+                            }
+                            item {
+                                // HD-40: two collections as segmented views
+                                // with counts instead of one long stack.
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = vaultView == VAULT_VIEW_PINS,
+                                        onClick = { vaultView = VAULT_VIEW_PINS },
+                                        label = { Text("Saved pins (${state.pins.size})") }
+                                    )
+                                    FilterChip(
+                                        selected = vaultView == VAULT_VIEW_JOURNAL,
+                                        onClick = { vaultView = VAULT_VIEW_JOURNAL },
+                                        label = { Text("Journal (${state.journal.size})") }
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = memory.vaultSearch,
+                                        onValueChange = { memory.vaultSearch = it },
+                                        label = { Text(if (vaultView == VAULT_VIEW_PINS) "Search saved pins" else "Search journal") },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            if (memory.vaultSearch.isNotEmpty()) {
+                                                IconButton(onClick = { memory.vaultSearch = "" }) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Clear Vault search")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    // HD-40: exactly one Add action, scoped to
+                                    // the collection currently in view.
+                                    CyberdeckButton(onClick = {
+                                        memory.dismissNotice()
+                                        vaultAddOpen = true
+                                    }) { Text("Add") }
+                                }
+                            }
+                            if (vaultView == VAULT_VIEW_PINS) {
+                                val visiblePins = state.pins.filter {
+                                    ReferenceSearch.matches(memory.vaultSearch, it.title, it.type.name, it.visibility.name)
+                                }
+                                if (visiblePins.isEmpty()) {
+                                    item {
+                                        Text(
+                                            if (state.pins.isEmpty()) "No private pins yet."
+                                            else "No saved pins match \"${memory.vaultSearch}\"."
+                                        )
+                                    }
+                                }
+                                items(visiblePins, key = { "pin-${it.id}" }) { pin ->
+                                    FieldCard {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Image(
+                                                painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
+                                                contentDescription = pin.type.name,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Column {
+                                                Text(pin.title, style = MaterialTheme.typography.titleMedium)
+                                                Text("${pin.type} • ${pin.visibility}")
+                                                Text("${pin.lat}, ${pin.lon}")
+                                            }
+                                        }
+                                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingPinDelete = pin }) { Text("Delete pin") }
+                                    }
+                                }
+                            } else {
+                                val visibleJournal = state.journal.filter {
+                                    ReferenceSearch.matches(memory.vaultSearch, it.title, it.body)
+                                }
+                                if (visibleJournal.isEmpty()) {
+                                    item {
+                                        Text(
+                                            if (state.journal.isEmpty()) "No journal entries yet."
+                                            else "No journal entries match \"${memory.vaultSearch}\"."
+                                        )
+                                    }
+                                }
+                                items(visibleJournal, key = { "journal-${it.id}" }) { entry ->
+                                    FieldCard {
+                                        Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                                        Text(entry.body)
+                                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingJournalDelete = entry }) { Text("Delete entry") }
+                                    }
                                 }
                             }
                         }
@@ -501,6 +816,119 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                 item { Text("", modifier = Modifier.padding(bottom = 8.dp)) }
                 }
             }
+        }
+        if (vaultAddOpen && discardConfirm) {
+            // HD-37: destructive discard is named before it happens.
+            val pinDraft = vaultView == VAULT_VIEW_PINS
+            val draftName = (if (pinDraft) memory.pinTitle else memory.journalTitle).ifBlank { "Untitled" }
+            AlertDialog(
+                onDismissRequest = { discardConfirm = false },
+                title = { Text("Discard draft?") },
+                text = {
+                    Text("\"$draftName\" and the rest of this draft will be lost. Saved Vault records are not affected.")
+                },
+                confirmButton = {
+                    CyberdeckButton(
+                        style = CyberdeckButtonStyle.Ghost,
+                        onClick = {
+                            if (pinDraft) memory.discardPin() else memory.discardJournal()
+                            discardConfirm = false
+                            vaultAddOpen = false
+                        }
+                    ) { Text("Discard") }
+                },
+                dismissButton = {
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { discardConfirm = false }) {
+                        Text("Keep editing")
+                    }
+                }
+            )
+        } else if (vaultAddOpen) {
+            // HD-37/HD-40: one Add action, scoped to the visible collection.
+            // The text lives in FieldMemory, so rotation keeps it but a lock or
+            // an explicit Discard clears it.
+            val addingPin = vaultView == VAULT_VIEW_PINS
+            AlertDialog(
+                onDismissRequest = { vaultAddOpen = false },
+                title = { Text(if (addingPin) "New private pin" else "New journal entry") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (addingPin) {
+                            OutlinedTextField(
+                                value = memory.pinTitle,
+                                onValueChange = { memory.pinTitle = it },
+                                label = { Text("Pin title") }
+                            )
+                            OutlinedTextField(
+                                value = memory.pinLat,
+                                onValueChange = { memory.pinLat = it },
+                                label = { Text("Latitude") }
+                            )
+                            OutlinedTextField(
+                                value = memory.pinLon,
+                                onValueChange = { memory.pinLon = it },
+                                label = { Text("Longitude") }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Secret fishing spot")
+                                Switch(memory.pinSecret, { memory.pinSecret = it })
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = memory.journalTitle,
+                                onValueChange = { memory.journalTitle = it },
+                                label = { Text("Journal title") }
+                            )
+                            OutlinedTextField(
+                                value = memory.journalBody,
+                                onValueChange = { memory.journalBody = it },
+                                label = { Text("Journal notes") }
+                            )
+                        }
+                        Text(
+                            "Drafts stay in memory only: they survive rotation, but a lock discards them.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        state.actionError?.let { error ->
+                            Text(error, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = {
+                    CyberdeckButton(
+                        enabled = if (addingPin) {
+                            memory.pinTitle.isNotBlank() && memory.pinLat.isNotBlank() && memory.pinLon.isNotBlank()
+                        } else {
+                            memory.journalTitle.isNotBlank() && memory.journalBody.isNotBlank()
+                        },
+                        onClick = {
+                            if (addingPin) {
+                                model.addPin(memory.pinTitle, memory.pinLat, memory.pinLon, memory.pinSecret) {
+                                    memory.clearPin()
+                                    vaultAddOpen = false
+                                }
+                            } else {
+                                model.addJournal(memory.journalTitle, memory.journalBody) {
+                                    memory.clearJournal()
+                                    vaultAddOpen = false
+                                }
+                            }
+                        }
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CyberdeckButton(
+                            style = CyberdeckButtonStyle.Ghost,
+                            onClick = { discardConfirm = true }
+                        ) { Text("Discard") }
+                        CyberdeckButton(
+                            style = CyberdeckButtonStyle.Ghost,
+                            onClick = { vaultAddOpen = false }
+                        ) { Text("Keep draft") }
+                    }
+                }
+            )
         }
         pendingJournalDelete?.let { entry ->
             // Close only after the entry actually leaves the vault; a failed
@@ -551,28 +979,10 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             )
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
-        dnrUrl?.let { url -> DnrMiniBrowserScreen(url) { dnrUrl = null } }
-        if (tab != "Map" && !settingsDrawerOpen) {
-            // Swipe-zone fix (P4, carried over from #35's logo case): the
-            // zone is on the RIGHT edge now (WO-014's drawer slides in
-            // from the right), and it used to run the full height — which
-            // put it over the Tune button's right 14dp at the top of the
-            // 52dp banner. The zone starts 96dp below the top instead:
-            // 96dp clears the status bar + the 52dp banner with margin,
-            // so the Tune button is the tap target up there and the swipe
-            // is for the content area below it. (The Map tab has no swipe
-            // zone under WO-014 — its drawer opens via Tune only — so
-            // there is nothing to offset there.)
-            Box(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(24.dp)
-                    .offset(y = 96.dp)
-                    .pointerInput(tab) {
-                        detectHorizontalDragGestures { _, amount ->
-                            if (amount < -40f) settingsDrawerOpen = true
-                        }
-                    }
-            )
-        }
+        if (dnrUrl.isNotEmpty()) DnrMiniBrowserScreen(dnrUrl) { dnrUrl = "" }
+        // HD-36: no edge-swipe strip. The drawer opens from the visible Tune
+        // action and closes with its Close button, the scrim, or Back, so it
+        // cannot compete with the system gesture edges or list scrolling.
         AnimatedVisibility(
             visible = settingsDrawerOpen,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
@@ -591,11 +1001,6 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(320.dp)
-                        .pointerInput(settingsDrawerOpen) {
-                            detectHorizontalDragGestures { _, amount ->
-                                if (amount > 60f) settingsDrawerOpen = false
-                            }
-                        }
                 ) {
                     TuneDrawer(
                         tab = tab,
@@ -620,7 +1025,8 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             settingsDrawerOpen = false
                             showGlobalSettings = true
                         },
-                        onClose = { settingsDrawerOpen = false }
+                        onClose = { settingsDrawerOpen = false },
+                        closeModifier = Modifier.focusRequester(drawerFocus)
                     )
                 }
             }
@@ -680,7 +1086,8 @@ private fun TuneDrawer(
     onExpandedGuidesChange: (Set<String>) -> Unit,
     onOpenAtlasSource: () -> Unit,
     onOpenGlobalSettings: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    closeModifier: Modifier = Modifier
 ) {
     Column(
         Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
@@ -705,6 +1112,7 @@ private fun TuneDrawer(
             Spacer(Modifier.weight(1f))
             CyberdeckIconButton(
                 onClick = onClose,
+                modifier = closeModifier,
                 icon = Icons.Default.Close,
                 contentDescription = "Close Settings"
             )
@@ -789,7 +1197,7 @@ private fun TuneDrawer(
                     HoundMindSoulSettings(model, mind)
                 }
                 TuneSectionId.DIAGNOSTICS -> SettingsFold("Diagnostics", "GNSS, compass, pressure and moon") {
-                    Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.")
+                    Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. The track recorder keeps the location listener while recording in the background (foreground service); coarse network fixes are used only when fine location is not granted.")
                     Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.")
                     telemetry.solunar?.let { solar ->
                         Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
@@ -889,7 +1297,10 @@ internal fun AppBanner(
     onOpenGlobalSettings: () -> Unit,
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier,
-    topPadding: androidx.compose.ui.unit.Dp = 0.dp
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    // HD-36: the Tune trigger owns the FocusRequester that gets focus back
+    // when the drawer closes.
+    tuneModifier: Modifier = Modifier
 ) {
     val drawableRes = when (tab) {
         "Atlas" -> R.drawable.bg_fishing_bathymetry
@@ -940,6 +1351,7 @@ internal fun AppBanner(
             )
             CyberdeckIconButton(
                 onClick = onOpenDrawer,
+                modifier = tuneModifier,
                 icon = Icons.Rounded.Tune,
                 contentDescription = "Open Settings"
             )
@@ -967,7 +1379,17 @@ private fun GlobalSettingsScreen(
     lockState: AppLockUiState,
     onBack: () -> Unit
 ) {
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(
+        Modifier.fillMaxSize().semantics {
+            // HD-26: the /settings verification deep link lands on this real
+            // hierarchy, and the physical QA harness reads the same state
+            // string here that it reads on the tab screens.
+            if (BuildConfig.DEBUG) {
+                contentDescription = "HuntingDog verify tab=settings night=${if (redLight) 1 else 0}"
+            }
+        },
+        color = MaterialTheme.colorScheme.background
+    ) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1057,5 +1479,132 @@ private fun FieldCard(content: @Composable () -> Unit) {
     // P3: section frames share the cyberdeck shape + chrome.
     BrassFrame(modifier = Modifier.fillMaxWidth()) {
         content()
+    }
+}
+
+// HD-38: the Atlas is a browsable reference, not a wall of raw metadata.
+// Every card leads with what it covers and how far it can be trusted; source
+// links stay one tap away; dates, notes and URLs move behind Details.
+
+@Composable
+private fun ReferenceSectionHeader(title: String, count: Int) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "$title ($count)",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AtlasRegulationCard(regulation: ReferenceRegulation, onOpenSource: () -> Unit) {
+    var details by rememberSaveable(regulation.id) { mutableStateOf(false) }
+    FieldCard {
+        Text(regulation.title, style = MaterialTheme.typography.titleMedium)
+        Text(regulation.statusLabel, color = MaterialTheme.colorScheme.error)
+        Text("Jurisdiction: ${regulation.scope}")
+        Text(regulation.limits)
+        Text(
+            "Review status: ${regulation.verificationStatus} • Limitations apply",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenSource) {
+                Text("Official source")
+            }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { details = !details }) {
+                Text(if (details) "Hide details" else "Details")
+            }
+        }
+        if (details) {
+            Text("Effective range (unverified): ${regulation.effectiveFrom} – ${regulation.effectiveTo}")
+            Text("Notes: ${regulation.notes}")
+            Text(
+                "Raw source: ${regulation.sourceUrl}",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun AtlasLandCard(land: PublicLand) {
+    var details by rememberSaveable(land.id) { mutableStateOf(false) }
+    FieldCard {
+        Text(land.name, style = MaterialTheme.typography.titleMedium)
+        Text("Agency: ${land.agency}")
+        Text("Verify access and closures before you go.", style = MaterialTheme.typography.bodySmall)
+        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { details = !details }) {
+            Text(if (details) "Hide details" else "Details")
+        }
+        if (details) {
+            Text(land.notes)
+            Text(
+                "Center: ${land.centerLat}, ${land.centerLon}",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun SurvivalGuideCard(guide: SurvivalGuide, expanded: Boolean, onToggle: () -> Unit) {
+    FieldCard {
+        // HD-39: the whole row is the expander; the icon repeats the same
+        // action with a guide-specific label for TalkBack and switch access.
+        Column(
+            Modifier.fillMaxWidth().clickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "Collapse ${guide.title}" else "Expand ${guide.title}"
+            ) { onToggle() }
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(guide.title, style = MaterialTheme.typography.titleMedium)
+                    Text(guide.category, style = MaterialTheme.typography.bodySmall)
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        "Priority ${guide.priorityLevel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                CyberdeckIconButton(
+                    onClick = onToggle,
+                    icon = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse guide: ${guide.title}" else "Expand guide: ${guide.title}"
+                )
+            }
+            if (expanded) {
+                guide.steps.split("\n").filter { it.isNotBlank() }.forEach { step ->
+                    Text(step, style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(guide.warnings, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+/** HD-27: recorder state and stop control, independent of any tab's dashboard. */
+@Composable
+private fun RecordingBanner(recording: Boolean, paused: Boolean, onStop: () -> Unit) {
+    if (!recording) return
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            if (paused) "Track recording paused" else "Recording track",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f)
+        )
+        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onStop) { Text("Stop") }
     }
 }

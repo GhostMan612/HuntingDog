@@ -123,23 +123,73 @@ data class DashboardLayout(
 
     companion object {
         /**
-         * The shipped default: a 2-column top overlay. Live sensor cells
-         * populate immediately; track cells read "—" until a recording is
-         * wired in (follow-up), which is honest rather than invented.
+         * The shipped default: a 2-column top overlay of live sensor cells
+         * only. HD-07: track-accumulated cells (distance, duration, speeds,
+         * elevation) are hidden until the recorder feed is wired in - they
+         * always read "—" and the scope switch changed nothing. Use
+         * [withTrackScopes] once that feed exists.
          */
-        fun default(): DashboardLayout = DashboardLayout(
+        fun default(): DashboardLayout = liveOnly()
+
+        /**
+         * HD-07: live, scope-independent cells only. Every value resolves
+         * from the current telemetry snapshot, so nothing here is a scope
+         * the user can switch without a data source behind it.
+         */
+        fun liveOnly(): DashboardLayout = DashboardLayout(
             columns = 2,
             placement = DashboardPlacement.TOP,
             cells = listOf(
                 DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.HEADING),
                 DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.PRESSURE),
+                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.LIGHT_WINDOW),
+                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.GNSS_STATE),
+                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.MOON_PHASE),
+                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.SATELLITES)
+            )
+        )
+
+        /**
+         * The layout to restore when the recorder feed lands: live cells plus
+         * whole-track and lap accumulations.
+         */
+        fun withTrackScopes(): DashboardLayout = DashboardLayout(
+            columns = 2,
+            placement = DashboardPlacement.TOP,
+            cells = liveOnly().cells + listOf(
                 DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.DISTANCE),
                 DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.DURATION),
-                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.LIGHT_WINDOW),
-                DashboardCell(kind = DashboardItemKind.BASIC, sourceId = DashboardSourceId.GNSS_STATE)
+                DashboardCell(
+                    kind = DashboardItemKind.BASIC,
+                    sourceId = DashboardSourceId.MAX_SPEED,
+                    scope = DashboardScope.LAP
+                )
             )
         )
     }
+}
+
+/** HD-07: true when any cell accumulates over the track or a lap instead of a live sensor. */
+fun DashboardLayout.hasTrackScopes(): Boolean = cells.any { it.sourceId.supportsLap }
+
+/**
+ * HD-07: a scope is only offered once its data source is wired in. The map
+ * keeps the scope selector hidden while both feeds are null instead of
+ * showing chips that can never change a value.
+ */
+object DashboardScopePolicy {
+    fun wiredScopes(track: DashboardTrackData?, lap: DashboardTrackData?): List<DashboardScope> {
+        val scopes = mutableListOf<DashboardScope>()
+        if (track != null) scopes += DashboardScope.WHOLE_TRACK
+        if (lap != null) scopes += DashboardScope.LAP
+        return scopes
+    }
+
+    fun isWired(scope: DashboardScope, track: DashboardTrackData?, lap: DashboardTrackData?): Boolean =
+        when (scope) {
+            DashboardScope.WHOLE_TRACK -> track != null
+            DashboardScope.LAP -> lap != null
+        }
 }
 
 /**

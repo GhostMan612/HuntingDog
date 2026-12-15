@@ -39,11 +39,11 @@ class MainActivity : ComponentActivity() {
         // P6 layer 1: switch from the launch theme to the app theme before
         // any Compose content is set.
         setTheme(R.style.Theme_HuntingDog)
-        // P3-e: keep vault pins, mesh QR packs and recon plans out of the
-        // recents screenshot / screen recording surface. Device check needed:
-        // recon/QR camera flows must still work with the flag set (Moto G).
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         handleVerification(intent)
+        // P3-e: keep vault pins, mesh QR packs and recon plans out of the
+        // recents screenshot / screen recording surface. HD-26 keeps this in
+        // production; only an explicit debug verification session lifts it.
+        applyRecentsProtection()
         setContent { HuntingDogApp(verification = verification.value) }
     }
 
@@ -51,6 +51,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVerification(intent)
+        applyRecentsProtection()
+    }
+
+    /**
+     * HD-26: the production window stays FLAG_SECURE. A debug build driven by
+     * an explicit verification deep link is a physical-QA capture session, and
+     * the verifier needs a real screenshot instead of a protected black frame.
+     * Release builds, and debug launches without that link, keep the flag.
+     */
+    private fun applyRecentsProtection() {
+        val captureSession = BuildConfig.DEBUG && verification.value != null
+        if (captureSession) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     private fun handleVerification(intent: Intent) {

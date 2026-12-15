@@ -8,13 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.shape.CircleShape
@@ -30,11 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,12 +59,11 @@ import com.huntingdog.core.map.RemoteMarkerReading
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.map.computeRemoteMarker
 import com.huntingdog.core.sensors.DashboardLayout
+import com.huntingdog.core.sensors.DashboardResolver
 import com.huntingdog.core.sensors.FixReading
 import com.huntingdog.core.sensors.FixSource
 import com.huntingdog.core.sensors.FixState
-import com.huntingdog.core.sensors.DashboardScope
 import com.huntingdog.core.sensors.FieldTelemetry
-import com.huntingdog.ui.sensors.DashboardOverlay
 import com.huntingdog.ui.sensors.FieldStatusStrip
 import com.huntingdog.data.vault.*
 import com.huntingdog.ui.FieldState
@@ -85,8 +84,22 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean, telemetry: FieldTelemetry, modifier: Modifier = Modifier, activityId: String? = null) {
+fun MapScreen(
+    state: FieldState,
+    model: FieldViewModel,
+    nightVisionMode: Boolean,
+    telemetry: FieldTelemetry,
+    modifier: Modifier = Modifier,
+    activityId: String? = null,
+    // HD-07: the map-side full-screen state. The app bars live in the shell
+    // (HuntingDogApp), so the toggle is only rendered when the shell passes
+    // a callback; MapScreen itself keeps the camera, controls and credit and
+    // adds safe-drawing insets when the shell hides its bars.
+    fullScreen: Boolean = false,
+    onToggleFullScreen: (() -> Unit)? = null
+) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val vaultReady = !state.vaultLoading && state.vaultError == null
     val packId = state.selectedMapPackId
     val pack = state.mapPacks.firstOrNull { it.id == packId } ?: state.mapPacks.firstOrNull()
@@ -139,28 +152,49 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var lastKnownAccuracy by remember { mutableStateOf<Float?>(null) }
     var lastKnownTimeMs by remember { mutableStateOf<Long?>(null) }
     fun queryLastKnown() {
-        runCatching {
-            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            val loc = manager?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            if (loc != null) {
-                lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
-                lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
-                 lastKnownTimeMs = loc.time
-            }
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        // Coarse-only access can read the network provider but not GPS, so
+        // each provider is attempted separately instead of one exception
+        // aborting both.
+        val loc = runCatching { manager.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+            ?: runCatching { manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+        if (loc != null) {
+            lastKnownLoc = GeoCoordinate(loc.latitude, loc.longitude)
+            lastKnownAccuracy = if (loc.hasAccuracy()) loc.accuracy else null
+            lastKnownTimeMs = loc.time
         }
     }
-    val locationPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            queryLastKnown()
-            model.sensors.refreshPermissions()
+    fun locationServicesEnabled(): Boolean {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            manager.isLocationEnabled
+        } else {
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
         }
+    }
+    fun hasLocationPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    // HD-16: coarse and fine are requested together. Android 12+ downgrades a
+    // fine-only request to approximate, and asking for both is what lets the
+    // user choose precise access. The result is explained instead of dropped.
+    val locationPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val fine = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarse = grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        queryLastKnown()
+        model.sensors.refreshPermissions()
+        compassMessage = locationAccessMessage(
+            fine = fine,
+            coarse = coarse,
+            locationEnabled = locationServicesEnabled(),
+            hasCoordinate = telemetry.latitude != null || lastKnownLoc != null
+        )
     }
     LaunchedEffect(Unit) {
-        if (ContextCompat.checkSelfPermission(
-                context, Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
+        if (hasLocationPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            hasLocationPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
         ) queryLastKnown()
     }
     // HD-02: one freshness rule for guidance, measurement and pin entry.
@@ -200,34 +234,56 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     LaunchedEffect(trueHeading) {
         smoothedHeading = nextSmoothedHeadingDeg(smoothedHeading, trueHeading, 0.25)
     }
-    var sheet by remember { mutableStateOf(false) }
-    // 9C dashboard: configurable cell grid under the compass tape. The
-    // layout is fixed at the default until the per-cell edit screen lands
-    // (follow-up); track/lap data is null until the recorder feed is wired
-    // in (follow-up), so track cells read "—" until then.
-    val dashboardLayout by remember { mutableStateOf(DashboardLayout.default()) }
-    var dashboardScope by remember { mutableStateOf(DashboardScope.WHOLE_TRACK) }
+    // HD-37: sheet/editor/draft state lives in a process-memory holder, not
+    // in saved-instance-state. It survives rotation (the composition is
+    // recreated, the process is not) but private text never enters an
+    // Android Bundle. It is purged on explicit discard, on save, and when
+    // the app is locked or obscured.
+    var sheet by rememberMemoryState("pin.sheet") { false }
     var houndSheet by remember { mutableStateOf(false) }
     var toolsSheet by remember { mutableStateOf(false) }
     var remoteMarkerSheet by remember { mutableStateOf(false) }
     var rangefinderSheet by remember { mutableStateOf(false) }
     var legendsSheet by remember { mutableStateOf(false) }
     var reconSheet by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<VaultPin?>(null) }
-    var viewing by remember { mutableStateOf<VaultPin?>(null) }
+    // HD-07: telemetry is one tap away instead of permanently over the map.
+    var telemetrySheet by rememberMemoryState("map.telemetry") { false }
+    var editing by rememberMemoryState<VaultPin?>("pin.editing") { null }
+    var viewing by rememberMemoryState<VaultPin?>("pin.viewing") { null }
+    // HD-32: the short candidate list when several pins sit under one tap.
+    var candidateIds by remember { mutableStateOf<List<String>?>(null) }
+    // HD-32: "Show on map" from Details.
+    var focusTarget by remember { mutableStateOf<GeoCoordinate?>(null) }
+    var focusSignal by remember { mutableLongStateOf(0L) }
+    // HD-41: visible confirmation only after a committed write.
+    var mapConfirmation by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(mapConfirmation) {
+        if (mapConfirmation != null) { delay(2_500); mapConfirmation = null }
+    }
     // HD-13: deletes are confirmed first, naming the exact record.
     var pendingDelete by remember { mutableStateOf<VaultPin?>(null) }
     // HD-17: every pin-sheet exit goes through one path, so a dismissed,
     // saved or deleted edit never leaves an invisible sheet padding the
-    // camera. The edit object is not itself a visible sheet.
+    // camera. The edit object is not itself a visible sheet. HD-37: closing
+    // is an explicit discard, so the memory-only draft is purged here.
     fun closePinSheet() {
         sheet = false
         editing = null
+        MapDraftMemory.purgeDrafts()
     }
-    var dropLat by remember { mutableStateOf<Double?>(null) }
-    var dropLon by remember { mutableStateOf<Double?>(null) }
-    var dropSource by remember { mutableStateOf<FixSource?>(null) }
-    var dropAccuracy by remember { mutableStateOf<Float?>(null) }
+    var dropLat by rememberMemoryState<Double?>("pin.dropLat") { null }
+    var dropLon by rememberMemoryState<Double?>("pin.dropLon") { null }
+    var dropSource by rememberMemoryState<FixSource?>("pin.dropSource") { null }
+    var dropAccuracy by rememberMemoryState<Float?>("pin.dropAccuracy") { null }
+    // HD-37: a lock (or a vault that is not open) drops private drafts.
+    // MapScreen is not composed while the lock screen is shown, so the
+    // vault readiness check covers the lock that happened while away.
+    val lockState by model.appLockState.collectAsStateWithLifecycle()
+    LaunchedEffect(lockState.mode, vaultReady) {
+        val locked = lockState.mode == AppLockMode.LOCKED || lockState.mode == AppLockMode.OBSCURED
+        if (locked) MapDraftMemory.purge()
+        else if (!vaultReady) MapDraftMemory.purgeDrafts()
+    }
     val wind = state.windText
     var activeStandId by remember { mutableStateOf<String?>(null) }
     var guidanceDismissedFor by remember { mutableStateOf<String?>(null) }
@@ -289,12 +345,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         exportPrivateReview = false
         includePrivate = false
     }
+    val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-        val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
         NativeMapCanvas(style, state.pins, state.tracks, state.lands, nightVisionMode,
             wind.toDoubleOrNull(), activeStandId, now, if (layerMode == MapLayerMode.OFFLINE) pack else null,
             onDrop = { lat, lon ->
@@ -321,7 +377,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             allowLiveTiles = layerMode != MapLayerMode.OFFLINE,
             // HD-17 (A-P3-22): only VISIBLE sheets push the camera focal
             // point up. The edit object is not a sheet, and marker Details
-            // and the rangefinder sheet count too.
+            // and the rangefinder sheet count too. HD-07: the telemetry sheet
+            // is a visible sheet as well.
             sheetOpen = mapSheetVisible(
                 pinEditor = sheet,
                 tools = toolsSheet,
@@ -331,101 +388,81 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 remoteMarker = remoteMarkerSheet,
                 rangefinder = rangefinderSheet,
                 markerDetails = viewing != null
-            ))
-        Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
-            // HD-14: the tape's badge always prints a numeric heading, so it
-            // is only shown while a true heading exists. Without one, the
-            // fallback names the gap and, if available, labels the magnetic
-            // reading as magnetic - never as north. Gating on trueHeading
-            // (not just the smoothed value) drops a stale reading in the same
-            // frame it becomes unusable, before the clearing effect runs.
-            val tapeHeading = smoothedHeading.takeIf { trueHeading != null }
-            if (tapeHeading != null) {
-                DialTape(
-                    headingDeg = tapeHeading,
-                    userLocation = telemetryLocation,
-                    pins = state.pins,
-                    reconWaypoints = activeRecon?.waypoints ?: emptyList(),
-                    focusedPinId = activeStandId,
-                    nightVisionMode = nightVisionMode,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                HeadingUnavailableStrip(
-                    magneticHeadingDeg = telemetry.magneticHeadingDeg,
-                    accuracy = telemetry.headingAccuracy,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            FieldStatusStrip(telemetry, shadowed = true) { model.sensors.refreshPermissions() }
-            DashboardOverlay(
-                layout = dashboardLayout,
-                scope = dashboardScope,
-                telemetry = telemetry,
-                track = null,
-                lap = null,
-                onScopeChange = { dashboardScope = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-            )
+            ) || telemetrySheet,
+            // HD-32: several pins under one tap become a short list.
+            onSelectMany = { ids -> candidateIds = ids },
+            focusTarget = focusTarget,
+            focusSignal = focusSignal
+        )
+        Column(
+            Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .then(if (fullScreen) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
+        ) {
+            // HD-07: the always-on chrome is one compact location state plus
+            // the controls the field actually repeats. The tape, status strip
+            // and dashboard moved into the telemetry sheet (one tap away), so
+            // the map keeps its space. The measured bearing stays in the
+            // location chip while a true heading is active.
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CompassRoseButton(
-                    onNorthUp = { northUpSignal++ },
-                    onCenter = {
-                        if (ContextCompat.checkSelfPermission(
-                                context, Manifest.permission.ACCESS_FINE_LOCATION
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            if (telemetryLocation == null) queryLastKnown()
-                            model.sensors.refreshPermissions()
-                            if (telemetryLocation == null && lastKnownLoc == null) {
-                                compassMessage = "No GPS fix yet — showing last position when available."
-                            } else {
-                                compassMessage = null
-                            }
-                            centerSignal++
-                        } else {
-                            locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                        }
+                // HD-16: separate 48 dp actions - no gesture has to be
+                // discovered. North-up and center are independent controls.
+                MapNorthButton(onClick = { northUpSignal++ })
+                MapCenterButton(onClick = {
+                    val fine = hasLocationPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    val coarse = hasLocationPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    if (!fine && !coarse) {
+                        locationPermissions.launch(arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ))
+                    } else if (!locationServicesEnabled()) {
+                        compassMessage = "Device location is off. Turn it on in system settings, or place pins manually (long-press the map or Drop pin)."
+                    } else {
+                        if (telemetryLocation == null) queryLastKnown()
+                        model.sensors.refreshPermissions()
+                        compassMessage = if (telemetryLocation == null && lastKnownLoc == null) {
+                            "Waiting for a GPS fix. You can place pins manually meanwhile."
+                        } else null
+                        centerSignal++
                     }
-                )
+                })
                 Spacer(Modifier.weight(1f))
-                Box {
-                    Surface(
-                        onClick = { layerMenuOpen = true },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(layerMode.label)
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = layerMenuOpen,
-                        onDismissRequest = { layerMenuOpen = false }
-                    ) {
-                        MapLayerMode.entries.forEach { mode ->
-                            DropdownMenuItem(
-                                text = { Text(mode.label) },
-                                onClick = {
-                                    layerMode = mode
-                                    // HD-06: an explicit choice survives tab
-                                    // changes, rotation and relaunch.
-                                    layerPreferences.saveLayerMode(activityId, mode)
-                                    layerMenuOpen = false
-                                }
-                            )
-                        }
-                    }
+                LayersControl(
+                    layerMode = layerMode,
+                    expanded = layerMenuOpen,
+                    onExpandedChange = { layerMenuOpen = it },
+                    onSelect = { mode ->
+                        layerMode = mode
+                        // HD-06: an explicit choice survives tab changes,
+                        // rotation and relaunch.
+                        layerPreferences.saveLayerMode(activityId, mode)
+                        layerMenuOpen = false
+                    },
+                    onOpenLegends = { layerMenuOpen = false; legendsSheet = true }
+                )
+                // HD-07: rendered only when the shell passes a callback - the
+                // app bars live in HuntingDogApp, so MapScreen cannot hide
+                // them itself.
+                if (onToggleFullScreen != null) {
+                    MapFullScreenButton(fullScreen = fullScreen, onClick = onToggleFullScreen)
                 }
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { legendsSheet = true }) { Text("Legends") }
             }
+            LocationStateChip(
+                text = locationStateText(currentFix, smoothedHeading, trueHeading),
+                hint = when {
+                    // The chip may fall back to a remembered point even while
+                    // the GNSS state itself reads FIX, so the source wins.
+                    currentFix.source == FixSource.LAST_KNOWN -> "Last known · tap for telemetry"
+                    currentFix.state == FixState.STALE -> "Stale · tap for telemetry"
+                    else -> locationStateHint(telemetry.gnssState)
+                },
+                onClick = { telemetrySheet = true },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
             if (guidance != null && guidanceDismissedFor != activeStandId) {
                 BearingGuidanceCard(
                     guidance = guidance,
@@ -452,9 +489,25 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     modifier = Modifier.padding(start = 12.dp, top = 2.dp)
                 )
             }
+            // HD-41: a quiet, visible confirmation after a committed write -
+            // never before it.
+            mapConfirmation?.let { message ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                    modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+                ) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp)
+                .then(if (fullScreen) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (state.pins.isEmpty()) {
@@ -474,7 +527,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             Text(
                 mapCreditLine(layerMode, pack?.details?.attribution, pack?.name),
                 style = MaterialTheme.typography.bodySmall.copy(
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 10.sp,
                     shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
                 ),
@@ -509,15 +562,20 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 }
                 Box(
                     Modifier.align(Alignment.Center)
+                        .size(48.dp)
                         .semantics { contentDescription = "Open Hound Voice Orb" }
-                        .clickable { houndSheet = true }
+                        .clickable { houndSheet = true },
+                    contentAlignment = Alignment.Center
                 ) {
-                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 104.dp, animated = false)
+                    // HD-07: the Hound stays in standard mode, just at a dock
+                    // size that leaves the map visible instead of 104 dp.
+                    AnimatedHoundOrb(mode = HoundOrbMode.IDLE, orbSize = 44.dp, animated = false)
                 }
             }
         }
         Box(
             Modifier.align(Alignment.BottomEnd)
+                .then(if (fullScreen) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
         ) {
                 Column(horizontalAlignment = Alignment.End) {
                     if (showTileInfo) {
@@ -533,7 +591,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                                 "Live: ${layerMode.label} tiles over HTTPS (${LiveMapStyle.attribution(layerMode)}). Switch to Offline for local packs."
                             },
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 10.sp,
                                 shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
                             ),
@@ -544,14 +602,14 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                             .clickable { showTileInfo = !showTileInfo }
                             .semantics { contentDescription = "Map attribution and tile source details" }
                     ) {
                         Icon(
                             Icons.Outlined.Info,
                             contentDescription = null,
-                            modifier = Modifier.padding(7.dp)
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
                 }
@@ -569,6 +627,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onWindChange = { model.setHoundWind(it) },
             pins = state.pins,
             now = now,
+            night = nightVisionMode,
             vaultReady = vaultReady,
             onImportPack = { importPack.launch(arrayOf("*/*")) },
             onRemovePack = { toolsSheet = false; removePack = true },
@@ -594,9 +653,102 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             }
         )
     }
-    if (legendsSheet) ModalBottomSheet(onDismissRequest = { legendsSheet = false }) {
+    // HD-07: the full instruments are one tap away instead of stacked over
+    // the map. Track/lap scopes are not offered: the recorder feed is not
+    // wired in, so only live cells are shown.
+    if (telemetrySheet) ModalBottomSheet(onDismissRequest = { telemetrySheet = false }) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Telemetry", style = MaterialTheme.typography.titleLarge)
+            val tapeHeading = smoothedHeading.takeIf { trueHeading != null }
+            if (tapeHeading != null) {
+                DialTape(
+                    headingDeg = tapeHeading,
+                    userLocation = telemetryLocation,
+                    pins = state.pins,
+                    reconWaypoints = activeRecon?.waypoints ?: emptyList(),
+                    focusedPinId = activeStandId,
+                    nightVisionMode = nightVisionMode,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                HeadingUnavailableStrip(
+                    magneticHeadingDeg = telemetry.magneticHeadingDeg,
+                    accuracy = telemetry.headingAccuracy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            FieldStatusStrip(telemetry, shadowed = false) { model.sensors.refreshPermissions() }
+            Text("Live instruments", style = MaterialTheme.typography.titleMedium)
+            LiveTelemetryGrid(telemetry)
+            Text(
+                "Track and lap scopes stay hidden until the recorder feed is wired in. No track value is invented here.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+    // HD-32: several pins inside the touch box - pick the intended record
+    // instead of silently opening the first hit. The already-selected pin is
+    // marked so the list has a distinct selection state.
+    candidateIds?.let { ids ->
+        val candidates = ids.mapNotNull { id -> state.pins.firstOrNull { it.id == id } }
+        AlertDialog(
+            onDismissRequest = { candidateIds = null },
+            title = { Text("Several pins here") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Tap the pin you meant. The nearest to your tap is listed first.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (candidates.isEmpty()) {
+                        Text("These pins are no longer available.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    candidates.take(5).forEach { pin ->
+                        val selected = pin.id == activeStandId
+                        val nearest = pin.id == ids.firstOrNull()
+                        Surface(
+                            onClick = {
+                                candidateIds = null
+                                viewing = pin
+                                activeStandId = pin.id
+                                focusTarget = GeoCoordinate(pin.lat, pin.lon)
+                                focusSignal++
+                            },
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
+                                    contentDescription = pin.type.name,
+                                    colorFilter = if (nightVisionMode) ColorFilter.tint(MaterialTheme.colorScheme.onSurface) else null,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(pin.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (selected) Text("Selected", style = MaterialTheme.typography.labelSmall)
+                                else if (nearest) Text("Nearest", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { candidateIds = null }) { Text("Cancel") } }
+        )
+    }
+    if (legendsSheet) ModalBottomSheet(onDismissRequest = { legendsSheet = false }) {
+        val legendsScroll = rememberScrollState(initial = MapDraftMemory.legendsScrollPosition)
+        LaunchedEffect(legendsScroll.value) { MapDraftMemory.legendsScrollPosition = legendsScroll.value }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(legendsScroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Layer legends", style = MaterialTheme.typography.titleLarge)
@@ -604,7 +756,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 "Basemap: ${layerMode.label}. Symbols match what the map draws${if (nightVisionMode) " (night palette)" else ""}.",
                 style = MaterialTheme.typography.bodySmall
             )
-            MapLayerLegendList(MapLayerLegends.legendsFor(nightVisionMode))
+            MapLayerLegendList(nightAwareLegends(MapLayerLegends.legendsFor(nightVisionMode), nightVisionMode))
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -636,6 +788,20 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     // and Edit inside it hands off to PinDropSheet.
     val viewedPin = viewing
     if (viewedPin != null) ModalBottomSheet(onDismissRequest = { viewing = null }) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End
+        ) {
+            // HD-32: a pin opened from a list or the map can be brought back
+            // under the camera, so Details and the map never disagree about
+            // which record is selected.
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                viewing = null
+                activeStandId = viewedPin.id
+                focusTarget = GeoCoordinate(viewedPin.lat, viewedPin.lon)
+                focusSignal++
+            }) { Text("Show on map") }
+        }
         PinMarkerSheet(
             pin = viewedPin,
             group = null,
@@ -664,9 +830,18 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     if (sheet) ModalBottomSheet(onDismissRequest = { closePinSheet() }) {
         val editingPin = editing
         PinDropSheet(editingPin, dropLat, dropLon, dropSource, dropAccuracy,
-            onSave = { pin -> model.savePin(pin, editingPin != null) { closePinSheet() } },
+            onSave = { pin ->
+                val wasEditing = editingPin != null
+                model.savePin(pin, wasEditing) {
+                    // HD-41: success feedback only after the write committed.
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    mapConfirmation = if (wasEditing) "Pin updated" else "Pin saved"
+                    closePinSheet()
+                }
+            },
             onDelete = editingPin?.let { pin -> { pendingDelete = pin; closePinSheet() } },
-            error = state.actionError)
+            error = state.actionError,
+            night = nightVisionMode)
     }
     // HD-13: the exact record title is named and Cancel is neutral; nothing
     // is deleted until the user confirms in this dialog.
@@ -674,7 +849,10 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
         // Close only after the pin actually leaves the vault; a failed write
         // keeps the dialog and shows the error in it (HD-13).
         LaunchedEffect(state.pins) {
-            if (state.pins.none { it.id == pin.id }) pendingDelete = null
+            if (state.pins.none { it.id == pin.id }) {
+                pendingDelete = null
+                mapConfirmation = "Pin deleted"
+            }
         }
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
@@ -806,23 +984,33 @@ private fun BearingGuidanceCard(guidance: BearingGuidance, onDismiss: () -> Unit
     }
 }
 
+/**
+ * HD-16: one 48 dp control per action, each with its own click semantics and
+ * an explicit name - no gesture has to be discovered.
+ */
 @Composable
-private fun CompassRoseButton(onNorthUp: () -> Unit, onCenter: () -> Unit) {
+private fun MapControlSurface(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        modifier = modifier.size(48.dp).semantics { contentDescription = label }
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+@Composable
+private fun MapNorthButton(onClick: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val surface = MaterialTheme.colorScheme.surface
-    Box(
-        Modifier.size(48.dp)
-            .background(surface.copy(alpha = 0.55f), CircleShape)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { onCenter() },
-                    onTap = { onNorthUp() }
-                )
-            }
-            .semantics { contentDescription = "North-up. Double-tap to center on me" }
-    ) {
-        Canvas(Modifier.fillMaxSize().padding(9.dp)) {
+    MapControlSurface(label = "North up", onClick = onClick) {
+        Canvas(Modifier.size(24.dp)) {
             val centerX = size.width / 2f
             val centerY = size.height / 2f
             val north = Path().apply {
@@ -845,6 +1033,135 @@ private fun CompassRoseButton(onNorthUp: () -> Unit, onCenter: () -> Unit) {
 }
 
 @Composable
+private fun MapCenterButton(onClick: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    MapControlSurface(label = "Center on my location", onClick = onClick) {
+        Canvas(Modifier.size(24.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val radius = size.minDimension / 2f - 3.dp.toPx()
+            drawCircle(
+                color = onSurface.copy(alpha = 0.6f),
+                radius = radius,
+                center = center,
+                style = Stroke(1.5.dp.toPx())
+            )
+            drawCircle(color = primary, radius = 3.dp.toPx(), center = center)
+            listOf(0f, 90f, 180f, 270f).forEach { angle ->
+                val rad = Math.toRadians(angle.toDouble())
+                val inner = radius - 4.dp.toPx()
+                drawLine(
+                    color = primary,
+                    start = Offset(
+                        center.x + inner * kotlin.math.sin(rad).toFloat(),
+                        center.y - inner * kotlin.math.cos(rad).toFloat()
+                    ),
+                    end = Offset(
+                        center.x + radius * kotlin.math.sin(rad).toFloat(),
+                        center.y - radius * kotlin.math.cos(rad).toFloat()
+                    ),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayersControl(
+    layerMode: MapLayerMode,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (MapLayerMode) -> Unit,
+    onOpenLegends: () -> Unit
+) {
+    Box {
+        Surface(
+            onClick = { onExpandedChange(true) },
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(layerMode.label)
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            MapLayerMode.entries.forEach { mode ->
+                DropdownMenuItem(text = { Text(mode.label) }, onClick = { onSelect(mode) })
+            }
+            // HD-07: legends move into the Layers menu so the map row stays
+            // to Layers, north, center and full screen.
+            DropdownMenuItem(text = { Text("Layer legends…") }, onClick = onOpenLegends)
+        }
+    }
+}
+
+@Composable
+private fun MapFullScreenButton(fullScreen: Boolean, onClick: () -> Unit) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    MapControlSurface(
+        label = if (fullScreen) "Exit full screen" else "Full screen map",
+        onClick = onClick
+    ) {
+        Canvas(Modifier.size(24.dp)) {
+            val inset = 3.dp.toPx()
+            val arm = 7.dp.toPx()
+            val stroke = 2.dp.toPx()
+            fun corner(x: Float, y: Float, dx: Float, dy: Float) {
+                drawLine(onSurface, Offset(x, y), Offset(x + dx * arm, y), stroke)
+                drawLine(onSurface, Offset(x, y), Offset(x, y + dy * arm), stroke)
+            }
+            corner(inset, inset, 1f, 1f)
+            corner(size.width - inset, inset, -1f, 1f)
+            corner(inset, size.height - inset, 1f, -1f)
+            corner(size.width - inset, size.height - inset, -1f, -1f)
+        }
+    }
+}
+
+@Composable
+private fun LocationStateChip(
+    text: String,
+    hint: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { contentDescription = "Location: $text. $hint. Opens telemetry." }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                hint,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun MapToolsSheet(
     pack: OfflineMapPack?,
     packs: List<OfflineMapPack>,
@@ -853,6 +1170,7 @@ private fun MapToolsSheet(
     onWindChange: (String) -> Unit,
     pins: List<VaultPin>,
     now: Long,
+    night: Boolean,
     vaultReady: Boolean,
     onImportPack: () -> Unit,
     onRemovePack: () -> Unit,
@@ -868,8 +1186,12 @@ private fun MapToolsSheet(
     onOpenRecon: () -> Unit,
     onSelectPin: (String) -> Unit
 ) {
+    // HD-37: the tools list's scroll position is not sensitive, so it is
+    // kept across rotation and tab switches in process memory.
+    val toolsScroll = rememberScrollState(initial = MapDraftMemory.toolsScrollPosition)
+    LaunchedEffect(toolsScroll.value) { MapDraftMemory.toolsScrollPosition = toolsScroll.value }
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
+        Modifier.fillMaxWidth().verticalScroll(toolsScroll).imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Map tools", style = MaterialTheme.typography.titleLarge)
@@ -988,6 +1310,7 @@ private fun MapToolsSheet(
                     Image(
                         painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
                         contentDescription = pin.type.name,
+                        colorFilter = if (night) ColorFilter.tint(MaterialTheme.colorScheme.onSurface) else null,
                         modifier = Modifier.size(28.dp)
                     )
                     Column(Modifier.weight(1f)) {
@@ -1054,54 +1377,89 @@ private fun MapToolsGroup(
     }
 }
 
+/**
+ * HD-37: the editable pin fields. It is held in [MapDraftMemory] while the
+ * sheet is open - rotation-safe, never part of a saved-instance-state
+ * Bundle - and rebuilt from the pin (or the frozen fix) when first opened.
+ * Every field here is private by nature: coordinates, title, notes, zone.
+ */
+internal data class PinEditorDraft(
+    val title: String = "",
+    val latitude: String = "",
+    val longitude: String = "",
+    val type: PinType = PinType.TRAIL_MARKER,
+    val visibility: PinVisibility = PinVisibility.PRIVATE_VAULT,
+    val bearing: String = "",
+    val interval: String = "24",
+    val checkedUtc: Long? = null,
+    val notes: String = "",
+    val radius: String = "",
+    val boxSouth: String = "",
+    val boxWest: String = "",
+    val boxNorth: String = "",
+    val boxEast: String = "",
+    val notifyEnter: Boolean = false,
+    val notifyExit: Boolean = false
+) {
+    companion object {
+        fun from(existing: VaultPin?, lat: Double?, lon: Double?): PinEditorDraft = PinEditorDraft(
+            title = existing?.title.orEmpty(),
+            latitude = (existing?.lat ?: lat)?.toString().orEmpty(),
+            longitude = (existing?.lon ?: lon)?.toString().orEmpty(),
+            type = existing?.type ?: PinType.TRAIL_MARKER,
+            visibility = existing?.visibility ?: PinVisibility.PRIVATE_VAULT,
+            bearing = existing?.facingBearingDeg?.toString().orEmpty(),
+            interval = (existing?.trapCheckIntervalHours ?: 24).toString(),
+            checkedUtc = existing?.lastCheckedUtc,
+            notes = existing?.notes.orEmpty(),
+            radius = existing?.geofence?.circleRadiusM?.toString().orEmpty(),
+            boxSouth = existing?.geofence?.boxSouth?.toString().orEmpty(),
+            boxWest = existing?.geofence?.boxWest?.toString().orEmpty(),
+            boxNorth = existing?.geofence?.boxNorth?.toString().orEmpty(),
+            boxEast = existing?.geofence?.boxEast?.toString().orEmpty(),
+            notifyEnter = existing?.geofence?.notifyEnter ?: false,
+            notifyExit = existing?.geofence?.notifyExit ?: false
+        )
+    }
+}
+
 @Composable
 private fun PinDropSheet(
     existing: VaultPin?, lat: Double?, lon: Double?, source: FixSource?, accuracyMeters: Float?,
-    onSave: (VaultPin) -> Unit, onDelete: (() -> Unit)?, error: String?
+    onSave: (VaultPin) -> Unit, onDelete: (() -> Unit)?, error: String?, night: Boolean = false
 ) {
-    var title by remember { mutableStateOf(existing?.title.orEmpty()) }
-    var latitude by remember { mutableStateOf((existing?.lat ?: lat)?.toString().orEmpty()) }
-    var longitude by remember { mutableStateOf((existing?.lon ?: lon)?.toString().orEmpty()) }
-    var type by remember { mutableStateOf(existing?.type ?: PinType.TRAIL_MARKER) }
-    var visibility by remember { mutableStateOf(existing?.visibility ?: PinVisibility.PRIVATE_VAULT) }
-    var bearing by remember { mutableStateOf(existing?.facingBearingDeg?.toString().orEmpty()) }
-    var interval by remember { mutableStateOf((existing?.trapCheckIntervalHours ?: 24).toString()) }
-    var checked by remember { mutableStateOf(existing?.lastCheckedUtc) }
-    var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
-    // Visual zone (REA wave 2, item 02; spec docs/rea/specs/geofence-model.md):
-    // circle radius in whole metres (blank = no circle) and WSEN box bounds
-    // in decimal degrees (all four or none). Pre-filled from the pin being
-    // edited; cleared on save when all shape fields are blank. Editing a zone
-    // on a PRIVATE_VAULT pin is allowed — privacy governs sharing, not local
-    // use. HD-18: no notification switch is offered until monitoring,
-    // permission, delivery and failure states exist, but any stored enter/exit
-    // flags are carried through unchanged so a saved zone keeps its data.
-    var radius by remember { mutableStateOf(existing?.geofence?.circleRadiusM?.toString().orEmpty()) }
-    var boxSouth by remember { mutableStateOf(existing?.geofence?.boxSouth?.toString().orEmpty()) }
-    var boxWest by remember { mutableStateOf(existing?.geofence?.boxWest?.toString().orEmpty()) }
-    var boxNorth by remember { mutableStateOf(existing?.geofence?.boxNorth?.toString().orEmpty()) }
-    var boxEast by remember { mutableStateOf(existing?.geofence?.boxEast?.toString().orEmpty()) }
-    var storedNotifyEnter by remember { mutableStateOf(existing?.geofence?.notifyEnter ?: false) }
-    var storedNotifyExit by remember { mutableStateOf(existing?.geofence?.notifyExit ?: false) }
+    // HD-37: the draft lives in process memory instead of the composition,
+    // so rotation keeps it. It never enters saved-instance-state and the
+    // caller purges it on discard, save or lock.
+    val draftKey = existing?.id?.let { "pinDraft.$it" } ?: "pinDraft.new"
+    var draft by rememberMemoryState(draftKey) { PinEditorDraft.from(existing, lat, lon) }
     var localError by remember { mutableStateOf<String?>(null) }
-    val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (existing == null) "Drop tactical pin" else "Edit tactical pin", style = MaterialTheme.typography.titleLarge)
         Image(
-            painter = painterResource(PinIconCatalog.drawableFor(type)),
-            contentDescription = type.name,
+            painter = painterResource(PinIconCatalog.drawableFor(draft.type)),
+            contentDescription = draft.type.name,
+            colorFilter = if (night) ColorFilter.tint(MaterialTheme.colorScheme.onSurface) else null,
             modifier = Modifier.size(44.dp)
         )
-        OutlinedTextField(title, { title = it.take(VaultPolicy.MAX_TITLE_CHARS) }, label = { Text("Pin title") })
+        OutlinedTextField(
+            draft.title,
+            { draft = draft.copy(title = it.take(VaultPolicy.MAX_TITLE_CHARS)) },
+            label = { Text("Pin title") }
+        )
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             PinType.entries.forEach { candidate ->
-                FilterChip(selected = type == candidate, enabled = existing?.type != PinType.SECRET_FISHING_SPOT || candidate == type,
-                    onClick = { type = candidate }, label = { Text(candidate.name) })
+                FilterChip(
+                    selected = draft.type == candidate,
+                    enabled = existing?.type != PinType.SECRET_FISHING_SPOT || candidate == draft.type,
+                    onClick = { draft = draft.copy(type = candidate) },
+                    label = { Text(candidate.name) }
+                )
             }
         }
-        OutlinedTextField(latitude, { latitude = it }, label = { Text("Latitude") })
-        OutlinedTextField(longitude, { longitude = it }, label = { Text("Longitude") })
+        OutlinedTextField(draft.latitude, { draft = draft.copy(latitude = it) }, label = { Text("Latitude") })
+        OutlinedTextField(draft.longitude, { draft = draft.copy(longitude = it) }, label = { Text("Longitude") })
         if (existing == null) {
             val fixNote = when {
                 source == FixSource.GNSS && lat != null ->
@@ -1113,64 +1471,81 @@ private fun PinDropSheet(
             }
             Text(fixNote, style = MaterialTheme.typography.bodySmall)
         }
-        OutlinedTextField(bearing, { bearing = it }, label = { Text("Facing bearing ° (optional)") })
-        if (type == PinType.TRAP) {
-            OutlinedTextField(interval, { interval = it }, label = { Text("Trap check interval hours") })
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { checked = System.currentTimeMillis() }) { Text(if (checked == null) "Mark checked now" else "Checked: ${java.time.Instant.ofEpochMilli(checked!!)} • check now") }
-        }
-        if (type == PinType.SECRET_FISHING_SPOT) Text("Secret fishing spot • PRIVATE_VAULT • never mesh-exportable")
-        else Row(Modifier.horizontalScroll(rememberScrollState())) {
-            PinVisibility.entries.forEach { candidate ->
-                FilterChip(selected = visibility == candidate, onClick = { visibility = candidate }, label = { Text(candidate.name) })
+        OutlinedTextField(draft.bearing, { draft = draft.copy(bearing = it) }, label = { Text("Facing bearing ° (optional)") })
+        if (draft.type == PinType.TRAP) {
+            OutlinedTextField(draft.interval, { draft = draft.copy(interval = it) }, label = { Text("Trap check interval hours") })
+            CyberdeckButton(
+                style = CyberdeckButtonStyle.Ghost,
+                onClick = { draft = draft.copy(checkedUtc = System.currentTimeMillis()) }
+            ) {
+                Text(draft.checkedUtc?.let { "Checked: ${java.time.Instant.ofEpochMilli(it)} • check now" } ?: "Mark checked now")
             }
         }
-        OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
+        if (draft.type == PinType.SECRET_FISHING_SPOT) {
+            Text("Secret fishing spot • PRIVATE_VAULT • never mesh-exportable")
+        } else {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                PinVisibility.entries.forEach { candidate ->
+                    FilterChip(
+                        selected = draft.visibility == candidate,
+                        onClick = { draft = draft.copy(visibility = candidate) },
+                        label = { Text(candidate.name) }
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            draft.notes,
+            { draft = draft.copy(notes = it.take(VaultPolicy.MAX_NOTES_CHARS)) },
+            label = { Text("Pin notes") }
+        )
         Text("Visual zone (optional)", style = MaterialTheme.typography.titleMedium)
         Text(
             "A boundary drawn around this pin on the map. No entry/exit alerts are sent: zone monitoring and notification delivery are not available yet. Circle is centred on the pin; box bounds are decimal degrees. Leave all shape fields blank for no zone.",
             style = MaterialTheme.typography.bodySmall
         )
-        if (storedNotifyEnter || storedNotifyExit) {
+        if (draft.notifyEnter || draft.notifyExit) {
             Text(
                 "This zone has stored alert flags. They are kept unchanged, but they do not send alerts.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        OutlinedTextField(radius, { radius = it }, label = { Text("Circle radius m (blank = none)") }, singleLine = true)
+        OutlinedTextField(draft.radius, { draft = draft.copy(radius = it) }, label = { Text("Circle radius m (blank = none)") }, singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(boxSouth, { boxSouth = it }, label = { Text("Box south °") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(boxNorth, { boxNorth = it }, label = { Text("Box north °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(draft.boxSouth, { draft = draft.copy(boxSouth = it) }, label = { Text("Box south °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(draft.boxNorth, { draft = draft.copy(boxNorth = it) }, label = { Text("Box north °") }, singleLine = true, modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(boxWest, { boxWest = it }, label = { Text("Box west °") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(boxEast, { boxEast = it }, label = { Text("Box east °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(draft.boxWest, { draft = draft.copy(boxWest = it) }, label = { Text("Box west °") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(draft.boxEast, { draft = draft.copy(boxEast = it) }, label = { Text("Box east °") }, singleLine = true, modifier = Modifier.weight(1f))
         }
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         CyberdeckButton(onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            // HD-41: no feedback before validation - the caller confirms only
+            // after the write commits.
             try {
                 val now = System.currentTimeMillis()
-                require(latitude.isNotBlank() && longitude.isNotBlank()) {
+                require(draft.latitude.isNotBlank() && draft.longitude.isNotBlank()) {
                     "Enter coordinates: no current fix was available."
                 }
                 // Visual zone: a partial box (some bounds entered, others
                 // blank) has no well-defined rectangle. The helper also keeps
                 // any stored notify flags without offering them.
                 val geofence = zoneGeofenceForSave(
-                    radiusText = radius,
-                    boxSouthText = boxSouth,
-                    boxWestText = boxWest,
-                    boxNorthText = boxNorth,
-                    boxEastText = boxEast,
-                    storedNotifyEnter = storedNotifyEnter,
-                    storedNotifyExit = storedNotifyExit
+                    radiusText = draft.radius,
+                    boxSouthText = draft.boxSouth,
+                    boxWestText = draft.boxWest,
+                    boxNorthText = draft.boxNorth,
+                    boxEastText = draft.boxEast,
+                    storedNotifyEnter = draft.notifyEnter,
+                    storedNotifyExit = draft.notifyExit
                 )
                 val pin = VaultPolicy.forStorage(VaultPin(
-                    id = existing?.id ?: UUID.randomUUID().toString(), type = type, title = title.trim(),
-                    lat = latitude.toDouble(), lon = longitude.toDouble(), altitudeM = existing?.altitudeM,
-                    facingBearingDeg = bearing.takeIf { it.isNotBlank() }?.toDouble(), visibility = visibility,
-                    trapCheckIntervalHours = if (type == PinType.TRAP) interval.toInt() else null,
-                    lastCheckedUtc = if (type == PinType.TRAP) checked else null, notes = notes,
+                    id = existing?.id ?: UUID.randomUUID().toString(), type = draft.type, title = draft.title.trim(),
+                    lat = draft.latitude.toDouble(), lon = draft.longitude.toDouble(), altitudeM = existing?.altitudeM,
+                    facingBearingDeg = draft.bearing.takeIf { it.isNotBlank() }?.toDouble(), visibility = draft.visibility,
+                    trapCheckIntervalHours = if (draft.type == PinType.TRAP) draft.interval.toInt() else null,
+                    lastCheckedUtc = if (draft.type == PinType.TRAP) draft.checkedUtc else null, notes = draft.notes,
                     createdAtUtc = existing?.createdAtUtc ?: now, updatedAtUtc = now,
                     geofence = geofence))
                 localError = null
@@ -1680,6 +2055,22 @@ internal fun mapCreditLine(mode: MapLayerMode, packAttribution: String?, packNam
     }
 
 /**
+ * HD-34: red-light mode reaches the legend too. Most layers already resolve
+ * their own night palette in [MapLayerLegends], but the location overlay's
+ * swatches are fixed day blue - they follow the puck into the red family
+ * here so the legend and the map never disagree. Day legends pass through
+ * unchanged.
+ */
+internal fun nightAwareLegends(legends: List<MapLayerLegend>, night: Boolean): List<MapLayerLegend> =
+    if (!night) legends else legends.map { legend ->
+        if (legend.layerId == "user-location") {
+            legend.copy(swatches = legend.swatches.map { it.copy(colorHex = "#FF3B30") })
+        } else {
+            legend
+        }
+    }
+
+/**
  * HD-14 fallback instrument: shown instead of the compass tape when no true
  * heading is known. It never prints a heading badge, and any magnetic reading
  * is explicitly labelled magnetic - never presented as north.
@@ -1705,4 +2096,154 @@ private fun HeadingUnavailableStrip(magneticHeadingDeg: Double?, accuracy: Strin
             )
         }
     }
+}
+
+/**
+ * HD-16: one explanation for every location outcome - precise, approximate
+ * only, denied, or device location off. Null means there is nothing to warn
+ * about. Manual placement stays available in every case.
+ */
+internal fun locationAccessMessage(
+    fine: Boolean,
+    coarse: Boolean,
+    locationEnabled: Boolean,
+    hasCoordinate: Boolean
+): String? = when {
+    fine && locationEnabled && hasCoordinate -> null
+    fine && locationEnabled -> "Location is on - waiting for a GPS fix. You can place pins manually meanwhile."
+    coarse && locationEnabled -> "Approximate location only. Allow precise location for accurate pins, or place pins manually."
+    fine || coarse -> "Device location is off. Turn it on in system settings, or place pins manually (long-press the map or Drop pin)."
+    else -> "Location permission denied. Place pins manually with a long-press on the map or Drop pin."
+}
+
+/**
+ * HD-07: the one small location state. It keeps the measured bearing when a
+ * true heading is active, names a stale or approximate fix, and never prints
+ * a heading it does not have.
+ */
+internal fun locationStateText(fix: FixReading?, headingDeg: Double?, trueHeadingDeg: Double?): String {
+    if (fix == null) return "No location"
+    val accuracy = fix.accuracyMeters?.takeIf { it.isFinite() }?.let { "±${it.toInt()} m" }
+    val stateLabel = when (fix.state) {
+        FixState.CURRENT -> null
+        FixState.APPROXIMATE -> "approx"
+        FixState.STALE -> "stale"
+        FixState.ABSENT -> "no fix"
+    }
+    val heading = headingDeg?.takeIf { trueHeadingDeg != null }?.let { CompassTapeMath.formatHeadingBadge(it) }
+    val parts = listOfNotNull(accuracy, stateLabel, heading)
+    return when {
+        parts.isNotEmpty() -> parts.joinToString(" · ")
+        fix.state == FixState.CURRENT -> "Fix"
+        else -> "No location"
+    }
+}
+
+/** HD-16: the short reason behind the location state chip. */
+internal fun locationStateHint(gnssState: String): String = when (gnssState) {
+    "FIX" -> "Live fix"
+    "COARSE_ONLY" -> "Approximate only"
+    "PERMISSION_REQUIRED" -> "Permission needed"
+    "DISABLED" -> "GPS off"
+    "NO_GPS_PROVIDER" -> "No GPS"
+    "SEARCHING" -> "Searching"
+    "STALE" -> "Fix is stale"
+    else -> "No fix"
+}
+
+/**
+ * HD-07: live dashboard cells only. There is deliberately no scope row -
+ * track and lap are not wired to a recorder feed, so offering the switch
+ * would only produce values that never change.
+ */
+@Composable
+private fun LiveTelemetryGrid(telemetry: FieldTelemetry) {
+    val layout = remember { DashboardLayout.liveOnly() }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        layout.cells.chunked(layout.columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                row.forEach { cell ->
+                    val value = DashboardResolver.resolve(cell, telemetry, track = null, lap = null)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text(
+                                value.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                            Text(
+                                value.valueText,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (value.available) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                            value.subText?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+                    }
+                }
+                repeat(layout.columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/**
+ * HD-37: process-memory holder for the map's transient, private UI state.
+ *
+ * It exists because the Map tree is recreated on rotation and when another
+ * tab is shown. Values here survive that recreation but never enter Android
+ * saved-instance-state, so private pin text cannot be serialized into a
+ * Bundle. [purgeDrafts] runs on explicit discard, successful save and lock;
+ * [purge] also drops the non-sensitive scroll positions.
+ */
+internal object MapDraftMemory {
+    private val values = mutableMapOf<String, Any?>()
+
+    var toolsScrollPosition: Int = 0
+    var legendsScrollPosition: Int = 0
+
+    fun get(key: String): Any? = values[key]
+
+    fun put(key: String, value: Any?) {
+        if (value == null) values.remove(key) else values[key] = value
+    }
+
+    /** Drops editor drafts and the fix they were seeded from. */
+    fun purgeDrafts() {
+        values.keys
+            .filter { it.startsWith("pinDraft.") || it.startsWith("pin.drop") }
+            .forEach { values.remove(it) }
+    }
+
+    fun purge() {
+        values.clear()
+        toolsScrollPosition = 0
+        legendsScrollPosition = 0
+    }
+}
+
+/**
+ * HD-37: a `remember` whose value lives in [MapDraftMemory] instead of the
+ * composition. It survives rotation and tab switches, and is never written
+ * to a saved-instance-state Bundle.
+ */
+@Composable
+internal fun <T> rememberMemoryState(key: String, initial: () -> T): MutableState<T> {
+    val state = remember(key) {
+        @Suppress("UNCHECKED_CAST")
+        val stored = MapDraftMemory.get(key) as T?
+        mutableStateOf(stored ?: initial())
+    }
+    SideEffect { MapDraftMemory.put(key, state.value) }
+    return state
 }

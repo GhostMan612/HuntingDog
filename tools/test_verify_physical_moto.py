@@ -5,12 +5,58 @@
 
 import contextlib
 import io
+import struct
 import tempfile
+import zlib
 from pathlib import Path
 from unittest import TestCase, main as unittest_main
 from unittest.mock import patch
 
-from verify_physical_moto import main, markdown, require_instrumentation, statuses, validate_qa_paths
+from verify_physical_moto import (
+    main,
+    markdown,
+    node_center,
+    parse_bounds,
+    parse_nodes,
+    parse_wm_size,
+    png_evidence,
+    require_instrumentation,
+    require_png_evidence,
+    require_screen,
+    statuses,
+    validate_qa_paths,
+)
+
+
+def png_chunk(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+
+
+def make_png(width: int, height: int, scanlines: bytes) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", zlib.compress(scanlines)) + png_chunk(b"IEND", b""))
+
+
+def blank_png(width: int = 108, height: int = 240) -> bytes:
+    return make_png(width, height, (b"\x00" + b"\x00" * (width * 4)) * height)
+
+
+def rendered_png(width: int = 108, height: int = 240) -> bytes:
+    rows = b"".join(
+        b"\x00" + bytes((x * 7 + y) % 251 for x in range(width * 4)) for y in range(height)
+    )
+    return make_png(width, height, rows)
+
+
+def ui_node(text: str = "", desc: str = "", package: str = "com.huntingdog",
+            checked: str = "false", bounds: str = "[0,0][10,10]") -> str:
+    return (f'<node text="{text}" content-desc="{desc}" package="{package}" '
+            f'checked="{checked}" bounds="{bounds}" />')
+
+
+def ui_xml(*nodes: str) -> str:
+    return '<hierarchy rotation="0">' + "".join(nodes) + "</hierarchy>"
 
 
 class PhysicalEvidenceTest(TestCase):
@@ -51,6 +97,84 @@ class PhysicalEvidenceTest(TestCase):
         self.assertIn("WO-005 remains on hold", report)
         self.assertIn("may be committed separately", report)
         self.assertNotIn("`hardwareVaultSecurityLevel`: `STRONGBOX`", report)
+
+    def test_nodes_parse_from_the_dump(self):
+        nodes = parse_nodes(ui_xml(ui_node(text="Hunting Dog • Map"), ui_node(desc="Open Settings")))
+        self.assertEqual(2, len(nodes))
+        self.assertEqual("Hunting Dog • Map", nodes[0]["text"])
+        self.assertEqual("Open Settings", nodes[1]["content-desc"])
+        with self.assertRaises(RuntimeError):
+            parse_nodes("<hierarchy>")
+
+    def test_blank_body_under_a_valid_banner_is_rejected(self):
+        nodes = parse_nodes(ui_xml(
+            ui_node(text="Hunting Dog • Map"),
+            ui_node(desc="HuntingDog verify tab=map night=0"),
+            ui_node(desc="Open Settings"),
+        ))
+        with self.assertRaises(RuntimeError):
+            require_screen(nodes, "map", 0, "com.huntingdog")
+
+    def test_screen_requires_its_own_controls(self):
+        nodes = parse_nodes(ui_xml(
+            ui_node(text="Hunting Dog • Map"),
+            ui_node(desc="HuntingDog verify tab=map night=0"),
+            ui_node(desc="Open Settings"),
+            ui_node(text="Drop pin"),
+            ui_node(text="Map tools"),
+        ))
+        require_screen(nodes, "map", 0, "com.huntingdog")
+        with self.assertRaises(RuntimeError):
+            require_screen(nodes, "map", 0, "com.huntingdog.pro")
+
+    def test_settings_must_be_the_real_hierarchy_with_matching_night_state(self):
+        def settings_nodes(night: int, checked: str) -> list[dict[str, str]]:
+            return parse_nodes(ui_xml(
+                ui_node(text="All settings"),
+                ui_node(desc=f"HuntingDog verify tab=settings night={night}"),
+                ui_node(text="Red-light mode", checked=checked),
+                ui_node(text="Dark theme", checked="false"),
+                ui_node(text="Diagnostics"),
+                ui_node(desc="Back to app"),
+            ))
+        require_screen(settings_nodes(1, "true"), "settings", 1, "com.huntingdog")
+        require_screen(settings_nodes(0, "false"), "settings", 0, "com.huntingdog")
+        with self.assertRaises(RuntimeError):
+            require_screen(settings_nodes(1, "false"), "settings", 1, "com.huntingdog")
+        with self.assertRaises(RuntimeError):
+            require_screen(settings_nodes(0, "true"), "settings", 0, "com.huntingdog")
+
+    def test_blank_or_protected_png_is_not_proof(self):
+        blank = blank_png()
+        self.assertLess(png_evidence(blank)["non_zero_ratio"], 0.01)
+        with self.assertRaises(RuntimeError):
+            require_png_evidence(blank, (108, 240))
+
+    def test_rendered_png_passes_and_dimensions_must_match(self):
+        png = rendered_png()
+        evidence = require_png_evidence(png, (240, 108))
+        self.assertEqual(108, evidence["width"])
+        self.assertEqual(240, evidence["height"])
+        with self.assertRaises(RuntimeError):
+            require_png_evidence(png, (100, 100))
+
+    def test_incomplete_png_is_rejected(self):
+        with self.assertRaises(RuntimeError):
+            png_evidence(b"\x89PNG\r\n\x1a\n" + b"truncated")
+
+    def test_screen_size_uses_the_last_reported_size(self):
+        self.assertEqual((1080, 2400), parse_wm_size("Physical size: 1080x2400\n"))
+        self.assertEqual((720, 1280), parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1280\n"))
+        with self.assertRaises(RuntimeError):
+            parse_wm_size("no size here")
+
+    def test_node_center_requires_tappable_bounds(self):
+        self.assertEqual((5, 10), node_center({"bounds": "[0,0][10,20]"}))
+        self.assertEqual((0, 0, 10, 20), parse_bounds("[0,0][10,20]"))
+        with self.assertRaises(RuntimeError):
+            parse_bounds("not-bounds")
+        with self.assertRaises(RuntimeError):
+            node_center({"bounds": "[5,5][5,5]"})
 
 
 if __name__ == "__main__":

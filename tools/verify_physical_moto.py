@@ -15,11 +15,44 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
+import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 PERMISSIONS = ("android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION")
 APPS = {"free": "com.huntingdog", "pro": "com.huntingdog.pro"}
+
+# HD-26: a screenshot is only proof when the requested screen actually shows
+# its own controls. The banner alone (or a blank body under a valid banner)
+# must fail. Settings is the real global-settings hierarchy, not a tab string.
+TAB_SCREENS = {
+    "map": {
+        "title": "Hunting Dog • Map",
+        "texts": ("Drop pin", "Map tools"),
+        "descs": ("Open Settings",),
+    },
+    "atlas": {
+        "title": "Hunting Dog • Atlas",
+        "texts": ("Search regulations and public lands", "Regulations ("),
+        "descs": (),
+    },
+    "survival": {
+        "title": "Hunting Dog • Survival",
+        "texts": ("Search survival guides", "Category"),
+        "descs": (),
+    },
+    "vault": {
+        "title": "Hunting Dog • Vault",
+        "texts": ("Private encrypted vault", "Sovereign Mantle Mesh"),
+        "descs": (),
+    },
+    "settings": {
+        "title": "All settings",
+        "texts": ("Red-light mode", "Dark theme", "Diagnostics"),
+        "descs": ("Back to app",),
+    },
+}
 
 
 def validate_qa_paths(artifact_dir: Path, report: Path, root: Path = ROOT) -> None:
@@ -68,6 +101,117 @@ def require_instrumentation(output: str) -> None:
         text in output for text in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Process crashed")
     ):
         raise RuntimeError("Instrumentation did not prove success; inspect the retained output")
+
+
+def parse_nodes(xml: str) -> list[dict[str, str]]:
+    """Flatten a uiautomator dump into node attributes."""
+    try:
+        tree = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise RuntimeError(f"uiautomator dump was not valid XML: {error}")
+    return [dict(node.attrib) for node in tree.iter("node")]
+
+
+def require_switch_state(nodes: list[dict[str, str]], label: str, checked: bool) -> None:
+    matching = [node for node in nodes if label in node.get("text", "")]
+    if not matching:
+        raise RuntimeError(f"The {label!r} switch row is missing")
+    expected = "true" if checked else "false"
+    if not any(node.get("checked") == expected for node in matching):
+        raise RuntimeError(f"{label!r} was not {'on' if checked else 'off'}; the requested mode did not apply")
+
+
+def require_screen(nodes: list[dict[str, str]], tab: str, night: int, app: str) -> None:
+    """HD-26: assert the requested screen by its own controls, not a banner."""
+    expectation = TAB_SCREENS[tab]
+    state = f"HuntingDog verify tab={tab} night={night}"
+    if not any(node.get("content-desc") == state for node in nodes):
+        raise RuntimeError(f"Requested app state was not observed: {state}")
+    title = expectation["title"]
+    titles = [node for node in nodes if node.get("text") == title]
+    if not titles:
+        raise RuntimeError(f"{tab}: expected visible title {title!r}")
+    if not any(node.get("package") == app for node in titles):
+        raise RuntimeError(f"{tab}: title {title!r} did not come from {app}")
+    texts = [node.get("text", "") for node in nodes]
+    for required in expectation["texts"]:
+        if not any(required in text for text in texts):
+            raise RuntimeError(f"{tab}: required control {required!r} is missing; the body may be blank")
+    descs = [node.get("content-desc", "") for node in nodes]
+    for required in expectation["descs"]:
+        if required not in descs:
+            raise RuntimeError(f"{tab}: required accessibility action {required!r} is missing")
+    if tab == "settings":
+        require_switch_state(nodes, "Red-light mode", checked=night == 1)
+
+
+def parse_wm_size(output: str) -> tuple[int, int]:
+    matches = re.findall(r"(\d+)x(\d+)", output)
+    if not matches:
+        raise RuntimeError("Device screen size could not be read")
+    return int(matches[-1][0]), int(matches[-1][1])
+
+
+def parse_bounds(bounds: str) -> tuple[int, int, int, int]:
+    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds or "")
+    if not match:
+        raise RuntimeError(f"Node bounds are malformed: {bounds!r}")
+    left, top, right, bottom = (int(value) for value in match.groups())
+    return left, top, right, bottom
+
+
+def node_center(node: dict[str, str]) -> tuple[int, int]:
+    left, top, right, bottom = parse_bounds(node.get("bounds", ""))
+    if right <= left or bottom <= top:
+        raise RuntimeError("Node has no tappable area")
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def png_payload(png: bytes) -> tuple[int, int, bytes]:
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(b"IEND\xaeB`\x82"):
+        raise RuntimeError("Screenshot was not a complete PNG")
+    width, height = struct.unpack(">II", png[16:24])
+    position, compressed = 8, bytearray()
+    while position + 12 <= len(png):
+        length = struct.unpack(">I", png[position:position + 4])[0]
+        kind = png[position + 4:position + 8]
+        if kind == b"IDAT":
+            compressed += png[position + 8:position + 8 + length]
+        position += 12 + length
+        if kind == b"IEND":
+            break
+    if not compressed:
+        raise RuntimeError("Screenshot PNG has no image data")
+    return width, height, zlib.decompress(bytes(compressed))
+
+
+def png_evidence(png: bytes) -> dict[str, float | int]:
+    """Cheap visual evidence without trusting dimensions alone.
+
+    The decompressed scanlines of a blank or FLAG_SECURE (uniform) capture are
+    almost entirely zero filter bytes; a rendered UI has text and chrome. This
+    does not replace a rendered visual review, and a non-blank body under a
+    banner is caught by the screen-control assertions instead.
+    """
+    width, height, raw = png_payload(png)
+    non_zero = len(raw) - raw.count(0)
+    return {"width": width, "height": height,
+            "non_zero_ratio": non_zero / len(raw) if raw else 0.0}
+
+
+def require_png_evidence(
+    png: bytes,
+    expected_size: tuple[int, int] | None,
+    min_non_zero_ratio: float = 0.01,
+) -> dict[str, float | int]:
+    evidence = png_evidence(png)
+    if expected_size and {evidence["width"], evidence["height"]} != {expected_size[0], expected_size[1]}:
+        raise RuntimeError(
+            f"Screenshot is {evidence['width']}x{evidence['height']}, expected {expected_size[0]}x{expected_size[1]}"
+        )
+    if evidence["non_zero_ratio"] < min_non_zero_ratio:
+        raise RuntimeError("Screenshot is blank or protected (uniform pixels)")
+    return evidence
 
 
 def markdown(data: dict) -> str:
@@ -121,7 +265,7 @@ def markdown(data: dict) -> str:
     lines += ["", "## APK provenance", "", "| Edition | SHA-256 |", "|---|---|"]
     lines += [f"| {edition} | `{digest}` |" for edition, digest in data.get("apk_sha256", {}).items()]
     lines += ["", "## Deep-link screenshots", "",
-              "Each capture requires the requested visible heading and the app's actual tab/night semantics, plus a complete PNG.",
+              "Each capture requires the requested visible screen controls and the app's actual tab/night semantics, plus a complete PNG whose body is not blank or protected.",
               "Raw PNG/XML/log files remain gitignored under `artifacts/device_qa/moto_g_2025/`.",
               "", "| Edition | Tab | Night | Dimensions | PNG SHA-256 |", "|---|---|---:|---|---|"]
     lines += [f"| {shot['edition']} | {shot['tab']} | {shot['night']} | {shot['width']}×{shot['height']} | `{shot['sha256']}` |"
@@ -291,7 +435,17 @@ def main() -> None:
             if data["checks"][f"{edition}: observed hardware-backed vault wrapping key"] == "FAIL":
                 data["errors"].append(f"{edition}: actual wrapping-key security was not verified as TEE/StrongBox")
 
+        screen_size = parse_wm_size(adb("shell", "wm", "size"))
+        data["device"]["Screen size"] = f"{screen_size[0]}x{screen_size[1]}"
         ui_start = device_stamp()
+
+        def dump_ui() -> tuple[str, list[dict[str, str]]]:
+            remote = f"/sdcard/huntingdog-qa-{secrets.token_hex(8)}.xml"
+            adb("shell", "uiautomator", "dump", remote)
+            xml = adb("shell", "cat", remote)
+            adb("shell", "rm", remote)
+            return xml, parse_nodes(xml)
+
         for edition, app in APPS.items():
             for tab in ("map", "atlas", "survival", "vault", "settings"):
                 for night in (0, 1):
@@ -301,29 +455,50 @@ def main() -> None:
                         launch = adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", uri, "-p", app)
                         if "Error:" in launch:
                             raise RuntimeError("Deep link could not launch the requested edition")
-                        remote = f"/sdcard/huntingdog-qa-{edition}-{secrets.token_hex(8)}.xml"
-                        adb("shell", "uiautomator", "dump", remote)
-                        xml = adb("shell", "cat", remote)
-                        adb("shell", "rm", remote)
-                        tree = ET.fromstring(xml)
-                        nodes = list(tree.iter("node"))
-                        heading = f"Hunting Dog • {tab.title()}"
-                        state = f"HuntingDog verify tab={tab} night={night}"
-                        if not any(node.get("text") == heading for node in nodes) or not any(node.get("content-desc") == state for node in nodes):
-                            raise RuntimeError("Requested visible tab/night state was not observed; unlock the Moto if keyguard is showing")
+                        # HD-26: wait for the requested screen, then assert its
+                        # own controls. Unlock the Moto if keyguard is showing.
+                        deadline, last_error, xml, nodes = time.monotonic() + 20, None, "", []
+                        while time.monotonic() < deadline:
+                            try:
+                                xml, nodes = dump_ui()
+                                require_screen(nodes, tab, night, app)
+                                break
+                            except RuntimeError as failure:
+                                last_error = failure
+                                time.sleep(0.5)
+                        else:
+                            raise RuntimeError(
+                                f"Requested screen never became verifiable: {last_error}. "
+                                "Unlock the Moto and the app if either keyguard is showing."
+                            )
                         png = subprocess.run([args.adb, "-s", args.serial, "exec-out", "screencap", "-p"],
                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True).stdout
-                        if not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(b"IEND\xaeB`\x82"):
-                            raise RuntimeError("Screenshot was not a complete PNG")
-                        width, height = struct.unpack(">II", png[16:24])
-                        if width < 200 or height < 400:
-                            raise RuntimeError("Unexpected screenshot dimensions")
+                        evidence = require_png_evidence(png, screen_size)
                         name = f"{edition}-{tab}-night{night}"
                         (args.artifact_dir / f"{name}.png").write_bytes(png)
                         (args.artifact_dir / f"{name}.xml").write_text(xml, encoding="utf-8")
-                        data["screenshots"].append({"edition": edition, "tab": tab, "night": night, "width": width, "height": height,
-                                                    "sha256": hashlib.sha256(png).hexdigest()})
-                    step(f"{edition}: {tab} night={night} deep link / PNG", screenshot)
+                        data["screenshots"].append({
+                            "edition": edition, "tab": tab, "night": night,
+                            "width": evidence["width"], "height": evidence["height"],
+                            "sha256": hashlib.sha256(png).hexdigest()
+                        })
+                        if tab == "settings":
+                            # HD-26: prove the screen can be left again through
+                            # its own Back to app action.
+                            trigger = [node for node in nodes if node.get("content-desc") == "Back to app"]
+                            if not trigger:
+                                raise RuntimeError("Back to app was not found in the Settings hierarchy")
+                            x, y = node_center(trigger[0])
+                            adb("shell", "input", "tap", str(x), str(y))
+                            deadline = time.monotonic() + 10
+                            while time.monotonic() < deadline:
+                                _, after = dump_ui()
+                                if not any(node.get("text") == "All settings" for node in after) and any(
+                                        node.get("text", "").startswith("Hunting Dog • ") for node in after):
+                                    return
+                                time.sleep(0.5)
+                            raise RuntimeError("Back to app did not return to the tab screen")
+                    step(f"{edition}: {tab} night={night} deep link / controls / PNG", screenshot)
     except Exception as failure:
         data["errors"].append(str(failure))
         data["checks"]["Gate prerequisites"] = "FAIL"

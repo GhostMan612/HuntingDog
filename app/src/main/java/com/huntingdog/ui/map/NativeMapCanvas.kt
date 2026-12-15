@@ -5,15 +5,29 @@ package com.huntingdog.ui.map
 
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.opengl.EGL14
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -34,6 +48,7 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.*
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
+import java.util.Locale
 import kotlin.math.roundToInt
 
 // A-P3-22 / HD-17: bottom-sheet camera padding, in dp. The sheet height is
@@ -49,6 +64,157 @@ private const val SHEET_PADDING_DP = 320
 internal fun sheetCameraPaddingDp(sheetVisible: Boolean, screenHeightDp: Int): Int {
     if (!sheetVisible) return 0
     return SHEET_PADDING_DP.coerceAtMost(screenHeightDp.coerceAtLeast(0) / 2)
+}
+
+/**
+ * HD-31: metres covered by one screen pixel at [latitudeDeg] and [zoom] -
+ * the Web-Mercator ground resolution MapLibre projects with, clamped to the
+ * Mercator latitude limit so a polar coordinate stays finite.
+ */
+internal fun metersPerPixel(latitudeDeg: Double, zoom: Double): Double {
+    if (!latitudeDeg.isFinite() || !zoom.isFinite()) return Double.NaN
+    val clampedLat = latitudeDeg.coerceIn(-85.0, 85.0)
+    val cosLat = kotlin.math.cos(Math.toRadians(clampedLat))
+    return 156543.03392 * cosLat / Math.pow(2.0, zoom)
+}
+
+/**
+ * HD-31: the drawn accuracy-halo radius plus whether the illustrative
+ * clamp is active. A clamped circle is not an exact boundary - the scale
+ * readout says so instead of implying precision it does not have.
+ */
+internal data class AccuracyHalo(val radiusPx: Float, val clamped: Boolean)
+
+internal fun accuracyHaloPx(
+    accuracyMeters: Float?,
+    metersPerPixel: Double,
+    minPx: Float = 10f,
+    maxPx: Float = 220f
+): AccuracyHalo {
+    val accuracy = accuracyMeters?.takeIf { it.isFinite() && it >= 0f } ?: 25f
+    if (!metersPerPixel.isFinite() || metersPerPixel <= 0.0) return AccuracyHalo(minPx, clamped = true)
+    val raw = (accuracy / metersPerPixel).toFloat()
+    return when {
+        raw < minPx -> AccuracyHalo(minPx, clamped = true)
+        raw > maxPx -> AccuracyHalo(maxPx, clamped = true)
+        else -> AccuracyHalo(raw, clamped = false)
+    }
+}
+
+/**
+ * HD-31: a round scale distance (1/2/5 x 10^n) no larger than [rawMeters],
+ * for the map's scale bar label.
+ */
+internal fun niceScaleDistance(rawMeters: Double): Double {
+    if (!rawMeters.isFinite() || rawMeters <= 0.0) return 0.0
+    val exponent = kotlin.math.floor(Math.log10(rawMeters))
+    val base = Math.pow(10.0, exponent)
+    val step = listOf(1.0, 2.0, 5.0, 10.0).lastOrNull { it * base <= rawMeters } ?: 1.0
+    return step * base
+}
+
+/** HD-32: a screen-space point in pixels. Pure, so the ranking is JVM-testable. */
+internal data class ScreenPoint(val x: Float, val y: Float) {
+    fun distanceSquaredTo(other: ScreenPoint): Float {
+        val dx = x - other.x
+        val dy = y - other.y
+        return dx * dx + dy * dy
+    }
+}
+
+/**
+ * HD-32: ranks every feature inside the 48 dp touch box by projected
+ * distance from the tap, so the nearest pin is first instead of whichever
+ * feature the renderer happened to return first.
+ */
+internal fun rankPinCandidates(
+    hits: List<Pair<String, ScreenPoint>>,
+    tap: ScreenPoint
+): List<Pair<String, Float>> = hits
+    .map { (id, point) -> id to point.distanceSquaredTo(tap) }
+    .sortedBy { it.second }
+    .distinctBy { it.first }
+
+/**
+ * HD-32: more than one pin inside the box is ambiguous while the runner-up
+ * is still within the slop radius. Then the caller shows a short list
+ * instead of silently selecting the first hit.
+ */
+internal fun selectionIsAmbiguous(rankedDistancesSquared: List<Float>, slopPx: Float): Boolean =
+    rankedDistancesSquared.size >= 2 && rankedDistancesSquared[1] <= slopPx * slopPx
+
+/**
+ * HD-33: per-source payload memo. Each map source keeps its own immutable
+ * serialized geometry, so a wind edit (scent cone) never rebuilds the track
+ * payload, and a minute tick (pin trap colors) never rebuilds public lands.
+ * The map style effects are keyed on these strings instead of on every
+ * input at once.
+ */
+internal class SourcePayloadCache {
+    private val entries = mutableMapOf<String, Pair<Any?, String>>()
+
+    fun <T> payload(source: String, input: T, build: (T) -> String): String {
+        val cached = entries[source]
+        if (cached != null && cached.first == input) return cached.second
+        val built = build(input)
+        entries[source] = input to built
+        return built
+    }
+
+    fun cachedSources(): Set<String> = entries.keys.toSet()
+}
+
+/**
+ * HD-33: a bounded LRU for decoded bitmaps. The style re-load path decodes
+ * the same default glyph drawables every time; keeping at most [maxEntries]
+ * of them bounds memory while avoiding the repeat decode.
+ */
+internal class BoundedLruCache<K, V>(private val maxEntries: Int) {
+    init { require(maxEntries > 0) { "maxEntries must be positive" } }
+
+    private val entries = object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
+    }
+
+    fun get(key: K): V? = entries[key]
+    fun put(key: K, value: V): V? = entries.put(key, value)
+    fun size(): Int = entries.size
+    fun clear() = entries.clear()
+}
+
+/**
+ * HD-34: the map's overlay colors for day and red-light mode. Red-light
+ * mode never paints blue, white or yellow: the puck, heading, stroke and
+ * guidance line all stay in the red family, and the guidance line is
+ * dashed so it is still distinguishable from the heading spoke by shape.
+ */
+internal data class MapOverlayColors(
+    val puck: String,
+    val puckStroke: String,
+    val heading: String,
+    val guidance: String,
+    val accuracy: String,
+    val guidanceDashed: Boolean
+)
+
+internal fun mapOverlayColors(night: Boolean): MapOverlayColors = if (night) {
+    MapOverlayColors(
+        puck = "#FF3B30",
+        puckStroke = "#2A0000",
+        heading = "#FF8A80",
+        guidance = "#FFB4AB",
+        accuracy = "#FF3B30",
+        guidanceDashed = true
+    )
+} else {
+    MapOverlayColors(
+        puck = "#1976D2",
+        puckStroke = "#FFFFFF",
+        heading = "#1976D2",
+        guidance = "#FFD54F",
+        accuracy = "#448AFF",
+        guidanceDashed = false
+    )
 }
 
 /**
@@ -128,15 +294,34 @@ fun NativeMapCanvas(
     allowLiveTiles: Boolean = true,
     // A-P3-22: true while any bottom sheet is open, so the camera focal point
     // moves up and a selected pin does not sit under the sheet.
-    sheetOpen: Boolean = false
+    sheetOpen: Boolean = false,
+    // HD-32: several pins inside the 48 dp touch box - the caller shows a
+    // short selectable list instead of guessing.
+    onSelectMany: (List<String>) -> Unit = {},
+    // HD-32: "Show on map" from Details - center on the pin when the signal
+    // changes. The target is only read when the signal fires.
+    focusTarget: GeoCoordinate? = null,
+    focusSignal: Long = 0L
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var failure by remember { mutableStateOf<String?>(null) }
     val drop by rememberUpdatedState(onDrop)
     val select by rememberUpdatedState(onSelect)
+    val selectMany by rememberUpdatedState(onSelectMany)
+    val pinsRef by rememberUpdatedState(pins)
     val allowLiveTilesRef = remember { java.util.concurrent.atomic.AtomicBoolean(allowLiveTiles) }
     SideEffect { allowLiveTilesRef.set(allowLiveTiles) }
+    // HD-33: bounded bitmap caches shared across style re-loads. The default
+    // glyph drawables decode once per process composition instead of on
+    // every style load, and arbitrary mesh glyphs reuse the existing
+    // bounded raster cache.
+    val resourceBitmaps = remember { BoundedLruCache<String, Bitmap>(maxEntries = 32) }
+    val glyphBitmaps = remember { GlyphBitmapCache(maxEntries = 32) }
+    // HD-31: the halo is drawn in screen pixels, so a pure zoom change must
+    // refresh it. Camera idle is the one event that reports the settled zoom.
+    var cameraZoom by remember { mutableFloatStateOf(15f) }
+    var cameraIdleTick by remember { mutableLongStateOf(0L) }
     val view = remember {
         try {
             if (!MapGlSupport.available(context)) null else {
@@ -191,6 +376,8 @@ fun NativeMapCanvas(
             } else {
                 ready.cameraPosition = CameraPosition.Builder().target(LatLng(46.0, -94.5)).zoom(6.0).build()
             }
+            // HD-31: seed the halo's zoom before the first camera-idle event.
+            cameraZoom = ready.cameraPosition.zoom.toFloat()
             // HD-30: an intentional gesture outranks the first-fix follow;
             // every settled camera is remembered for the next composition.
             ready.addOnCameraMoveStartedListener { reason ->
@@ -198,7 +385,14 @@ fun NativeMapCanvas(
                     MapCameraMemory.userMoved = true
                 }
             }
-            ready.addOnCameraIdleListener { rememberCamera(ready) }
+            ready.addOnCameraIdleListener {
+                rememberCamera(ready)
+                // HD-31: the accuracy halo is a screen-space circle; a pure
+                // zoom change produces no sensor update, so the settled zoom
+                // is what refreshes it.
+                cameraZoom = ready.cameraPosition.zoom.toFloat()
+                cameraIdleTick++
+            }
             // HD-08: MapLibre's built-in attribution is an expandable control
             // (credit hidden behind a toggle), so it stays off here. The map
             // screen draws its own always-visible provider credit line, with
@@ -207,15 +401,34 @@ fun NativeMapCanvas(
             ready.uiSettings.isLogoEnabled = false
             ready.addOnMapLongClickListener { point -> drop(point.latitude, point.longitude); true }
             ready.addOnMapClickListener { point ->
-                // A-P3-21: 48 dp touch slop — query a box around the tap, not
+                // A-P3-21: 48 dp touch slop - query a box around the tap, not
                 // the exact point. Glove/field taps on the 8 dp pin circles
                 // missed with exact-point hit-testing.
                 val screen = ready.projection.toScreenLocation(point)
                 val slop = 24f * context.resources.displayMetrics.density
                 val box = RectF(screen.x - slop, screen.y - slop, screen.x + slop, screen.y + slop)
-                val hit = ready.queryRenderedFeatures(box, "tactical-pins").firstOrNull()
-                hit?.getStringProperty("id")?.let(select)
-                hit != null
+                // HD-32: every pin in the box is ranked by projected distance
+                // from the tap. One plausible pin selects directly; several
+                // are handed to the caller as a short list instead of the
+                // first feature the renderer returned.
+                val hits = ready.queryRenderedFeatures(box, "tactical-pins")
+                    .mapNotNull { feature -> feature.getStringProperty("id") }
+                    .distinct()
+                    .mapNotNull { id ->
+                        pinsRef.firstOrNull { it.id == id }?.let { pin ->
+                            val pinScreen = ready.projection.toScreenLocation(LatLng(pin.lat, pin.lon))
+                            id to ScreenPoint(pinScreen.x, pinScreen.y)
+                        }
+                    }
+                val ranked = rankPinCandidates(hits, ScreenPoint(screen.x, screen.y))
+                if (ranked.isNotEmpty()) {
+                    if (selectionIsAmbiguous(ranked.map { it.second }, slop)) {
+                        selectMany(ranked.take(5).map { it.first })
+                    } else {
+                        select(ranked.first().first)
+                    }
+                }
+                ranked.isNotEmpty()
             }
         }
         onDispose {
@@ -238,16 +451,29 @@ fun NativeMapCanvas(
             // under the glyph's image id, so the rendered pin is unchanged;
             // arbitrary (mesh-supplied) glyphs are rasterized on demand in
             // the pins effect below.
+            // HD-34: in red-light mode the bundled pin bitmaps are tinted
+            // into the red family instead of staying their bright day
+            // colours. The tinted copy is cached in the same bounded LRU.
+            fun pinBitmap(imageId: String, decode: () -> Bitmap?): Bitmap? {
+                val cacheKey = if (night) "$imageId@red" else imageId
+                resourceBitmaps.get(cacheKey)?.let { return it }
+                val decoded = decode() ?: return null
+                val result = if (night) redTinted(decoded) else decoded
+                resourceBitmaps.put(cacheKey, result)
+                return result
+            }
             MapGlyphRegistry.defaultGlyphsByType().forEach { (type, glyph) ->
                 val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
                 if (style.getImage(imageId) == null) {
-                    BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type))?.let {
-                        style.addImage(imageId, it)
-                    }
+                    pinBitmap(imageId) { BitmapFactory.decodeResource(context.resources, PinIconCatalog.drawableFor(type)) }
+                        ?.let { style.addImage(imageId, it) }
                 }
             }
-            BitmapFactory.decodeResource(context.resources, R.drawable.ic_pin_drone)?.let {
-                style.addImage("recon-drone", it)
+            val droneBitmap = pinBitmap("recon-drone") {
+                BitmapFactory.decodeResource(context.resources, R.drawable.ic_pin_drone)
+            }
+            if (droneBitmap != null && style.getImage("recon-drone") == null) {
+                style.addImage("recon-drone", droneBitmap)
             }
             style.addSource(GeoJsonSource("vault-pins"))
             style.addSource(GeoJsonSource("public-lands"))
@@ -275,8 +501,8 @@ fun NativeMapCanvas(
             style.addLayer(CircleLayer("mn-public-lands", "public-lands").withProperties(
                 circleColor(if (night) "#FF3B30" else "#5EC278"), circleRadius(5f)))
             style.addLayer(CircleLayer("tactical-pins", "vault-pins").withProperties(
-                circleColor(Expression.get("color")), circleRadius(8f),
-                circleStrokeColor(if (night) "#FF3B30" else "#FFFFFF"), circleStrokeWidth(1.5f)))
+                circleColor(Expression.get("color")), circleRadius(Expression.get("radius")),
+                circleStrokeColor(if (night) "#FFB4AB" else "#FFFFFF"), circleStrokeWidth(1.5f)))
             style.addLayer(LineLayer("recon-path-line", "recon-path").withProperties(
                 lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(3f)))
             // One SymbolLayer per glyph, in deterministic code-point order,
@@ -289,16 +515,21 @@ fun NativeMapCanvas(
             }
             style.addLayer(SymbolLayer("recon-waypoint-symbols", "recon-points").withProperties(
                 iconImage(Expression.get("icon")), iconSize(0.16f), iconAllowOverlap(true)))
+            val overlay = mapOverlayColors(night)
             style.addLayer(CircleLayer("location-accuracy", "user-location").withProperties(
-                circleColor("#448AFF"), circleOpacity(0.18f),
+                circleColor(overlay.accuracy), circleOpacity(if (night) 0.22f else 0.18f),
                 circleRadius(Expression.get("radius"))))
             style.addLayer(LineLayer("location-heading", "user-heading").withProperties(
-                lineColor("#1976D2"), lineWidth(3f)))
+                lineColor(overlay.heading), lineWidth(3f)))
             style.addLayer(CircleLayer("location-puck", "user-location").withProperties(
-                circleColor("#1976D2"), circleRadius(9f),
-                circleStrokeColor("#FFFFFF"), circleStrokeWidth(2f)))
-            style.addLayer(LineLayer("bearing-guidance-line", "bearing-guidance").withProperties(
-                lineColor("#FFD54F"), lineWidth(2.5f), lineOpacity(0.85f)))
+                circleColor(overlay.puck), circleRadius(9f),
+                circleStrokeColor(overlay.puckStroke), circleStrokeWidth(2f)))
+            val guidanceLayer = LineLayer("bearing-guidance-line", "bearing-guidance").withProperties(
+                lineColor(overlay.guidance), lineWidth(2.5f), lineOpacity(0.85f))
+            // HD-34: red-light mode pairs the guidance color with a dashed
+            // shape so it is not confused with the solid heading spoke.
+            if (overlay.guidanceDashed) guidanceLayer.withProperties(lineDasharray(arrayOf(2f, 2f)))
+            style.addLayer(guidanceLayer)
             loaded = style
             failure = null
         }
@@ -322,39 +553,92 @@ fun NativeMapCanvas(
             .zoom(local.details.zoom).build()
         rememberCamera(readyMap)
     }
-    LaunchedEffect(loaded, pins, lands, tracks, wind, activeStandId, now, night) {
-        val style = loaded ?: return@LaunchedEffect
-        style.getSourceAs<GeoJsonSource>("vault-pins")?.setGeoJson(collection(pins.map { pin ->
-            val color = if (night) "#FF3B30" else if (pin.type == PinType.TRAP) when (TrapCheckStatus.evaluate(pin, now).state) {
-                TrapState.OK -> "#66BB6A"; TrapState.DUE_SOON -> "#FFB300"; TrapState.OVERDUE -> "#EF5350"
-            } else "#90CAF9"
+    // HD-33: one memoized payload per map source, keyed on exactly that
+    // source's inputs. A wind edit only changes the scent payload; a minute
+    // tick only changes the pin payload; the track payload is untouched by
+    // both, so its effect never re-runs for them.
+    val payloads = remember { SourcePayloadCache() }
+    val pinPayload = payloads.payload("vault-pins", Triple(pins, night, now)) { (pinList, isNight, stamp) ->
+        collection(pinList.map { pin ->
+            val trapState = if (pin.type == PinType.TRAP) TrapCheckStatus.evaluate(pin, stamp).state else null
+            val color = if (isNight) "#FF3B30" else when (trapState) {
+                TrapState.OK -> "#66BB6A"
+                TrapState.DUE_SOON -> "#FFB300"
+                TrapState.OVERDUE -> "#EF5350"
+                null -> "#90CAF9"
+            }
+            // HD-34: trap urgency is also encoded in the radius, so red-light
+            // mode (where every pin is red) still distinguishes the states
+            // without relying on hue alone.
+            val radius = when (trapState) {
+                TrapState.OK -> 7f
+                TrapState.DUE_SOON -> 8.5f
+                TrapState.OVERDUE -> 10f
+                null -> 8f
+            }
             feature(point(pin.lat, pin.lon), buildJsonObject {
-                put("id", pin.id); put("color", color); put("glyph", MapGlyphRegistry.glyphForPin(pin))
+                put("id", pin.id); put("color", color)
+                put("glyph", MapGlyphRegistry.glyphForPin(pin)); put("radius", radius)
             })
-        }))
-        style.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(collection(lands.map {
+        })
+    }
+    val landPayload = payloads.payload("public-lands", lands) { landList ->
+        collection(landList.map {
             feature(point(it.centerLat, it.centerLon), buildJsonObject { put("name", it.name) })
-        }))
-        style.getSourceAs<GeoJsonSource>("vault-tracks")?.setGeoJson(collection(tracks.map { track ->
+        })
+    }
+    val trackPayload = payloads.payload("vault-tracks", tracks) { trackList ->
+        collection(trackList.map { track ->
             feature(buildJsonObject {
                 put("type", "LineString")
                 put("coordinates", buildJsonArray { track.points.forEach { add(buildJsonArray { add(it.lon); add(it.lat) }) } })
             })
-        }))
-        val stand = pins.firstOrNull { it.id == activeStandId && it.type == PinType.STAND_BLIND }
-        style.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(
-            if (stand != null && wind != null && wind.isFinite()) WindConeGeometry.geoJson(stand.lat, stand.lon, wind) else collection(emptyList()))
-        // Arbitrary (mesh-supplied) glyphs: rasterize each new glyph into a
-        // style image and add one SymbolLayer per glyph, the same shape as
-        // the defaults above. Guarded by getImage/getLayer so re-runs are
-        // no-ops; the style-load effect re-adds the defaults on style
-        // change and this effect re-runs on `loaded`, so dynamic layers
-        // come back with them.
-        val dynamicGlyphs = pins.map { MapGlyphRegistry.glyphForPin(it) }.toSet() - MapGlyphRegistry.defaultGlyphs()
+        })
+    }
+    val scentPayload = payloads.payload("scent-cone", Triple(pins, activeStandId, wind)) { (pinList, standId, windDeg) ->
+        val stand = pinList.firstOrNull { it.id == standId && it.type == PinType.STAND_BLIND }
+        if (stand != null && windDeg != null && windDeg.isFinite()) {
+            WindConeGeometry.geoJson(stand.lat, stand.lon, windDeg)
+        } else {
+            collection(emptyList())
+        }
+    }
+    val dynamicGlyphs = remember(pins) {
+        pins.map { MapGlyphRegistry.glyphForPin(it) }.toSet() - MapGlyphRegistry.defaultGlyphs()
+    }
+    LaunchedEffect(loaded, pinPayload) {
+        loaded?.getSourceAs<GeoJsonSource>("vault-pins")?.setGeoJson(pinPayload)
+    }
+    LaunchedEffect(loaded, landPayload) {
+        loaded?.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(landPayload)
+    }
+    LaunchedEffect(loaded, trackPayload) {
+        loaded?.getSourceAs<GeoJsonSource>("vault-tracks")?.setGeoJson(trackPayload)
+    }
+    LaunchedEffect(loaded, scentPayload) {
+        loaded?.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(scentPayload)
+    }
+    // Arbitrary (mesh-supplied) glyphs: rasterize each new glyph into a
+    // style image and add one SymbolLayer per glyph, the same shape as the
+    // defaults above. Guarded by getImage/getLayer so re-runs are no-ops;
+    // the style-load effect re-adds the defaults on style change and this
+    // effect re-runs on `loaded`, so dynamic layers come back with them.
+    // The glyph bitmaps come from the bounded cache (HD-33).
+    LaunchedEffect(loaded, dynamicGlyphs) {
+        val style = loaded ?: return@LaunchedEffect
         dynamicGlyphs.forEach { glyph ->
             val imageId = MapGlyphRegistry.imageIdForGlyph(glyph)
             if (style.getImage(imageId) == null) {
-                style.addImage(imageId, GlyphRasterizer.rasterize(glyph))
+                val rasterized = glyphBitmaps.getOrRasterize(glyph)
+                // HD-34: night glyphs are red-tinted too, cached in the
+                // same bounded LRU.
+                val bitmap = if (night) {
+                    resourceBitmaps.get("$imageId@red")
+                        ?: redTinted(rasterized).also { resourceBitmaps.put("$imageId@red", it) }
+                } else {
+                    rasterized
+                }
+                style.addImage(imageId, bitmap)
             }
             val spec = GlyphLayerPlan.specFor(MapGlyphLayer.TACTICAL_PINS, glyph)
             if (style.getLayer(spec.layerId) == null) {
@@ -404,20 +688,20 @@ fun NativeMapCanvas(
         }
         style.getSourceAs<GeoJsonSource>("recon-path")?.setGeoJson(collection(pathFeature))
     }
-    LaunchedEffect(loaded, userLocation, locationAccuracyM, headingDeg) {
+    LaunchedEffect(loaded, userLocation, locationAccuracyM, headingDeg, cameraIdleTick) {
         val style = loaded ?: return@LaunchedEffect
         if (userLocation == null) {
             style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(emptyList()))
             style.getSourceAs<GeoJsonSource>("user-heading")?.setGeoJson(collection(emptyList()))
             return@LaunchedEffect
         }
-        val zoom = map?.cameraPosition?.zoom ?: 15.0
+        // HD-31: refreshed on camera idle too, so a pure zoom change updates
+        // the screen-space halo instead of leaving the old radius behind.
+        val mpp = metersPerPixel(userLocation.lat, cameraZoom.toDouble())
         val latitudeCos = kotlin.math.cos(Math.toRadians(userLocation.lat)).coerceAtLeast(1e-6)
-        val metersPerPixel = 156543.03392 * latitudeCos /
-            Math.pow(2.0, zoom)
-        val radiusPx = ((locationAccuracyM ?: 25f) / metersPerPixel.toFloat()).coerceIn(10f, 220f)
+        val halo = accuracyHaloPx(locationAccuracyM, mpp)
         style.getSourceAs<GeoJsonSource>("user-location")?.setGeoJson(collection(listOf(
-            feature(point(userLocation.lat, userLocation.lon), buildJsonObject { put("radius", radiusPx) })
+            feature(point(userLocation.lat, userLocation.lon), buildJsonObject { put("radius", halo.radiusPx) })
         )))
         val headingFeatures = if (headingDeg != null && headingDeg.isFinite()) {
             val bearingRad = Math.toRadians(headingDeg)
@@ -488,9 +772,74 @@ fun NativeMapCanvas(
             lastCenterSignal = centerSignal
         }
     }
+    var lastFocusSignal by remember { mutableLongStateOf(0L) }
+    // HD-32: "Show on map" from Details re-centers on the pin at a readable
+    // zoom. The signal, not the target alone, decides when to move, so an
+    // ordinary recomposition never yanks the camera.
+    LaunchedEffect(map, focusSignal) {
+        val readyMap = map ?: return@LaunchedEffect
+        val target = focusTarget ?: return@LaunchedEffect
+        if (focusSignal <= 0L || focusSignal == lastFocusSignal) return@LaunchedEffect
+        lastFocusSignal = focusSignal
+        val zoom = readyMap.cameraPosition.zoom.coerceAtLeast(16.0)
+        readyMap.animateCamera(
+            CameraUpdateFactory.newLatLngZoom(LatLng(target.lat, target.lon), zoom), 500
+        )
+        MapCameraMemory.centeredOnFix = true
+    }
     Box(modifier) {
         if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         if (view == null || failure != null) Text(failure ?: "OpenGL unavailable. Use coordinate pin entry and offline pack management below.")
+        // HD-31: numeric accuracy plus a scale-aware legend. The halo is a
+        // screen-space illustration and is explicitly labelled when capped -
+        // it is never presented as an exact accuracy boundary.
+        userLocation?.let { location ->
+            MapAccuracyReadout(
+                accuracyMeters = locationAccuracyM,
+                mpp = metersPerPixel(location.lat, cameraZoom.toDouble()),
+                modifier = Modifier.align(Alignment.CenterStart)
+            )
+        }
+    }
+}
+
+/**
+ * HD-31: the numeric accuracy, a rounded scale bar, and an explicit
+ * "halo capped" note when the drawn circle is clamped.
+ */
+@Composable
+private fun MapAccuracyReadout(accuracyMeters: Float?, mpp: Double, modifier: Modifier = Modifier) {
+    if (!mpp.isFinite() || mpp <= 0.0) return
+    val halo = accuracyHaloPx(accuracyMeters, mpp)
+    val density = LocalDensity.current
+    val barWidthPx = with(density) { 56.dp.toPx() }
+    val barMeters = niceScaleDistance(mpp * barWidthPx)
+    if (barMeters <= 0.0) return
+    val barWidth = with(density) { (barMeters / mpp).toFloat().toDp() }
+    val color = MaterialTheme.colorScheme.onSurface
+    Column(
+        modifier.padding(4.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            accuracyMeters?.takeIf { it.isFinite() }?.let { "±%.0f m".format(Locale.ROOT, it) } ?: "±? m",
+            color = color,
+            style = MaterialTheme.typography.labelSmall
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(barWidth).height(3.dp).background(color))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                CompassTapeMath.formatDistanceMeters(barMeters),
+                color = color,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+        if (halo.clamped) {
+            Text("halo capped", color = color, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 
@@ -505,6 +854,24 @@ private fun rememberCamera(map: MapLibreMap) {
         tilt = position.tilt,
         bearing = position.bearing
     )
+}
+
+/**
+ * HD-34: recolors a decoded pin bitmap into the red-light family while
+ * keeping its alpha shape (SRC_IN). Only used in night mode; the result is
+ * cached in the bounded LRU by the caller.
+ */
+private fun redTinted(source: Bitmap, colorHex: String = "#FF6B63"): Bitmap {
+    val tinted = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(tinted)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        colorFilter = android.graphics.PorterDuffColorFilter(
+            android.graphics.Color.parseColor(colorHex),
+            android.graphics.PorterDuff.Mode.SRC_IN
+        )
+    }
+    canvas.drawBitmap(source, 0f, 0f, paint)
+    return tinted
 }
 
 private fun point(lat: Double, lon: Double) = buildJsonObject {
