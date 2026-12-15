@@ -12,7 +12,10 @@ import androidx.activity.compose.setContent
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.runtime.mutableStateOf
 import com.huntingdog.ui.HuntingDogApp
+import com.huntingdog.ui.SystemBarAppearance
 import com.huntingdog.ui.UiPreferences
+import com.huntingdog.ui.applySystemBarStyle
+import com.huntingdog.ui.systemBarStyle
 
 class MainActivity : ComponentActivity() {
     private val verification = mutableStateOf<VerificationRequest?>(null)
@@ -26,7 +29,8 @@ class MainActivity : ComponentActivity() {
         // no file and gets the dark launch theme. The manifest already applies
         // Theme.HuntingDog.Launch; this call only overrides it with the red
         // variant when red-light mode is stored.
-        if (UiPreferences.load(applicationContext.noBackupFilesDir).redLight) {
+        val preferences = UiPreferences.load(applicationContext.noBackupFilesDir)
+        if (preferences.redLight) {
             setTheme(R.style.Theme_HuntingDog_Launch_Red)
         } else {
             setTheme(R.style.Theme_HuntingDog_Launch)
@@ -39,12 +43,32 @@ class MainActivity : ComponentActivity() {
         // P6 layer 1: switch from the launch theme to the app theme before
         // any Compose content is set.
         setTheme(R.style.Theme_HuntingDog)
+        // HD-34: the window background and both system bars match the stored
+        // mode from the first app frame, so the handoff from the launch window
+        // (and any later permission dialog) cannot expose a bright default.
+        // Red-light wins over the light/dark preference inside systemBarStyle.
+        applySystemBarStyle(
+            window,
+            systemBarStyle(redLight = preferences.redLight, darkTheme = preferences.darkTheme)
+        )
         handleVerification(intent)
         // P3-e: keep vault pins, mesh QR packs and recon plans out of the
         // recents screenshot / screen recording surface. HD-26 keeps this in
         // production; only an explicit debug verification session lifts it.
         applyRecentsProtection()
         setContent { HuntingDogApp(verification = verification.value) }
+    }
+
+    // HD-34: a permission dialog (or another activity on top) can return with
+    // the platform default bar appearance; re-assert the last app-owned one.
+    override fun onResume() {
+        super.onResume()
+        applySystemBarStyle(window, SystemBarAppearance.current)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applySystemBarStyle(window, SystemBarAppearance.current)
     }
 
     override fun onNewIntent(intent: Intent) {

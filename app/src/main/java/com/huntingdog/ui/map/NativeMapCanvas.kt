@@ -37,6 +37,9 @@ import com.huntingdog.core.map.*
 import com.huntingdog.core.recon.ReconWaypoint
 import com.huntingdog.data.atlas.PublicLand
 import com.huntingdog.data.vault.*
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -153,6 +156,11 @@ internal fun selectionIsAmbiguous(rankedDistancesSquared: List<Float>, slopPx: F
 internal class SourcePayloadCache {
     private val entries = mutableMapOf<String, Pair<Any?, String>>()
 
+    // HD-33: preparation now runs on a background dispatcher, and a cancelled
+    // preparation can overlap the next one. The memo is tiny and the lock is
+    // held for one map read/write, so serializing access costs nothing next to
+    // the JSON serialization it protects.
+    @Synchronized
     fun <T> payload(source: String, input: T, build: (T) -> String): String {
         val cached = entries[source]
         if (cached != null && cached.first == input) return cached.second
@@ -161,8 +169,96 @@ internal class SourcePayloadCache {
         return built
     }
 
+    @Synchronized
     fun cachedSources(): Set<String> = entries.keys.toSet()
 }
+
+/**
+ * HD-33: everything the map sources are serialized from. A data class so
+ * produceState restarts only when one of these inputs actually changes.
+ */
+internal data class MapPayloadInputs(
+    val pins: List<VaultPin>,
+    val lands: List<PublicLand>,
+    val tracks: List<BreadcrumbTrack>,
+    val activeStandId: String?,
+    val wind: Double?,
+    val night: Boolean,
+    val now: Long
+)
+
+/** HD-33: the immutable serialized payload of each map source. */
+internal data class MapPayloads(
+    val pins: String,
+    val lands: String,
+    val tracks: String,
+    val scent: String
+)
+
+/**
+ * HD-33: pure payload preparation through the per-source memo. Dispatcher
+ * free, so it can run off the composition thread; the cache guarantees a
+ * source whose inputs did not change is not serialized again.
+ */
+internal fun prepareMapPayloads(cache: SourcePayloadCache, inputs: MapPayloadInputs): MapPayloads {
+    val pinPayload = cache.payload("vault-pins", Triple(inputs.pins, inputs.night, inputs.now)) { (pinList, isNight, stamp) ->
+        collection(pinList.map { pin ->
+            val trapState = if (pin.type == PinType.TRAP) TrapCheckStatus.evaluate(pin, stamp).state else null
+            val color = if (isNight) "#FF3B30" else when (trapState) {
+                TrapState.OK -> "#66BB6A"
+                TrapState.DUE_SOON -> "#FFB300"
+                TrapState.OVERDUE -> "#EF5350"
+                null -> "#90CAF9"
+            }
+            // HD-34: trap urgency is also encoded in the radius, so red-light
+            // mode (where every pin is red) still distinguishes the states
+            // without relying on hue alone.
+            val radius = when (trapState) {
+                TrapState.OK -> 7f
+                TrapState.DUE_SOON -> 8.5f
+                TrapState.OVERDUE -> 10f
+                null -> 8f
+            }
+            feature(point(pin.lat, pin.lon), buildJsonObject {
+                put("id", pin.id); put("color", color)
+                put("glyph", MapGlyphRegistry.glyphForPin(pin)); put("radius", radius)
+            })
+        })
+    }
+    val landPayload = cache.payload("public-lands", inputs.lands) { landList ->
+        collection(landList.map {
+            feature(point(it.centerLat, it.centerLon), buildJsonObject { put("name", it.name) })
+        })
+    }
+    val trackPayload = cache.payload("vault-tracks", inputs.tracks) { trackList ->
+        collection(trackList.map { track ->
+            feature(buildJsonObject {
+                put("type", "LineString")
+                put("coordinates", buildJsonArray { track.points.forEach { add(buildJsonArray { add(it.lon); add(it.lat) }) } })
+            })
+        })
+    }
+    val scentPayload = cache.payload("scent-cone", Triple(inputs.pins, inputs.activeStandId, inputs.wind)) { (pinList, standId, windDeg) ->
+        val stand = pinList.firstOrNull { it.id == standId && it.type == PinType.STAND_BLIND }
+        if (stand != null && windDeg != null && windDeg.isFinite()) {
+            WindConeGeometry.geoJson(stand.lat, stand.lon, windDeg)
+        } else {
+            collection(emptyList())
+        }
+    }
+    return MapPayloads(pinPayload, landPayload, trackPayload, scentPayload)
+}
+
+/**
+ * HD-33: prepares the payloads away from the caller's thread. The default is
+ * Dispatchers.Default; the parameter exists so a test can prove the build is
+ * actually dispatched instead of running inline.
+ */
+internal suspend fun prepareMapPayloadsOffMain(
+    cache: SourcePayloadCache,
+    inputs: MapPayloadInputs,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default
+): MapPayloads = withContext(dispatcher) { prepareMapPayloads(cache, inputs) }
 
 /**
  * HD-33: a bounded LRU for decoded bitmaps. The style re-load path decodes
@@ -558,65 +654,32 @@ fun NativeMapCanvas(
     // tick only changes the pin payload; the track payload is untouched by
     // both, so its effect never re-runs for them.
     val payloads = remember { SourcePayloadCache() }
-    val pinPayload = payloads.payload("vault-pins", Triple(pins, night, now)) { (pinList, isNight, stamp) ->
-        collection(pinList.map { pin ->
-            val trapState = if (pin.type == PinType.TRAP) TrapCheckStatus.evaluate(pin, stamp).state else null
-            val color = if (isNight) "#FF3B30" else when (trapState) {
-                TrapState.OK -> "#66BB6A"
-                TrapState.DUE_SOON -> "#FFB300"
-                TrapState.OVERDUE -> "#EF5350"
-                null -> "#90CAF9"
-            }
-            // HD-34: trap urgency is also encoded in the radius, so red-light
-            // mode (where every pin is red) still distinguishes the states
-            // without relying on hue alone.
-            val radius = when (trapState) {
-                TrapState.OK -> 7f
-                TrapState.DUE_SOON -> 8.5f
-                TrapState.OVERDUE -> 10f
-                null -> 8f
-            }
-            feature(point(pin.lat, pin.lon), buildJsonObject {
-                put("id", pin.id); put("color", color)
-                put("glyph", MapGlyphRegistry.glyphForPin(pin)); put("radius", radius)
-            })
-        })
-    }
-    val landPayload = payloads.payload("public-lands", lands) { landList ->
-        collection(landList.map {
-            feature(point(it.centerLat, it.centerLon), buildJsonObject { put("name", it.name) })
-        })
-    }
-    val trackPayload = payloads.payload("vault-tracks", tracks) { trackList ->
-        collection(trackList.map { track ->
-            feature(buildJsonObject {
-                put("type", "LineString")
-                put("coordinates", buildJsonArray { track.points.forEach { add(buildJsonArray { add(it.lon); add(it.lat) }) } })
-            })
-        })
-    }
-    val scentPayload = payloads.payload("scent-cone", Triple(pins, activeStandId, wind)) { (pinList, standId, windDeg) ->
-        val stand = pinList.firstOrNull { it.id == standId && it.type == PinType.STAND_BLIND }
-        if (stand != null && windDeg != null && windDeg.isFinite()) {
-            WindConeGeometry.geoJson(stand.lat, stand.lon, windDeg)
-        } else {
-            collection(emptyList())
-        }
+    val payloadInputs = MapPayloadInputs(pins, lands, tracks, activeStandId, wind, night, now)
+    // HD-33 (remaining gap): serializing the payloads is preparation, not
+    // composition. produceState runs it on Dispatchers.Default; only the
+    // finished immutable strings come back to the composition thread, and the
+    // style effects below stay on the main thread.
+    val prepared by produceState<MapPayloads?>(null, payloadInputs) {
+        value = prepareMapPayloadsOffMain(payloads, payloadInputs)
     }
     val dynamicGlyphs = remember(pins) {
         pins.map { MapGlyphRegistry.glyphForPin(it) }.toSet() - MapGlyphRegistry.defaultGlyphs()
     }
-    LaunchedEffect(loaded, pinPayload) {
-        loaded?.getSourceAs<GeoJsonSource>("vault-pins")?.setGeoJson(pinPayload)
+    LaunchedEffect(loaded, prepared?.pins) {
+        val payload = prepared ?: return@LaunchedEffect
+        loaded?.getSourceAs<GeoJsonSource>("vault-pins")?.setGeoJson(payload.pins)
     }
-    LaunchedEffect(loaded, landPayload) {
-        loaded?.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(landPayload)
+    LaunchedEffect(loaded, prepared?.lands) {
+        val payload = prepared ?: return@LaunchedEffect
+        loaded?.getSourceAs<GeoJsonSource>("public-lands")?.setGeoJson(payload.lands)
     }
-    LaunchedEffect(loaded, trackPayload) {
-        loaded?.getSourceAs<GeoJsonSource>("vault-tracks")?.setGeoJson(trackPayload)
+    LaunchedEffect(loaded, prepared?.tracks) {
+        val payload = prepared ?: return@LaunchedEffect
+        loaded?.getSourceAs<GeoJsonSource>("vault-tracks")?.setGeoJson(payload.tracks)
     }
-    LaunchedEffect(loaded, scentPayload) {
-        loaded?.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(scentPayload)
+    LaunchedEffect(loaded, prepared?.scent) {
+        val payload = prepared ?: return@LaunchedEffect
+        loaded?.getSourceAs<GeoJsonSource>("scent-cone")?.setGeoJson(payload.scent)
     }
     // Arbitrary (mesh-supplied) glyphs: rasterize each new glyph into a
     // style image and add one SymbolLayer per glyph, the same shape as the

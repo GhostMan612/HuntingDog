@@ -48,7 +48,9 @@ import kotlinx.coroutines.launch
  * a document picker can background (and re-lock) the activity, and rotation
  * disposes this composable. Only the passphrase is local, and it is never
  * saved: after a lock/backgrounding or rotation it is gone and must be typed
- * again. Nothing here disables the app lock or persists a passphrase.
+ * again. Nothing here disables the app lock or persists a passphrase. The
+ * preview resolves conflicts per record (keep local by default) and the undo
+ * it offers is sealed by the ViewModel, so it survives a restart.
  */
 @Composable
 fun VaultTransferSection(model: FieldViewModel) {
@@ -138,7 +140,9 @@ fun VaultTransferSection(model: FieldViewModel) {
         VaultImportPreviewDialog(
             preview = state,
             busy = mind.busy,
-            onApply = { resolution, restorePersona -> model.applyVaultImport(resolution, restorePersona) },
+            onApply = { resolution, restorePersona, replace ->
+                model.applyVaultImport(resolution, restorePersona, replace)
+            },
             onCancel = { model.discardVaultImportPreview() }
         )
     }
@@ -223,11 +227,14 @@ private fun VaultPassphraseDialog(
 private fun VaultImportPreviewDialog(
     preview: VaultImportPreviewState,
     busy: Boolean,
-    onApply: (VaultImportResolution, Boolean) -> Unit,
+    onApply: (VaultImportResolution, Boolean, VaultImportReplaceChoices) -> Unit,
     onCancel: () -> Unit
 ) {
     val plan = preview.plan
     var restorePersona by remember { mutableStateOf(false) }
+    // HD-28: per-record choices reset with the plan; the default is keep local.
+    var replace by remember(plan) { mutableStateOf(VaultImportReplaceChoices()) }
+    val counts = plan.countsWith(replace)
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Import preview") },
@@ -238,15 +245,15 @@ private fun VaultImportPreviewDialog(
             ) {
                 Text("Archive exported ${formatUtc(plan.exportedAtUtc)} from the ${plan.sourceEdition.ifBlank { "unknown" }} edition. Nothing is written until you choose Import.")
                 Text("Pins (${plan.archivePinCount})", style = MaterialTheme.typography.titleSmall)
-                Text(plan.pinCounts.summaryLine())
-                Text("After import: ${plan.pinsAfterDefaultImport} of ${if (plan.pinLimit == Int.MAX_VALUE) "unlimited" else plan.pinLimit.toString()} pin slots used.")
+                Text(counts.pins.summaryLine())
+                Text("After import: ${plan.pinsAfterImport(replace)} of ${if (plan.pinLimit == Int.MAX_VALUE) "unlimited" else plan.pinLimit.toString()} pin slots used.")
                 Text("Tracks", style = MaterialTheme.typography.titleSmall)
-                Text(plan.trackCounts.summaryLine())
+                Text(counts.tracks.summaryLine())
                 Text("Journal", style = MaterialTheme.typography.titleSmall)
-                Text(plan.journalCounts.summaryLine())
-                if (plan.pinCounts.overPinLimit > 0) {
+                Text(counts.journal.summaryLine())
+                if (counts.pins.overPinLimit > 0) {
                     Text(
-                        "Free pin limit ${plan.pinLimit}: ${plan.pinCounts.overPinLimit} new pin(s) stay in the archive and are not imported. A Pro archive is not rejected: delete pins or upgrade, then import again.",
+                        "Free pin limit ${plan.pinLimit}: ${counts.pins.overPinLimit} new pin(s) stay in the archive and are not imported. A Pro archive is not rejected: delete pins or upgrade, then import again.",
                         color = MaterialTheme.colorScheme.error
                     )
                 }
@@ -255,9 +262,29 @@ private fun VaultImportPreviewDialog(
                         "${plan.localOnlyTracks} track(s), ${plan.localOnlyJournal} journal entr(ies) exist only on this device.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                if (plan.conflictSamples.isNotEmpty()) {
-                    Text("Conflicts (kept local unless you choose otherwise)", style = MaterialTheme.typography.titleSmall)
-                    plan.conflictSamples.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                if (plan.conflicts.isNotEmpty()) {
+                    Text("Conflicts: decide per record (kept local by default)", style = MaterialTheme.typography.titleSmall)
+                    plan.conflicts.forEach { conflict ->
+                        val replaced = replace.isReplaced(conflict.kind, conflict.id)
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = replaced,
+                                role = Role.Switch
+                            ) { replace = replace.toggled(conflict.kind, conflict.id) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "• ${conflict.label}: " + if (replaced) "replace with archive" else "keep local",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Switch(checked = replaced, onCheckedChange = null)
+                        }
+                    }
+                    Text(
+                        "${replace.total} conflict(s) will be replaced by the archive copy.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 if (preview.personaAvailable) {
                     Row(
@@ -275,12 +302,18 @@ private fun VaultImportPreviewDialog(
         },
         confirmButton = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Button(enabled = !busy, onClick = { onApply(VaultImportResolution.KEEP_NEWEST, restorePersona) }) {
-                    Text("Import, keep local on conflicts")
+                Button(
+                    enabled = !busy,
+                    onClick = { onApply(VaultImportResolution.KEEP_NEWEST, restorePersona, replace) }
+                ) {
+                    Text("Import, keep local unless chosen")
                 }
                 if (plan.hasConflicts) {
-                    OutlinedButton(enabled = !busy, onClick = { onApply(VaultImportResolution.PREFER_ARCHIVE, restorePersona) }) {
-                        Text("Import, replace conflicts with archive")
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = { onApply(VaultImportResolution.PREFER_ARCHIVE, restorePersona, replace) }
+                    ) {
+                        Text("Import, replace all conflicts with archive")
                     }
                 }
             }

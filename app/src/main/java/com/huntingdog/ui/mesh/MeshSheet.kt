@@ -5,10 +5,12 @@ package com.huntingdog.ui.mesh
 
 import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,10 +32,167 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.huntingdog.core.mesh.MeshBearer
 import com.huntingdog.core.mesh.MeshPermissionPolicy
+import com.huntingdog.core.mesh.MeshPermissionState
 import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.MESH_LEDGER_PAGE_SIZE
 import com.huntingdog.ui.SosSendState
+
+/**
+ * HD-48: one readiness row per mesh transport. The transport reports only
+ * which bearers are running plus a free-text message, so the sheet maps that
+ * (and the permission/location/radio checks it already performs) onto a
+ * per-transport state. Discovery running is not a formed group and a radio
+ * send is never a delivery acknowledgement, so no row ever says "connected".
+ */
+internal enum class MeshRadioReadiness {
+    READY,
+    NEEDS_PERMISSION,
+    LOCATION_OFF,
+    RADIO_OFF,
+    UNAVAILABLE,
+    ERROR,
+    NOT_STARTED
+}
+
+internal data class MeshRadioStatus(
+    val bearer: MeshBearer,
+    val readiness: MeshRadioReadiness,
+    val title: String,
+    val detail: String,
+    val retryable: Boolean
+)
+
+internal fun meshRadioName(bearer: MeshBearer): String = when (bearer) {
+    MeshBearer.BLE -> "BLE"
+    MeshBearer.WIFI_DIRECT -> "Wi-Fi Direct"
+    MeshBearer.MESHTASTIC_LORA -> "Meshtastic LoRa"
+    MeshBearer.QR_OFFLINE -> "QR"
+}
+
+/**
+ * The transport's own failure text for [bearer], or null when [message] is
+ * not about that transport or does not describe a failure. This only labels
+ * the row; the sheet always prints the transport message verbatim as well.
+ */
+internal fun meshRadioFailureMessage(bearer: MeshBearer, message: String): String? {
+    val text = message.trim()
+    if (text.isEmpty()) return null
+    // Word boundaries: "available" must not count as a BLE message.
+    val namesBearer = when (bearer) {
+        MeshBearer.BLE -> Regex("\\bBLE\\b|\\bBluetooth\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        MeshBearer.WIFI_DIRECT -> Regex("\\bWi-?Fi(\\s+Direct)?\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> false
+    }
+    if (!namesBearer) return null
+    val failure = listOf("failed", "could not", "unavailable", "is off", "denied", "in use", "not active")
+        .any { text.contains(it, ignoreCase = true) }
+    return text.takeIf { failure }
+}
+
+/**
+ * HD-48: derives one transport's readiness from state the sheet already has.
+ * Permission, Location and radio-power problems win over discovery state;
+ * a running discovery reports readiness without claiming a connection, and
+ * a stopped radio is labelled "group not formed" for Wi-Fi Direct because no
+ * P2P group exists outside a send.
+ */
+internal fun meshRadioStatus(
+    bearer: MeshBearer,
+    sdkInt: Int,
+    grantedPermissions: Set<String>,
+    locationEnabled: Boolean,
+    radioAvailable: Boolean,
+    radioEnabled: Boolean,
+    discoveryActive: Boolean,
+    discoveredPeerCount: Int,
+    transportMessage: String
+): MeshRadioStatus {
+    val name = meshRadioName(bearer)
+    val kind = when (bearer) {
+        MeshBearer.BLE -> MeshRadioKind.BLE
+        MeshBearer.WIFI_DIRECT -> MeshRadioKind.WIFI_DIRECT
+        MeshBearer.MESHTASTIC_LORA, MeshBearer.QR_OFFLINE -> null
+    }
+    if (kind == null) {
+        return MeshRadioStatus(
+            bearer, MeshRadioReadiness.UNAVAILABLE, "$name: no radio",
+            "This build attaches no radio for $name. QR packs are the offline path.",
+            retryable = false
+        )
+    }
+    if (MeshPermissionPolicy.requiredPermissions(sdkInt, kind).any { it !in grantedPermissions }) {
+        return MeshRadioStatus(
+            bearer, MeshRadioReadiness.NEEDS_PERMISSION, "$name: needs permission",
+            MeshPermissionPolicy.userMessage(MeshPermissionState.MISSING_PERMISSION, kind),
+            retryable = false
+        )
+    }
+    if (MeshPermissionPolicy.requiresLocationToggle(sdkInt, kind) && !locationEnabled) {
+        return MeshRadioStatus(
+            bearer, MeshRadioReadiness.LOCATION_OFF, "$name: Location off",
+            MeshPermissionPolicy.userMessage(MeshPermissionState.LOCATION_TOGGLE_OFF, kind),
+            retryable = false
+        )
+    }
+    if (!radioAvailable) {
+        return MeshRadioStatus(
+            bearer, MeshRadioReadiness.UNAVAILABLE, "$name: unavailable",
+            "This device has no $name radio. QR packs remain available.",
+            retryable = false
+        )
+    }
+    if (!radioEnabled) {
+        return MeshRadioStatus(
+            bearer, MeshRadioReadiness.RADIO_OFF, "$name: radio off",
+            MeshPermissionPolicy.userMessage(MeshPermissionState.RADIO_DISABLED, kind),
+            retryable = true
+        )
+    }
+    if (discoveryActive) {
+        val peers = when (discoveredPeerCount) {
+            0 -> "no partner discovered yet"
+            1 -> "1 partner discovered"
+            else -> "$discoveredPeerCount partners discovered"
+        }
+        val detail = when (bearer) {
+            MeshBearer.BLE ->
+                "Discovery is on in the foreground ($peers). A send still needs the recipient's advertised BLE key."
+            else ->
+                "Discovery is on in the foreground ($peers). A Wi-Fi Direct group is formed per send; delivery is not acknowledged."
+        }
+        return MeshRadioStatus(bearer, MeshRadioReadiness.READY, "$name: ready", detail, retryable = false)
+    }
+    val failure = meshRadioFailureMessage(bearer, transportMessage)
+    if (failure != null) {
+        return MeshRadioStatus(bearer, MeshRadioReadiness.ERROR, "$name: error", failure, retryable = true)
+    }
+    val title: String
+    val detail: String
+    if (bearer == MeshBearer.WIFI_DIRECT) {
+        title = "Wi-Fi Direct: group not formed"
+        detail = "Discovery is off, so no group exists. Start discovery, or use QR/manual fallback."
+    } else {
+        title = "$name: not started"
+        detail = "Discovery is off. Start $name discovery, or use QR/manual fallback."
+    }
+    return MeshRadioStatus(bearer, MeshRadioReadiness.NOT_STARTED, title, detail, retryable = true)
+}
+
+@Composable
+private fun MeshRadioStatusRow(status: MeshRadioStatus, enabled: Boolean, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(status.title, style = MaterialTheme.typography.titleSmall)
+        Text(status.detail, style = MaterialTheme.typography.bodySmall)
+        if (status.retryable) {
+            CyberdeckButton(
+                style = CyberdeckButtonStyle.Ghost,
+                enabled = enabled,
+                onClick = onRetry
+            ) { Text("Retry ${meshRadioName(status.bearer)}") }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +242,29 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
         (MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.BLE) ||
             MeshPermissionPolicy.requiresLocationToggle(Build.VERSION.SDK_INT, MeshRadioKind.WIFI_DIRECT)) &&
             !systemLocationEnabled
+    // HD-48: radio power/capability for the per-transport readiness rows. The
+    // recheck tick is a Compose key: Retry re-reads adapter state instead of
+    // trusting a stale composition (there is no radio-state broadcast here).
+    var radioRecheckTick by remember { mutableIntStateOf(0) }
+    val bluetoothAdapter = remember(context) {
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+    }
+    val bluetoothAvailable = remember(context, bluetoothAdapter) {
+        bluetoothAdapter != null &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+    }
+    val wifiDirectAvailable = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)
+    }
+    val bluetoothEnabled = remember(radioRecheckTick, permissionTick, bluetoothAdapter) {
+        runCatching { bluetoothAdapter?.isEnabled == true }.getOrDefault(false)
+    }
+    val wifiEnabled = remember(radioRecheckTick, permissionTick, context) {
+        runCatching {
+            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+                ?.isWifiEnabled == true
+        }.getOrDefault(false)
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -137,7 +319,11 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 scanStatus = "QR code captured. Verify the contents, then continue below."
                 scanMode = null
             },
-            onClose = { scanMode = null }
+            onClose = { scanMode = null },
+            onManualEntry = {
+                scanMode = null
+                scanStatus = "Scanner closed. Paste the QR text into the field manually."
+            }
         )
     } else {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -164,6 +350,8 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 if (!state.canSend) {
                     Text("Free receive-only: pairing and verifying/recording incoming packets are available. Sending, pin packs, SOS and stand broadcasts require Pro or an active eligible trial.")
                 }
+                Text("Local pairing (no radio)", style = MaterialTheme.typography.titleMedium)
+                Text("Pairing exchanges trust cards in person. It starts no radio and proves no link.")
                 OutlinedTextField(
                     value = peerCard,
                     onValueChange = { peerCard = it.take(4096) },
@@ -194,6 +382,8 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         }
                     }
                 }
+                Text("Radio discovery (foreground only)", style = MaterialTheme.typography.titleMedium)
+                Text("Discovery finds nearby devices. It does not pair them, and a found device is not a delivery path until a send succeeds.")
                 if (missingPermissions.isNotEmpty()) {
                     Text("Radio permissions are optional for QR packs. They are needed only for BLE/Wi-Fi Direct discovery.")
                     CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { permissionLauncher.launch(missingPermissions.toTypedArray()) }) {
@@ -217,29 +407,61 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.BLE)) }) {
-                        Text("Discover BLE")
+                        Text("Start BLE discovery")
                     }
                     CyberdeckButton(enabled = !state.busy, onClick = { model.startMeshDiscovery(setOf(MeshBearer.WIFI_DIRECT)) }) {
-                        Text("Discover Wi-Fi")
+                        Text("Start Wi-Fi Direct discovery")
                     }
                     CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = !state.busy, onClick = { model.stopMeshDiscovery() }) {
                         Text("Stop radios")
                     }
                 }
-                Text("Active bearers: ${state.activeBearers.joinToString { it.name }.ifBlank { "none" }}. One-device validation does not claim radio range.")
+                // HD-48: one row per transport instead of a generic "connected"
+                // indicator. Each row is derived from permission, Location,
+                // radio power and discovery state; Retry restarts that radio.
+                listOf(MeshBearer.BLE, MeshBearer.WIFI_DIRECT).forEach { bearer ->
+                    val radioStatus = meshRadioStatus(
+                        bearer = bearer,
+                        sdkInt = Build.VERSION.SDK_INT,
+                        grantedPermissions = grantedRadioPermissions,
+                        locationEnabled = systemLocationEnabled,
+                        radioAvailable = if (bearer == MeshBearer.BLE) bluetoothAvailable else wifiDirectAvailable,
+                        radioEnabled = if (bearer == MeshBearer.BLE) bluetoothEnabled else wifiEnabled,
+                        discoveryActive = bearer in state.activeBearers,
+                        discoveredPeerCount = state.discoveredPeers.count { it.bearer == bearer },
+                        transportMessage = state.transportMessage
+                    )
+                    MeshRadioStatusRow(radioStatus, enabled = !state.busy) {
+                        radioRecheckTick++
+                        model.startMeshDiscovery(setOf(bearer))
+                    }
+                }
+                Text("One-device validation does not claim radio range. A radio send hands the pack to the transport; it is not a delivery acknowledgement.")
+                Text("Manual fallback (no radio): local pairing and QR text still work. Pair a partner, create a pack, then show or paste its QR text; a radio is only one way to move it.")
                 if (state.discoveredPeers.isEmpty()) {
                     Text("No radio partners discovered in this foreground session.")
                 } else {
-                    state.discoveredPeers.forEach { peer ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${peer.bearer} • ${peer.label} • ${peer.detail}")
-                            FilterChip(
-                                selected = selectedRadioKey == peer.key,
-                                onClick = { selectedRadioKey = peer.key },
-                                label = { Text("Select") }
-                            )
+                    state.discoveredPeers.groupBy { it.bearer }.forEach { (bearer, peers) ->
+                        Text("${meshRadioName(bearer)} partners (${peers.size})", style = MaterialTheme.typography.titleSmall)
+                        peers.forEach { peer ->
+                            val detail = if (bearer == MeshBearer.WIFI_DIRECT &&
+                                peer.detail.equals("Connected", ignoreCase = true)
+                            ) {
+                                "P2P device reports a group (delivery still not acknowledged)"
+                            } else {
+                                peer.detail
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${peer.label} • $detail", Modifier.weight(1f))
+                                FilterChip(
+                                    selected = selectedRadioKey == peer.key,
+                                    onClick = { selectedRadioKey = peer.key },
+                                    label = { Text("Select") }
+                                )
+                            }
                         }
                     }
+                    Text("Selecting a discovered device only addresses the next radio send; it does not pair the partner.")
                 }
                 OutlinedTextField(
                     value = message,
@@ -398,7 +620,9 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 if (state.generatedPack.isBlank()) {
                     Text("Create a text, pin-share, SOS, or stand-status pack first; sending enables once a pack exists. A sent pack is cleared and cannot be re-sent.")
                 }
+                Text("A radio send only hands the pack to the transport; delivery is not acknowledged. Confirm receipt on the partner device (its ledger shows the verified packet).")
 
+                Text("Manual QR fallback (no radio)", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = incoming,
                     onValueChange = { incoming = it.take(90_000) },

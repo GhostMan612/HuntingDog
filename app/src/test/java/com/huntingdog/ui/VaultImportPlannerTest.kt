@@ -25,7 +25,9 @@ import org.junit.Test
  * written. Acceptance cases from the field audit: an older archive must not
  * replace an edited local journal entry without an explicit choice, a second
  * identical import is a no-op, and a 26-pin Pro archive on Free stops at the
- * Free limit instead of bypassing it.
+ * Free limit instead of bypassing it. Follow-up cases: conflicts resolve one
+ * record at a time (default keep local), a newer local record is never
+ * replaced, and the rollback payload survives a simulated process death.
  */
 class VaultImportPlannerTest {
 
@@ -244,5 +246,171 @@ class VaultImportPlannerTest {
 
         val preferArchive = plan.rollbackFor(archive, emptyList(), emptyList(), locals, VaultImportResolution.PREFER_ARCHIVE)
         assertEquals("local text", preferArchive.replacedLocal.journal.single().body)
+    }
+
+    // HD-28 acceptance: per-record resolution. Each conflict is kept or
+    // replaced on its own, the default is keep local, and the preview counts
+    // follow the toggles.
+    @Test
+    fun perRecordChoicesKeepOrReplaceEachConflict() {
+        val archive = payload(
+            pins = listOf(
+                archivePin("p1", 100, "archive one"),
+                archivePin("p2", 100, "archive two"),
+                archivePin("p3", 100, "new")
+            ),
+            tracks = listOf(archiveTrack("t1", 10, "archive track")),
+            journal = listOf(archiveJournal("j1", "archive text"))
+        )
+        val localPins = listOf(localPin("p1", 100, "local one"), localPin("p2", 100, "local two"))
+        val localTracks = listOf(localTrack("t1", 10, "local track"))
+        val localJournal = listOf(localJournal("j1", "local text"))
+        val plan = planVaultImport(archive, localPins, localTracks, localJournal, 25)
+
+        assertEquals(4, plan.conflicts.size)
+        assertEquals(4, plan.conflictTotal)
+        assertEquals(
+            setOf("p1", "p2", "t1", "j1"),
+            plan.conflicts.map { it.id }.toSet()
+        )
+        val untouched = plan.importPayload(archive, VaultImportResolution.KEEP_NEWEST, false)
+        assertEquals(listOf("p3"), untouched.pins.map { it.id })
+        assertTrue(untouched.tracks.isEmpty())
+        assertTrue(untouched.journal.isEmpty())
+
+        val chosen = VaultImportReplaceChoices(pins = setOf("p1"), tracks = setOf("t1"))
+        val selected = plan.importPayload(archive, VaultImportResolution.KEEP_NEWEST, false, chosen)
+        assertEquals(listOf("p1", "p3"), selected.pins.map { it.id })
+        assertEquals(listOf("t1"), selected.tracks.map { it.id })
+        assertTrue(selected.journal.isEmpty())
+
+        val counts = plan.countsWith(chosen)
+        assertEquals(2, counts.conflictsReplaced)
+        assertEquals(1, counts.pins.conflicts)
+        assertEquals(1, counts.pins.conflictsReplaced)
+        assertEquals(0, counts.tracks.conflicts)
+        assertEquals(1, counts.tracks.conflictsReplaced)
+        assertEquals(1, counts.journal.conflicts)
+        assertEquals(1, plan.pinsAfterImport(chosen) - plan.pinsAfterDefaultImport)
+
+        val toggledBack = chosen.toggled(VaultImportRecordKind.PIN, "p1")
+        assertFalse(toggledBack.isReplaced(VaultImportRecordKind.PIN, "p1"))
+        assertTrue(toggledBack.isReplaced(VaultImportRecordKind.TRACK, "t1"))
+
+        val rollback = plan.rollbackFor(
+            archive, localPins, localTracks, localJournal, VaultImportResolution.KEEP_NEWEST, chosen
+        )
+        assertEquals(listOf("p1"), rollback.replacedLocal.pins.map { it.id })
+        assertEquals("local one", rollback.replacedLocal.pins.single().title)
+        assertEquals(listOf("t1"), rollback.replacedLocal.tracks.map { it.id })
+        assertTrue(rollback.replacedLocal.journal.isEmpty())
+        assertEquals(listOf("p3"), rollback.addedPinIds)
+        assertTrue(rollback.addedTrackIds.isEmpty())
+    }
+
+    // HD-28 acceptance: a newer local record is never replaced - not by the
+    // default, not by the global replace, and not by a per-record id (choices
+    // only resolve conflicts).
+    @Test
+    fun newerLocalRecordIsNeverReplacedWithoutAnExplicitConflictChoice() {
+        val archive = payload(
+            pins = listOf(archivePin("p1", 100)),
+            journal = listOf(archiveJournal("j1", "archive text", createdAt = 100))
+        )
+        val localPins = listOf(localPin("p1", 200, "edited local"))
+        val localJournal = listOf(localJournal("j1", "edited local", createdAt = 200))
+        val plan = planVaultImport(archive, localPins, emptyList(), localJournal, 25)
+
+        assertEquals(VaultImportStatus.LOCAL_NEWER, plan.pinStatus["p1"])
+        assertEquals(VaultImportStatus.LOCAL_NEWER, plan.journalStatus["j1"])
+        assertTrue(plan.conflicts.isEmpty())
+        assertTrue(plan.importPayload(archive, VaultImportResolution.KEEP_NEWEST, false).pins.isEmpty())
+        assertTrue(plan.importPayload(archive, VaultImportResolution.PREFER_ARCHIVE, false).pins.isEmpty())
+        assertTrue(plan.importPayload(archive, VaultImportResolution.PREFER_ARCHIVE, false).journal.isEmpty())
+
+        val forced = VaultImportReplaceChoices(pins = setOf("p1"), journal = setOf("j1"))
+        assertTrue(plan.importPayload(archive, VaultImportResolution.KEEP_NEWEST, false, forced).pins.isEmpty())
+        assertTrue(plan.importPayload(archive, VaultImportResolution.KEEP_NEWEST, false, forced).journal.isEmpty())
+        val rollback = plan.rollbackFor(
+            archive, localPins, emptyList(), localJournal, VaultImportResolution.PREFER_ARCHIVE, forced
+        )
+        assertTrue(rollback.isEmpty)
+    }
+
+    // HD-28 acceptance: the rollback payload is sealed to a store, survives a
+    // simulated process death (only the stored bytes are re-used), and is
+    // cleared after use or when a later import supersedes it.
+    @Test
+    fun rollbackPayloadSurvivesSimulatedProcessDeath() {
+        val storage = MemoryUndoStorage()
+        val key = ByteArray(32) { (it + 1).toByte() }
+        val archive = payload(pins = listOf(archivePin("p1", 300, "archive p1"), archivePin("p2", 100)))
+        val beforeImport = listOf(localPin("p1", 100, "local p1"))
+        val plan = planVaultImport(archive, beforeImport, emptyList(), emptyList(), 25)
+        val rollback = plan.rollbackFor(
+            archive, beforeImport, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST
+        )
+        assertEquals(listOf("p1"), rollback.replacedLocal.pins.map { it.id })
+        assertEquals(listOf("p2"), rollback.addedPinIds)
+
+        // Process 1 saves the rollback; the vault now holds the imported state.
+        VaultImportUndoJournal(storage) { key.copyOf() }.save(rollback)
+        val afterImport = listOf(localPin("p1", 300, "archive p1"), localPin("p2", 100))
+        assertFalse(String(storage.bytes!!, Charsets.UTF_8).contains("local p1"))
+
+        // Process death: every object except the store is gone, then a new
+        // journal is created over the same store.
+        val restored = requireNotNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+        assertEquals(listOf("p1"), restored.replacedLocal.pins.map { it.id })
+        assertEquals("local p1", restored.replacedLocal.pins.single().title)
+        assertEquals(100L, restored.replacedLocal.pins.single().updatedAtUtc)
+        assertEquals(listOf("p2"), restored.addedPinIds)
+
+        // Applying the restored undo returns the vault to its pre-import state.
+        val pinsAfterUndo = afterImport
+            .filterNot { it.id in restored.addedPinIds }
+            .map { pin ->
+                val localCopy = restored.replacedLocal.pins.firstOrNull { it.id == pin.id }
+                if (localCopy == null) pin
+                else pin.copy(title = localCopy.title, updatedAtUtc = localCopy.updatedAtUtc)
+            }
+        assertEquals(listOf("p1"), pinsAfterUndo.map { it.id })
+        assertEquals("local p1", pinsAfterUndo.single().title)
+        assertEquals(100L, pinsAfterUndo.single().updatedAtUtc)
+
+        // A later import supersedes the record; using the undo clears it.
+        VaultImportUndoJournal(storage) { key.copyOf() }.save(rollback.copy(addedPinIds = listOf("p9")))
+        assertEquals(
+            listOf("p9"),
+            requireNotNull(VaultImportUndoJournal(storage) { key.copyOf() }.load()).addedPinIds
+        )
+        VaultImportUndoJournal(storage) { key.copyOf() }.clear()
+        assertNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+    }
+
+    @Test
+    fun undoJournalRejectsAWrongKeyAndTamperedBytes() {
+        val storage = MemoryUndoStorage()
+        val key = ByteArray(32) { 7 }
+        val archive = payload(pins = listOf(archivePin("p1", 300, "archive p1")))
+        val locals = listOf(localPin("p1", 100, "local p1"))
+        val plan = planVaultImport(archive, locals, emptyList(), emptyList(), 25)
+        VaultImportUndoJournal(storage) { key.copyOf() }.save(
+            plan.rollbackFor(archive, locals, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST)
+        )
+
+        assertNull(VaultImportUndoJournal(storage) { ByteArray(32) { 8 } }.load())
+        storage.bytes = storage.bytes!!.copyOf().also {
+            it[it.lastIndex] = (it[it.lastIndex].toInt() xor 1).toByte()
+        }
+        assertNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+    }
+
+    /** In-memory [VaultImportUndoStorage]: only its bytes outlive a "process". */
+    private class MemoryUndoStorage : VaultImportUndoStorage {
+        var bytes: ByteArray? = null
+        override fun read(): ByteArray? = bytes?.copyOf()
+        override fun write(bytes: ByteArray) { this.bytes = bytes.copyOf() }
+        override fun clear() { bytes = null }
     }
 }

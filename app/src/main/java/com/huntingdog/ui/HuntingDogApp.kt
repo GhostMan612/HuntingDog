@@ -3,9 +3,15 @@
 
 package com.huntingdog.ui
 
-import android.provider.Settings
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import android.view.Window
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
@@ -95,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
@@ -441,6 +448,9 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
     )
 
     HuntingDogTheme(nightVisionMode = redLight, darkTheme = dark) {
+      // HD-34: system bars and the window background follow the same mode as
+      // the theme, including after a style change or a permission return.
+      SystemBars(redLight = redLight, darkTheme = dark)
       // REA wave 2, item 09 — app lock: while locked or obscured, the lock /
       // decoy screen replaces the whole app. Nothing behind it is composed,
       // so no vault-derived content can render in either state.
@@ -1035,6 +1045,118 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
       }
       }
       }
+    }
+}
+
+/**
+ * HD-34: one resolved appearance for the window and both system bars.
+ * [windowBackground], [statusBar] and [navigationBar] are ARGB ints;
+ * [darkIcons] means dark status/navigation icons for a light surface.
+ */
+internal data class SystemBarStyle(
+    val windowBackground: Int,
+    val statusBar: Int,
+    val navigationBar: Int,
+    val darkIcons: Boolean
+)
+
+/**
+ * HD-34: red-light wins over the light/dark preference. Its bars stay
+ * near-black with light icons even when the light theme is selected - a
+ * white bar with dark icons is exactly the bright exception red-light mode
+ * must not have. The normal light theme keeps dark icons on its light
+ * surface, and the dark theme keeps light icons on the field background.
+ * The colors mirror the theme's background roles (RedLightNightColors,
+ * FieldDarkColors, FieldLightColors in HuntingDogTheme.kt).
+ */
+internal fun systemBarStyle(redLight: Boolean, darkTheme: Boolean): SystemBarStyle = when {
+    redLight -> SystemBarStyle(
+        windowBackground = 0xFF050000.toInt(),
+        statusBar = 0xFF050000.toInt(),
+        navigationBar = 0xFF050000.toInt(),
+        darkIcons = false
+    )
+    darkTheme -> SystemBarStyle(
+        windowBackground = 0xFF0E1410.toInt(),
+        statusBar = 0xFF0E1410.toInt(),
+        navigationBar = 0xFF0E1410.toInt(),
+        darkIcons = false
+    )
+    else -> SystemBarStyle(
+        windowBackground = 0xFFF4F8F3.toInt(),
+        statusBar = 0xFFF4F8F3.toInt(),
+        navigationBar = 0xFFF4F8F3.toInt(),
+        darkIcons = true
+    )
+}
+
+/**
+ * HD-34: the last appearance the app applied. MainActivity re-asserts it when
+ * a permission dialog or the splash handoff returns focus.
+ */
+internal object SystemBarAppearance {
+    @Volatile
+    var current: SystemBarStyle = systemBarStyle(redLight = false, darkTheme = true)
+}
+
+/**
+ * HD-34: paints the window background and both system bars and sets the icon
+ * polarity. Bar colors are legacy on API 35+ (edge-to-edge ignores them), but
+ * the icon appearance and the window background still decide what is seen
+ * behind the bars, so the same call stays correct on every API level. The
+ * platform's own contrast scrim is turned off because the colors are already
+ * theme-owned.
+ */
+@Suppress("DEPRECATION")
+internal fun applySystemBarStyle(window: Window, style: SystemBarStyle) {
+    SystemBarAppearance.current = style
+    window.setBackgroundDrawable(ColorDrawable(style.windowBackground))
+    window.statusBarColor = style.statusBar
+    window.navigationBarColor = style.navigationBar
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Red-light and dark own their dark surface, so no platform scrim can
+        // come back bright there. The light theme keeps the platform contrast
+        // so its dark icons stay readable over arbitrary content.
+        window.isStatusBarContrastEnforced = style.darkIcons
+        window.isNavigationBarContrastEnforced = style.darkIcons
+    }
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = style.darkIcons
+        isAppearanceLightNavigationBars = style.darkIcons
+    }
+}
+
+/** HD-34: finds the hosting Activity through the themed context wrappers. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * HD-34: applies the system-bar appearance and re-applies it whenever the
+ * app resumes, so returning from a permission dialog cannot leave the
+ * platform default (bright) bars behind.
+ */
+@Composable
+private fun SystemBars(redLight: Boolean, darkTheme: Boolean) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(activity, owner, redLight, darkTheme) {
+        val window = activity?.window
+        if (window == null) {
+            onDispose { }
+        } else {
+            applySystemBarStyle(window, systemBarStyle(redLight, darkTheme))
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    applySystemBarStyle(window, SystemBarAppearance.current)
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
     }
 }
 

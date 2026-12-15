@@ -91,6 +91,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class TrackRecordingService : Service(), LocationListener {
@@ -143,9 +144,16 @@ class TrackRecordingService : Service(), LocationListener {
      * this also recovers the session after a vault lock/unlock cycle without
      * losing later fixes.
      */
-    private fun persist(action: suspend (RecorderSessionCoordinator) -> Unit) {
+    private fun persist(
+        countDropOnFailure: Boolean = false,
+        action: suspend (RecorderSessionCoordinator) -> Boolean
+    ) {
         val previous = sessionCoordinator
-        val durable = coordinator() ?: return
+        val durable = coordinator()
+        if (durable == null) {
+            if (countDropOnFailure) recordDroppedFix()
+            return
+        }
         val reattached = durable !== previous
         persistScope.launch {
             try {
@@ -160,14 +168,20 @@ class TrackRecordingService : Service(), LocationListener {
                     durable.pause()
                     durable.resume()
                 }
-                action(durable)
+                if (!action(durable) && countDropOnFailure) recordDroppedFix()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // The vault can close under the service; the next action
-                // rebinds to a fresh store.
+                // rebinds to a fresh store. A fix lost this way is counted.
+                if (countDropOnFailure) recordDroppedFix()
             }
         }
+    }
+
+    /** A fix was accepted in memory but could not be written durably. */
+    private fun recordDroppedFix() {
+        droppedFixesMutable.update { it + 1 }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -300,7 +314,8 @@ class TrackRecordingService : Service(), LocationListener {
         recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
-        persist { }
+        droppedFixesMutable.value = 0
+        persist { true }
         try {
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
@@ -428,7 +443,7 @@ class TrackRecordingService : Service(), LocationListener {
             )
             if (accepted) {
                 statisticsMutable.value = recorder.statistics
-                persist {
+                persist(countDropOnFailure = true) {
                     it.appendFix(
                         location.latitude, location.longitude,
                         location.takeIf { it.hasAltitude() }?.altitude,
@@ -597,6 +612,14 @@ class TrackRecordingService : Service(), LocationListener {
         // assuming its state.
         private val isRecordingMutable = MutableStateFlow(false)
         val isRecording: StateFlow<Boolean> = isRecordingMutable.asStateFlow()
+
+        /**
+         * Fixes the recorder accepted in memory but could not persist (vault
+         * locked, or the store vanished mid-flight). Reset when a new session
+         * starts; the UI shows it instead of silently losing points.
+         */
+        private val droppedFixesMutable = MutableStateFlow(0)
+        val droppedFixes: StateFlow<Int> = droppedFixesMutable.asStateFlow()
 
         private val isPausedMutable = MutableStateFlow(false)
         val isPaused: StateFlow<Boolean> = isPausedMutable.asStateFlow()

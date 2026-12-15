@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
+import android.util.AtomicFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.huntingdog.BuildConfig
@@ -25,6 +26,7 @@ import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.RoomRecordingSessionStore
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.VaultKeyStore
 import com.huntingdog.core.vault.TransferGeofence
 import com.huntingdog.core.vault.TransferJournal
 import com.huntingdog.core.vault.TransferPersona
@@ -84,9 +86,13 @@ import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.core.sensors.FieldSensorRepository
 import com.huntingdog.core.sensors.RecordingStoreProvider
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -103,6 +109,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 data class FieldState(
     val referenceLoading: Boolean = true,
@@ -320,11 +328,57 @@ data class VaultImportKindCounts(
     val localDeleted: Int = 0,
     val overPinLimit: Int = 0,
     val secretRetypes: Int = 0,
-    val duplicates: Int = 0
+    val duplicates: Int = 0,
+    /** HD-28: conflicts the user explicitly chose to replace in the preview. */
+    val conflictsReplaced: Int = 0
 ) {
-    val importedByDefault: Int get() = added + archiveNewer
+    val importedByDefault: Int get() = added + archiveNewer + conflictsReplaced
     val keptLocal: Int get() = localNewer + identical + localDeleted
     val skipped: Int get() = identical + localDeleted + overPinLimit + secretRetypes + duplicates
+}
+
+/** Which vault record a preview row resolves. */
+enum class VaultImportRecordKind { PIN, TRACK, JOURNAL }
+
+/**
+ * HD-28: one conflicting record offered in the preview. [id] is the archive
+ * id and [label] is display text (the archive title/name), never vault data
+ * that the dialog would not already show.
+ */
+data class VaultImportConflict(
+    val kind: VaultImportRecordKind,
+    val id: String,
+    val label: String
+)
+
+/**
+ * HD-28: the user's per-record resolution of conflicts, empty by default
+ * (keep local). Only [VaultImportStatus.CONFLICT] records can be replaced
+ * this way: a newer local record stays protected even when its id is listed.
+ */
+data class VaultImportReplaceChoices(
+    val pins: Set<String> = emptySet(),
+    val tracks: Set<String> = emptySet(),
+    val journal: Set<String> = emptySet()
+) {
+    fun ids(kind: VaultImportRecordKind): Set<String> = when (kind) {
+        VaultImportRecordKind.PIN -> pins
+        VaultImportRecordKind.TRACK -> tracks
+        VaultImportRecordKind.JOURNAL -> journal
+    }
+
+    fun isReplaced(kind: VaultImportRecordKind, id: String): Boolean = id in ids(kind)
+
+    fun toggled(kind: VaultImportRecordKind, id: String): VaultImportReplaceChoices {
+        val next = ids(kind).let { if (id in it) it - id else it + id }
+        return when (kind) {
+            VaultImportRecordKind.PIN -> copy(pins = next)
+            VaultImportRecordKind.TRACK -> copy(tracks = next)
+            VaultImportRecordKind.JOURNAL -> copy(journal = next)
+        }
+    }
+
+    val total: Int get() = pins.size + tracks.size + journal.size
 }
 
 /** How the user resolves same-timestamp conflicts in the preview. */
@@ -358,7 +412,9 @@ data class VaultImportPlan(
     val localPinCount: Int,
     val archivePinCount: Int,
     val personaAvailable: Boolean,
-    val conflictSamples: List<String>
+    val conflictSamples: List<String>,
+    /** HD-28: every conflicting record, so the preview can resolve them one by one. */
+    val conflicts: List<VaultImportConflict> = emptyList()
 ) {
     val pinsAfterDefaultImport: Int get() = localPinCount + pinCounts.importedByDefault
     val hasConflicts: Boolean
@@ -366,39 +422,89 @@ data class VaultImportPlan(
     val keptLocalTotal: Int get() = pinCounts.keptLocal + trackCounts.keptLocal + journalCounts.keptLocal
     val conflictTotal: Int get() = pinCounts.conflicts + trackCounts.conflicts + journalCounts.conflicts
     val overPinLimitTotal: Int get() = pinCounts.overPinLimit
+
+    /** HD-28: pin slots after the default import plus the user's per-record choices. */
+    fun pinsAfterImport(choices: VaultImportReplaceChoices = VaultImportReplaceChoices()): Int =
+        localPinCount + countsWith(choices).pins.importedByDefault
+
+    /**
+     * HD-28: the preview counts after per-record choices. A chosen conflict
+     * moves from [VaultImportKindCounts.conflicts] to
+     * [VaultImportKindCounts.conflictsReplaced] (and therefore into
+     * [VaultImportKindCounts.importedByDefault]); nothing else changes, so
+     * the Free pin-limit and keep-local figures stay honest.
+     */
+    fun countsWith(choices: VaultImportReplaceChoices): VaultImportChoiceCounts {
+        fun adjusted(
+            statuses: Map<String, VaultImportStatus>,
+            counts: VaultImportKindCounts,
+            chosen: Set<String>
+        ): VaultImportKindCounts {
+            val replaced = statuses.count { (id, status) ->
+                status == VaultImportStatus.CONFLICT && id in chosen
+            }
+            return counts.copy(
+                conflicts = counts.conflicts - replaced,
+                conflictsReplaced = counts.conflictsReplaced + replaced
+            )
+        }
+        return VaultImportChoiceCounts(
+            pins = adjusted(pinStatus, pinCounts, choices.pins),
+            tracks = adjusted(trackStatus, trackCounts, choices.tracks),
+            journal = adjusted(journalStatus, journalCounts, choices.journal)
+        )
+    }
+}
+
+/** HD-28: counts for all three record kinds after per-record choices. */
+data class VaultImportChoiceCounts(
+    val pins: VaultImportKindCounts,
+    val tracks: VaultImportKindCounts,
+    val journal: VaultImportKindCounts
+) {
+    val conflictsReplaced: Int
+        get() = pins.conflictsReplaced + tracks.conflictsReplaced + journal.conflictsReplaced
 }
 
 /** The archive subset the user asked to write, plus the persona opt-in. */
 internal fun VaultImportPlan.importPayload(
     payload: VaultTransferPayload,
     resolution: VaultImportResolution,
-    restorePersona: Boolean
+    restorePersona: Boolean,
+    replace: VaultImportReplaceChoices = VaultImportReplaceChoices()
 ): VaultTransferPayload = VaultTransferPayload(
     formatVersion = payload.formatVersion,
     exportedAtUtc = payload.exportedAtUtc,
     sourceEdition = payload.sourceEdition,
     itemCounts = payload.itemCounts,
-    pins = payload.pins.distinctBy { it.id }.filter { acceptedImportStatus(pinStatus[it.id], resolution) },
-    tracks = payload.tracks.distinctBy { it.id }.filter { acceptedImportStatus(trackStatus[it.id], resolution) },
-    journal = payload.journal.distinctBy { it.id }.filter { acceptedImportStatus(journalStatus[it.id], resolution) },
+    pins = payload.pins.distinctBy { it.id }
+        .filter { accepts(VaultImportRecordKind.PIN, it.id, pinStatus[it.id], resolution, replace) },
+    tracks = payload.tracks.distinctBy { it.id }
+        .filter { accepts(VaultImportRecordKind.TRACK, it.id, trackStatus[it.id], resolution, replace) },
+    journal = payload.journal.distinctBy { it.id }
+        .filter { accepts(VaultImportRecordKind.JOURNAL, it.id, journalStatus[it.id], resolution, replace) },
     persona = if (restorePersona) payload.persona else null
 )
 
-private fun acceptedImportStatus(
+private fun VaultImportPlan.accepts(
+    kind: VaultImportRecordKind,
+    id: String,
     status: VaultImportStatus?,
-    resolution: VaultImportResolution
+    resolution: VaultImportResolution,
+    replace: VaultImportReplaceChoices
 ): Boolean = when (status) {
     VaultImportStatus.ADD, VaultImportStatus.ARCHIVE_NEWER -> true
-    VaultImportStatus.CONFLICT -> resolution == VaultImportResolution.PREFER_ARCHIVE
+    VaultImportStatus.CONFLICT ->
+        resolution == VaultImportResolution.PREFER_ARCHIVE || replace.isReplaced(kind, id)
     else -> false
 }
 
 /**
- * What an applied import changed, so it can be undone in this session: the
- * local copies of every record the import overwrote, and the ids it added.
- * The undo is deliberately memory-only - it never touches disk and ends with
- * the process, because persisting vault contents outside SQLCipher is not
- * acceptable.
+ * What an applied import changed, so it can be undone: the local copies of
+ * every record the import overwrote, and the ids it added. The payload is
+ * vault content, so it is only ever held in memory or sealed by
+ * [VaultImportUndoJournal] under the vault key - never written in clear.
+ * Added pins are removed by tombstoning, like a user delete.
  */
 internal data class VaultImportRollback(
     val replacedLocal: VaultTransferPayload,
@@ -417,11 +523,13 @@ internal fun VaultImportPlan.rollbackFor(
     localPins: List<VaultPin>,
     localTracks: List<BreadcrumbTrack>,
     localJournal: List<JournalEntry>,
-    resolution: VaultImportResolution
+    resolution: VaultImportResolution,
+    replace: VaultImportReplaceChoices = VaultImportReplaceChoices()
 ): VaultImportRollback {
-    fun replaced(status: VaultImportStatus?): Boolean =
+    fun replaced(kind: VaultImportRecordKind, id: String, status: VaultImportStatus?): Boolean =
         status == VaultImportStatus.ARCHIVE_NEWER ||
-            (status == VaultImportStatus.CONFLICT && resolution == VaultImportResolution.PREFER_ARCHIVE)
+            (status == VaultImportStatus.CONFLICT &&
+                (resolution == VaultImportResolution.PREFER_ARCHIVE || replace.isReplaced(kind, id)))
     val pinsById = localPins.associateBy { it.id }
     val tracksById = localTracks.associateBy { it.id }
     val journalById = localJournal.associateBy { it.id }
@@ -431,11 +539,14 @@ internal fun VaultImportPlan.rollbackFor(
             exportedAtUtc = System.currentTimeMillis(),
             sourceEdition = "rollback",
             itemCounts = emptyMap(),
-            pins = payload.pins.distinctBy { it.id }.filter { replaced(pinStatus[it.id]) }
+            pins = payload.pins.distinctBy { it.id }
+                .filter { replaced(VaultImportRecordKind.PIN, it.id, pinStatus[it.id]) }
                 .mapNotNull { pinsById[it.id]?.toTransferPin() },
-            tracks = payload.tracks.distinctBy { it.id }.filter { replaced(trackStatus[it.id]) }
+            tracks = payload.tracks.distinctBy { it.id }
+                .filter { replaced(VaultImportRecordKind.TRACK, it.id, trackStatus[it.id]) }
                 .mapNotNull { tracksById[it.id]?.toTransferTrack() },
-            journal = payload.journal.distinctBy { it.id }.filter { replaced(journalStatus[it.id]) }
+            journal = payload.journal.distinctBy { it.id }
+                .filter { replaced(VaultImportRecordKind.JOURNAL, it.id, journalStatus[it.id]) }
                 .mapNotNull { journalById[it.id]?.toTransferJournal() }
         ),
         addedPinIds = payload.pins.distinctBy { it.id }.filter { pinStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
@@ -514,20 +625,20 @@ internal fun planVaultImport(
     val archivePinIds = archivePins.mapTo(mutableSetOf()) { it.id }
     val archiveTrackIds = archiveTracks.mapTo(mutableSetOf()) { it.id }
     val archiveJournalIds = archiveJournal.mapTo(mutableSetOf()) { it.id }
+    val conflicts = buildList {
+        archivePins.filter { pinStatus[it.id] == VaultImportStatus.CONFLICT }.forEach {
+            add(VaultImportConflict(VaultImportRecordKind.PIN, it.id, "Pin \"${it.title}\""))
+        }
+        archiveTracks.filter { trackStatus[it.id] == VaultImportStatus.CONFLICT }.forEach {
+            add(VaultImportConflict(VaultImportRecordKind.TRACK, it.id, "Track \"${it.name}\""))
+        }
+        archiveJournal.filter { journalStatus[it.id] == VaultImportStatus.CONFLICT }.forEach {
+            add(VaultImportConflict(VaultImportRecordKind.JOURNAL, it.id, "Journal \"${it.title}\""))
+        }
+    }
     val conflictSamples = buildList {
-        archivePins.firstOrNull { pinStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
-            add("Pin \"${it.title}\": same timestamp, different contents")
-        }
-        archiveTracks.firstOrNull { trackStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
-            add("Track \"${it.name}\": same timestamp, different contents")
-        }
-        archiveJournal.firstOrNull { journalStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
-            add("Journal \"${it.title}\": same timestamp, different contents")
-        }
-        val more = pinStatus.values.count { it == VaultImportStatus.CONFLICT } +
-            trackStatus.values.count { it == VaultImportStatus.CONFLICT } +
-            journalStatus.values.count { it == VaultImportStatus.CONFLICT } - size
-        if (more > 0) add("+ $more more conflict(s)")
+        conflicts.take(3).forEach { add("${it.label}: same timestamp, different contents") }
+        if (conflicts.size > 3) add("+ ${conflicts.size - 3} more conflict(s)")
     }
 
     return VaultImportPlan(
@@ -546,7 +657,8 @@ internal fun planVaultImport(
         localPinCount = localPinCount,
         archivePinCount = payload.pins.size,
         personaAvailable = payload.persona != null,
-        conflictSamples = conflictSamples
+        conflictSamples = conflictSamples,
+        conflicts = conflicts
     )
 }
 
@@ -580,6 +692,7 @@ private fun countsOf(
 internal fun VaultImportKindCounts.summaryLine(): String {
     val parts = mutableListOf("new $added", "archive newer $archiveNewer", "local kept ${localNewer + identical}")
     if (conflicts > 0) parts += "conflicts $conflicts"
+    if (conflictsReplaced > 0) parts += "conflicts replaced by you $conflictsReplaced"
     if (localDeleted > 0) parts += "locally deleted $localDeleted"
     if (overPinLimit > 0) parts += "over pin limit $overPinLimit"
     if (secretRetypes > 0) parts += "secret retype blocked $secretRetypes"
@@ -592,6 +705,158 @@ data class VaultImportPreviewState(
     val plan: VaultImportPlan,
     val personaAvailable: Boolean
 )
+
+// ---------------------------------------------------------------------------
+// HD-28: durable undo journal
+// ---------------------------------------------------------------------------
+
+/**
+ * Byte storage behind [VaultImportUndoJournal]. Production uses
+ * [AtomicFileVaultImportUndoStorage] in noBackupFilesDir; the JVM tests use an
+ * in-memory store with the same contract to simulate process death.
+ */
+internal interface VaultImportUndoStorage {
+    fun read(): ByteArray?
+    fun write(bytes: ByteArray)
+    fun clear()
+}
+
+/** Crash-safe file storage: AtomicFile keeps the old copy until the new one is complete. */
+internal class AtomicFileVaultImportUndoStorage(file: File) : VaultImportUndoStorage {
+    private val base = file
+    private val atomic = AtomicFile(file)
+
+    override fun read(): ByteArray? {
+        if (!base.exists() && !File(base.path + ".bak").exists()) return null
+        return runCatching { atomic.openRead().use { it.readBytes() } }.getOrNull()
+    }
+
+    override fun write(bytes: ByteArray) {
+        val output = atomic.startWrite()
+        try {
+            output.write(bytes)
+            atomic.finishWrite(output)
+        } catch (failure: Exception) {
+            atomic.failWrite(output)
+            throw failure
+        }
+    }
+
+    override fun clear() {
+        atomic.delete()
+    }
+}
+
+@Serializable
+private data class VaultImportUndoRecord(
+    val version: Int = VaultImportUndoJournal.RECORD_VERSION,
+    val replacedLocal: VaultTransferPayload,
+    val addedPinIds: List<String> = emptyList(),
+    val addedTrackIds: List<String> = emptyList(),
+    val addedJournalIds: List<String> = emptyList()
+)
+
+/**
+ * HD-28: the durable rollback payload. It survives process death, backgrounding
+ * and lock/unlock (the file is sealed under the vault key and read again only
+ * once the vault is unlocked); it is cleared when the undo is used or when a
+ * later import supersedes it. What survives is exactly the pre-import copies of
+ * the replaced pins/tracks/journal entries plus the ids of the added records -
+ * not the archive, the preview or the passphrase. If the user edits a replaced
+ * record between the import and the undo, the undo still restores the
+ * pre-import copy, so it is offered as "undo the last import", not as a merge.
+ */
+internal class VaultImportUndoJournal(
+    private val storage: VaultImportUndoStorage,
+    private val key: () -> ByteArray
+) {
+    fun save(rollback: VaultImportRollback) {
+        val record = VaultImportUndoRecord(
+            replacedLocal = rollback.replacedLocal,
+            addedPinIds = rollback.addedPinIds,
+            addedTrackIds = rollback.addedTrackIds,
+            addedJournalIds = rollback.addedJournalIds
+        )
+        val plaintext = undoJson
+            .encodeToString(VaultImportUndoRecord.serializer(), record)
+            .toByteArray(Charsets.UTF_8)
+        try {
+            storage.write(seal(plaintext, key()))
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    fun load(): VaultImportRollback? {
+        val envelope = storage.read() ?: return null
+        val plaintext = runCatching { open(envelope, key()) }.getOrNull() ?: return null
+        try {
+            val record = runCatching {
+                undoJson.decodeFromString(
+                    VaultImportUndoRecord.serializer(),
+                    plaintext.toString(Charsets.UTF_8)
+                )
+            }.getOrNull() ?: return null
+            if (record.version != RECORD_VERSION) return null
+            return VaultImportRollback(
+                replacedLocal = record.replacedLocal,
+                addedPinIds = record.addedPinIds,
+                addedTrackIds = record.addedTrackIds,
+                addedJournalIds = record.addedJournalIds
+            )
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    fun clear() = storage.clear()
+
+    companion object {
+        const val RECORD_VERSION = 1
+        private const val ENVELOPE_VERSION = 1
+        private const val IV_BYTES = 12
+        private const val TAG_BITS = 128
+        private val AAD = "huntingdog.vault-import-undo.v1".toByteArray(Charsets.UTF_8)
+
+        private val undoJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+        /** Domain-separated subkey: the vault key is never reused as an AES key directly. */
+        fun deriveKey(vaultKey: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").run {
+            update(AAD)
+            digest(vaultKey)
+        }
+
+        private fun seal(plaintext: ByteArray, keyBytes: ByteArray): ByteArray {
+            val key = SecretKeySpec(keyBytes, "AES")
+            keyBytes.fill(0)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, key)
+                updateAAD(AAD)
+            }
+            return byteArrayOf(ENVELOPE_VERSION.toByte()) + cipher.iv + cipher.doFinal(plaintext)
+        }
+
+        private fun open(envelope: ByteArray, keyBytes: ByteArray): ByteArray {
+            require(
+                envelope.size > 1 + IV_BYTES + TAG_BITS / 8 &&
+                    envelope[0] == ENVELOPE_VERSION.toByte()
+            ) { "Invalid import undo envelope" }
+            val key = SecretKeySpec(keyBytes, "AES")
+            keyBytes.fill(0)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(
+                    Cipher.DECRYPT_MODE, key,
+                    GCMParameterSpec(TAG_BITS, envelope.copyOfRange(1, 1 + IV_BYTES))
+                )
+                updateAAD(AAD)
+            }
+            return cipher.doFinal(envelope.copyOfRange(1 + IV_BYTES, envelope.size))
+        }
+    }
+}
 
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
@@ -625,6 +890,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     val vaultImportPreview = importPreviewMutable.asStateFlow()
     private var pendingImportPayload: VaultTransferPayload? = null
     private var lastImportRollback: VaultImportRollback? = null
+    // HD-28: the rollback payload is also sealed to disk under the vault key, so
+    // it survives process death and is offered again after the vault reopens.
+    private var importUndoJournal: VaultImportUndoJournal? = null
     private val undoImportMutable = MutableStateFlow(false)
     val canUndoVaultImport = undoImportMutable.asStateFlow()
     private val entitlement = createEntitlementRepository(application)
@@ -893,6 +1161,20 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val repository = VaultRepository(opened.dao()) { entitlement.snapshot.value }
                 vault = repository
                 mutable.update { it.copy(vaultLoading = false) }
+                // HD-28: a rollback payload saved by an earlier process is
+                // offered again now that the vault key is available. A failed
+                // read never blocks the vault: the undo is just not offered.
+                val undoJournal = VaultImportUndoJournal(
+                    AtomicFileVaultImportUndoStorage(
+                        File(getApplication<Application>().noBackupFilesDir, IMPORT_UNDO_FILE_NAME)
+                    )
+                ) { vaultImportUndoKey() }
+                importUndoJournal = undoJournal
+                val restoredUndo = withContext(Dispatchers.IO) {
+                    runCatching { undoJournal.load() }.getOrNull()
+                }
+                lastImportRollback = restoredUndo
+                undoImportMutable.value = restoredUndo != null
                 refreshMeshIdentityState()
                 launch { repository.pins.collect { pins -> mutable.update { it.copy(pins = pins) } } }
                 launch { repository.journal.collect { journal -> mutable.update { it.copy(journal = journal) } } }
@@ -1051,7 +1333,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         // re-enters the passphrase. Locking is never disabled for a transfer.
         transferCoordinator.onLocked()
         clearImportPreview()
-        // The rollback snapshot is vault content too: a lock drops it.
+        // The in-memory rollback snapshot is vault content too: a lock drops
+        // it. Its durable sealed copy stays on disk and is offered again after
+        // the next successful unlock (see VaultImportUndoJournal).
         lastImportRollback = null
         undoImportMutable.value = false
         publishVaultTransfer()
@@ -1435,11 +1719,30 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * HD-28: write only the archive records the user approved. The plan is
-     * re-derived from the live vault first, so the pin limit and newer local
-     * records are honoured even if the preview is stale.
+     * HD-28: the subkey that seals the durable undo file. It is derived from the
+     * Keystore-wrapped vault key (the same secret SQLCipher uses), and the vault
+     * key itself is zeroed immediately - it is never reused as an AES key.
      */
-    fun applyVaultImport(resolution: VaultImportResolution, restorePersona: Boolean) {
+    private fun vaultImportUndoKey(): ByteArray {
+        val vaultKey = VaultKeyStore(getApplication<Application>(), VaultDatabase.NAME).loadOrCreate()
+        return try {
+            VaultImportUndoJournal.deriveKey(vaultKey)
+        } finally {
+            vaultKey.fill(0)
+        }
+    }
+
+    /**
+     * HD-28: write only the archive records the user approved, one conflict at
+     * a time if [replace] names them. The plan is re-derived from the live
+     * vault first, so the pin limit and newer local records are honoured even
+     * if the preview is stale.
+     */
+    fun applyVaultImport(
+        resolution: VaultImportResolution,
+        restorePersona: Boolean,
+        replace: VaultImportReplaceChoices = VaultImportReplaceChoices()
+    ) {
         val payload = pendingImportPayload ?: return
         if (mindMutable.value.busy) return
         viewModelScope.launch {
@@ -1454,8 +1757,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                         payload, localPins, localTracks, localJournal,
                         OfflineMapPackManager.pinLimit(entitlement.snapshot.value)
                     )
-                    val selected = plan.importPayload(payload, resolution, restorePersona)
-                    val rollback = plan.rollbackFor(payload, localPins, localTracks, localJournal, resolution)
+                    val selected = plan.importPayload(payload, resolution, restorePersona, replace)
+                    val rollback = plan.rollbackFor(
+                        payload, localPins, localTracks, localJournal, resolution, replace
+                    )
                     val counts = checkNotNull(vault) { "Encrypted vault is still opening." }
                         .importVaultTransfer(selected)
                     Triple(plan, counts, rollback)
@@ -1463,6 +1768,25 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val (plan, counts, rollback) = outcome
                 lastImportRollback = rollback.takeUnless { it.isEmpty }
                 undoImportMutable.value = lastImportRollback != null
+                // HD-28: this import supersedes any earlier undo. The new
+                // rollback is sealed to disk so it survives process death; an
+                // empty import clears the old record instead of leaving a
+                // stale one that no longer matches "the last import".
+                val undoJournal = importUndoJournal
+                val durableUndo = withContext(Dispatchers.IO) {
+                    val snapshot = lastImportRollback
+                    when {
+                        undoJournal == null -> false
+                        snapshot == null -> runCatching { undoJournal.clear() }.isSuccess
+                        else -> {
+                            val saved = runCatching { undoJournal.save(snapshot) }.isSuccess
+                            // A failed save must not leave the superseded
+                            // rollback behind to be offered after a restart.
+                            if (!saved) runCatching { undoJournal.clear() }
+                            saved
+                        }
+                    }
+                }
                 var personaNote = "Persona unchanged."
                 val transferPersona = payload.persona
                 if (restorePersona && transferPersona != null) {
@@ -1490,13 +1814,20 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 val overLimitNote = if (plan.overPinLimitTotal > 0) {
                     " ${plan.overPinLimitTotal} new pin(s) stayed in the archive: the ${if (plan.pinLimit == Int.MAX_VALUE) "pin" else "Free ($plan.pinLimit-pin)"} limit is full. Upgrade, or delete pins, then import again."
                 } else ""
+                val replacedConflicts = plan.countsWith(replace).conflictsReplaced
+                val undoNote = when {
+                    lastImportRollback == null -> ""
+                    durableUndo -> " Undo is available: it survives lock and restart until you use it or import again."
+                    else -> " Undo is available until this app closes: the durable undo record could not be saved."
+                }
                 mindMutable.update {
                     it.copy(
                         transferMessage = "Imported ${counts.pins} pins, ${counts.tracks} tracks, " +
                             "${counts.journal} journal entries. Kept local: ${plan.keptLocalTotal} " +
-                            "(conflicts kept local: ${plan.conflictTotal}). " +
+                            "(conflicts kept local: ${plan.conflictTotal - replacedConflicts} of ${plan.conflictTotal}, " +
+                            "$replacedConflicts replaced by you). " +
                             "Skipped ${counts.skippedRetypes} secret-pin reclassification(s), " +
-                            "${counts.skippedTombstones} locally deleted pin(s).$overLimitNote $personaNote"
+                            "${counts.skippedTombstones} locally deleted pin(s).$overLimitNote $personaNote$undoNote"
                     )
                 }
             } catch (failure: VaultTransferException) {
@@ -1521,9 +1852,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * HD-28 rollback: restores the local copies the last import overwrote and
-     * removes the records it added. Memory-only by design (no vault content is
-     * ever written outside SQLCipher); it is cleared on lock and lives only as
-     * long as the process.
+     * removes the records it added (added pins are tombstoned). The durable
+     * undo record is cleared only after the vault writes succeed; a failed
+     * undo keeps it so it can be retried, even after a restart.
      */
     fun rollbackLastVaultImport() {
         val rollback = lastImportRollback ?: return
@@ -1544,12 +1875,23 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 lastImportRollback = null
                 undoImportMutable.value = false
+                val undoJournal = importUndoJournal
+                val cleared = undoJournal == null ||
+                    withContext(Dispatchers.IO) { runCatching { undoJournal.clear() }.isSuccess }
                 mindMutable.update {
-                    it.copy(transferMessage = "Last import undone: overwritten records were restored and the records it added were removed (pins are tombstoned). Undo is memory-only: it ends when the app locks or the process ends.")
+                    it.copy(
+                        transferMessage = "Last import undone: overwritten records were restored and " +
+                            "the records it added were removed (pins are tombstoned)." +
+                            if (cleared) " The saved undo record was cleared."
+                            else " The saved undo record could not be removed and may be offered again after a restart."
+                    )
                 }
             } catch (_: Exception) {
                 mindMutable.update {
-                    it.copy(transferMessage = "Undo failed. No further changes were made.")
+                    it.copy(
+                        transferMessage = "Undo failed partway. The saved undo record was kept: " +
+                            "retry the undo (restoring a copy and removing an added record are both repeatable)."
+                    )
                 }
             } finally {
                 mindMutable.update { it.copy(busy = false) }
@@ -3007,6 +3349,8 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val VAULT_OPENING_MESSAGE = "Encrypted vault is still opening; try again in a moment"
+        /** Sealed HD-28 rollback payload in noBackupFilesDir; see [VaultImportUndoJournal]. */
+        const val IMPORT_UNDO_FILE_NAME = "vault_import_undo.bin"
     }
 
     override fun onCleared() {
@@ -3019,8 +3363,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
-        // HD-25/HD-28: the pending transfer URI is ephemeral and the
-        // decrypted archive/rollback never outlive the ViewModel.
+        // HD-25/HD-28: the pending transfer URI and decrypted archive are
+        // ephemeral. The rollback exists in memory only for this instance; its
+        // sealed durable copy is intentionally left for the next process.
         pendingImportPayload = null
         lastImportRollback = null
         transferCoordinator.clear()
