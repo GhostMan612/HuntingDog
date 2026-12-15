@@ -278,7 +278,8 @@ class InteropReceiveTest {
                                 "interopDiscoveredAtTimeout" to discovered.size.toString(),
                                 "interopDiscoveredKeysAtTimeout" to discovered.map { it.key }.toString(),
                                 "interopSenderKey" to senderKey,
-                                "interopSenderKeyKnown" to discovered.any { it.key.equals(senderKey, ignoreCase = true) }.toString()
+                                "interopSenderKeyKnown" to discovered.any { it.key.equals(senderKey, ignoreCase = true) }.toString(),
+                                "interopTransportMessageAtTimeout" to transport.capabilityMessage.value
                             )
                         )
                         error("no radio packet received within 90 s")

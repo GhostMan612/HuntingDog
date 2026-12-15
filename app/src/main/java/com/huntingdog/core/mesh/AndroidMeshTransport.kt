@@ -937,7 +937,11 @@ class AndroidMeshTransport(
         // NOT changed here — they need a two-device re-run.
         val reassemblyKey = synchronized(this@AndroidMeshTransport) {
             resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
-        } ?: return
+        } ?: run {
+            messageMutable.value =
+                "BLE chunk dropped: the writing device has no known advertised peer key."
+            return
+        }
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
         // A-P3-12: a full buffer refused a new sender with a bare null — no
