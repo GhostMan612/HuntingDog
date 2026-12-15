@@ -81,7 +81,7 @@ fun CyberdeckIconButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        CompositionLocalProvider(LocalContentColor provides Color(palette.onSurface)) {
+        CompositionLocalProvider(LocalContentColor provides Color(palette.raisedContent)) {
             androidx.compose.material3.Icon(icon, contentDescription = contentDescription)
         }
         Canvas(Modifier.matchParentSize()) {

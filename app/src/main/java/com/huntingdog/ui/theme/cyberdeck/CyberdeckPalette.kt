@@ -38,14 +38,20 @@ data class CyberdeckPalette(
     /** Phosphor amber for active states. */
     val phosphor: Long,
     /** Red used for warnings and the red-light variant's accent. */
-    val red: Long
+    val red: Long,
+    /**
+     * Text / icons on [gunmetalLight] raised controls (filled buttons,
+     * icon buttons). Never [onSurface]: that pairing is dark-on-dark in
+     * the light variant (field audit HD-09).
+     */
+    val raisedContent: Long
 ) {
     /** True when every channel is fully opaque — no translucent palette color. */
     // Colors are 32-bit ARGB in a Long, so alpha lives at bits 24-31:
     // (ushr 56 read bits 56-63, always zero, so this was always false).
     fun allOpaque(): Boolean = listOf(
         brass, brassDeep, brassBright, paper, paperDark, ink,
-        gunmetal, gunmetalLight, surface, onSurface, phosphor, red
+        gunmetal, gunmetalLight, surface, onSurface, phosphor, red, raisedContent
     ).all { (it and 0xFF000000L) == 0xFF000000L }
 }
 
@@ -69,7 +75,8 @@ object CyberdeckPalettes {
         surface = 0xFFF4F8F3,
         onSurface = 0xFF1A241C,
         phosphor = 0xFF8A4B00,
-        red = 0xFFB3261E
+        red = 0xFFB3261E,
+        raisedContent = 0xFFE8F0EA
     )
 
     val Dark = CyberdeckPalette(
@@ -84,7 +91,8 @@ object CyberdeckPalettes {
         surface = 0xFF161F19,
         onSurface = 0xFFE8F0EA,
         phosphor = 0xFFFFB000,
-        red = 0xFFFF5252
+        red = 0xFFFF5252,
+        raisedContent = 0xFFE8F0EA
     )
 
     /** Red-light night vision: red-on-dark, no white paper anywhere. */
@@ -100,7 +108,8 @@ object CyberdeckPalettes {
         surface = 0xFF140404,
         onSurface = 0xFFFF6B63,
         phosphor = 0xFFFF3B30,
-        red = 0xFFFF3B30
+        red = 0xFFFF3B30,
+        raisedContent = 0xFFFFB4AB
     )
 }
 

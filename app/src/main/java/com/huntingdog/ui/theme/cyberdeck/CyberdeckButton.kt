@@ -133,7 +133,11 @@ fun CyberdeckButton(
                     vertical = if (style == CyberdeckButtonStyle.Compact) 6.dp else 10.dp
                 )
         ) {
-            CompositionLocalProvider(LocalContentColor provides Color(palette.onSurface)) {
+            CompositionLocalProvider(
+                LocalContentColor provides Color(
+                    if (style == CyberdeckButtonStyle.Ghost) palette.onSurface else palette.raisedContent
+                )
+            ) {
                 content()
             }
         }
