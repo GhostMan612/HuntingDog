@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.map.BearingGuidance
-import com.huntingdog.core.map.BearingGuidanceCalculator
 import com.huntingdog.data.vault.PinGroup
 import com.huntingdog.data.vault.PinShareGate
 import com.huntingdog.data.vault.PinSharePermission
@@ -27,11 +26,10 @@ import com.huntingdog.data.vault.VaultPin
  * Tabbed marker sheet (REA pass 2, HuntWise pattern 12H).
  *
  * Behavioral reimplementation, ideas-only: HuntWise's marker sheet is
- * tabbed (including the Ideal Wind Report tab) and offers Share Pin behind
- * a permission check, Copy coordinates, and a walking-path info view with
- * coordinates. Fresh Compose written from that behavioral spec; no
- * HuntWise code was copied. HuntWise is proprietary; this file is
- * understanding-only.
+ * tabbed and offers Share Pin behind a permission check, Copy coordinates,
+ * and a bearing info view with coordinates. Fresh Compose written from that
+ * behavioral spec; no HuntWise code was copied. HuntWise is proprietary;
+ * this file is understanding-only.
  *
  * Tabs:
  * - Details: pin facts, Copy coordinates, and Share Pin, gated by
@@ -40,12 +38,15 @@ import com.huntingdog.data.vault.VaultPin
  *   Sharing is via text (HuntWise shares pins via text); the caller
  *   receives [onSharePin] only for an allowed pin and re-checks the gate
  *   before sending.
- * - Ideal Wind: placeholder. The report needs per-pin ideal wind
- *   directions plus a scored report (HuntWise 12A follow-up); HuntingDog
- *   has no server to score it, and this slice invents no data.
- * - Walking Path: bearing + distance from the current fix ([guidance],
- *   the existing bearing-only fallback — HuntingDog has no router), with
- *   coordinates. Null guidance means no GPS fix yet.
+ * - Bearing: straight-line initial bearing and great-circle distance from
+ *   the current fix ([guidance]) to the pin, with coordinates. Null
+ *   guidance means no GPS fix yet. HuntingDog has no router, so this tab
+ *   labels the output straight-line and never implies a calculated route.
+ *
+ * HD-29: there is no Ideal Wind tab. The repository has wind helpers, but
+ * the pin's ideal-wind inputs are not persisted and no source-aware report
+ * is connected end-to-end, so a placeholder tab (or an invented forecast)
+ * was removed rather than kept as development commentary.
  *
  * The caller wraps this content in a ModalBottomSheet, matching
  * PinDropSheet / RemoteMarkerSheet in MapScreen.kt. This sheet is the
@@ -54,8 +55,26 @@ import com.huntingdog.data.vault.VaultPin
  */
 enum class PinMarkerTab(val label: String) {
     DETAILS("Details"),
-    IDEAL_WIND("Ideal Wind"),
-    PATH("Walking Path")
+    BEARING("Bearing")
+}
+
+/**
+ * Text for the Bearing tab. Pure so the straight-line wording is unit
+ * tested: the readout never presents itself as a route.
+ */
+internal object PinBearingReadout {
+    const val NO_FIX = "No GPS fix yet - a straight-line bearing needs your current position."
+    const val STRAIGHT_LINE_ONLY =
+        "Straight-line only: initial bearing and great-circle distance to the pin. No route is calculated."
+
+    fun lines(guidance: BearingGuidance?): List<String> = if (guidance == null) {
+        listOf(NO_FIX)
+    } else {
+        listOf(
+            "Bearing: ${guidance.bearingBadge} (${guidance.cardinal})",
+            "Distance: ${guidance.distanceText}"
+        )
+    }
 }
 
 @Composable
@@ -146,26 +165,21 @@ fun PinMarkerSheet(
                     )
                 }
             }
-            PinMarkerTab.IDEAL_WIND -> {
-                Text("Ideal Wind Report is not available yet.", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "The report needs the stand's ideal wind directions plus a scored " +
-                        "forecast report (HuntWise 12A follow-up). HuntingDog has no server " +
-                        "to score it, so no report is shown here rather than an invented one.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            PinMarkerTab.PATH -> {
-                if (guidance == null) {
+            PinMarkerTab.BEARING -> {
+                Text("Straight-line bearing", style = MaterialTheme.typography.titleMedium)
+                PinBearingReadout.lines(guidance).forEach { line ->
                     Text(
-                        "No GPS fix yet — walking-path info needs your current position.",
-                        color = MaterialTheme.colorScheme.error
+                        line,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (guidance == null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
                     )
-                } else {
-                    Text("Bearing: ${guidance.bearingBadge} (${guidance.cardinal})", style = MaterialTheme.typography.bodyMedium)
-                    Text("Distance: ${guidance.distanceText}", style = MaterialTheme.typography.bodyMedium)
-                    guidance.turnHint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    Text(BearingGuidanceCalculator.FALLBACK_MESSAGE, style = MaterialTheme.typography.bodySmall)
+                }
+                if (guidance != null) {
+                    Text(PinBearingReadout.STRAIGHT_LINE_ONLY, style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Coordinates: ${PinShareGate.coordinatesText(pin)}", style = MaterialTheme.typography.bodyMedium)
                 Button(onClick = { copyCoordinates() }) {

@@ -22,8 +22,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -44,10 +42,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import com.huntingdog.core.map.BearingGuidance
 import com.huntingdog.core.map.BearingGuidanceCalculator
@@ -57,6 +55,7 @@ import com.huntingdog.core.map.GeoCoordinate
 import com.huntingdog.core.map.OfflineMapPack
 import com.huntingdog.core.map.RemoteMarker
 import com.huntingdog.core.map.RemoteMarkerOrigin
+import com.huntingdog.core.map.RemoteMarkerReading
 import com.huntingdog.core.map.TrapCheckStatus
 import com.huntingdog.core.map.computeRemoteMarker
 import com.huntingdog.core.sensors.DashboardLayout
@@ -72,6 +71,7 @@ import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Tune
 import com.huntingdog.ui.ai.AnimatedHoundOrb
 import com.huntingdog.ui.ai.HoundOrbMode
@@ -80,7 +80,6 @@ import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import com.huntingdog.ui.theme.cyberdeck.DialTape
 import com.huntingdog.ui.recon.ReconMissionSheet
-import com.huntingdog.R
 import java.util.UUID
 import kotlinx.coroutines.delay
 
@@ -218,6 +217,13 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     var viewing by remember { mutableStateOf<VaultPin?>(null) }
     // HD-13: deletes are confirmed first, naming the exact record.
     var pendingDelete by remember { mutableStateOf<VaultPin?>(null) }
+    // HD-17: every pin-sheet exit goes through one path, so a dismissed,
+    // saved or deleted edit never leaves an invisible sheet padding the
+    // camera. The edit object is not itself a visible sheet.
+    fun closePinSheet() {
+        sheet = false
+        editing = null
+    }
     var dropLat by remember { mutableStateOf<Double?>(null) }
     var dropLon by remember { mutableStateOf<Double?>(null) }
     var dropSource by remember { mutableStateOf<FixSource?>(null) }
@@ -247,6 +253,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     // dismissing the guidance card silences it too — the service is fed null
     // while the card is dismissed, which resets its per-target state.
     var voiceNavEnabled by remember { mutableStateOf(false) }
+    // HD-23: a failed prompt is shown as text - never silently dropped.
+    val voiceFailure by model.voiceNavigation.lastFailure.collectAsStateWithLifecycle()
     val spokenGuidance = if (guidanceDismissedFor == activeStandId) null else guidance
     LaunchedEffect(spokenGuidance, voiceNavEnabled) {
         if (voiceNavEnabled) model.voiceNavigation.onGuidance(spokenGuidance)
@@ -311,8 +319,19 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             centerSignal = centerSignal,
             northUpSignal = northUpSignal,
             allowLiveTiles = layerMode != MapLayerMode.OFFLINE,
-            // A-P3-22: any open bottom sheet pushes the camera focal point up.
-            sheetOpen = sheet || toolsSheet || legendsSheet || houndSheet || reconSheet || remoteMarkerSheet || editing != null)
+            // HD-17 (A-P3-22): only VISIBLE sheets push the camera focal
+            // point up. The edit object is not a sheet, and marker Details
+            // and the rangefinder sheet count too.
+            sheetOpen = mapSheetVisible(
+                pinEditor = sheet,
+                tools = toolsSheet,
+                legends = legendsSheet,
+                hound = houndSheet,
+                recon = reconSheet,
+                remoteMarker = remoteMarkerSheet,
+                rangefinder = rangefinderSheet,
+                markerDetails = viewing != null
+            ))
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
             // HD-14: the tape's badge always prints a numeric heading, so it
             // is only shown while a true heading exists. Without one, the
@@ -414,6 +433,14 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     voiceEnabled = voiceNavEnabled,
                     onVoiceToggle = { voiceNavEnabled = !voiceNavEnabled },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            voiceFailure?.let { message ->
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(start = 12.dp, top = 2.dp)
                 )
             }
             compassMessage?.let { message ->
@@ -538,7 +565,6 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             pack = pack,
             packs = state.mapPacks,
             mapPacksError = state.mapPacksError,
-            nightVisionMode = nightVisionMode,
             wind = wind,
             onWindChange = { model.setHoundWind(it) },
             pins = state.pins,
@@ -635,10 +661,11 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
             onDeletePin = { pin -> model.deletePin(pin.id); viewing = null }
         )
     }
-    if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
-        PinDropSheet(editing, dropLat, dropLon, dropSource, dropAccuracy,
-            onSave = { pin -> model.savePin(pin, editing != null) { sheet = false } },
-            onDelete = editing?.let { pin -> { pendingDelete = pin; sheet = false } },
+    if (sheet) ModalBottomSheet(onDismissRequest = { closePinSheet() }) {
+        val editingPin = editing
+        PinDropSheet(editingPin, dropLat, dropLon, dropSource, dropAccuracy,
+            onSave = { pin -> model.savePin(pin, editingPin != null) { closePinSheet() } },
+            onDelete = editingPin?.let { pin -> { pendingDelete = pin; closePinSheet() } },
             error = state.actionError)
     }
     // HD-13: the exact record title is named and Cancel is neutral; nothing
@@ -665,7 +692,8 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                 CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
                     pendingDelete = null
                     // Cancel returns to the editor it came from.
-                    if (editing != null) sheet = true
+                    editing = pin
+                    sheet = true
                 }) { Text("Cancel") }
             }
         )
@@ -821,7 +849,6 @@ private fun MapToolsSheet(
     pack: OfflineMapPack?,
     packs: List<OfflineMapPack>,
     mapPacksError: String?,
-    nightVisionMode: Boolean,
     wind: String,
     onWindChange: (String) -> Unit,
     pins: List<VaultPin>,
@@ -843,39 +870,14 @@ private fun MapToolsSheet(
 ) {
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Image(
-            painter = painterResource(if (pack == null) R.drawable.bg_loading_radar else R.drawable.bg_menu_topo),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alpha = if (nightVisionMode) 0.55f else 0.4f,
-            modifier = Modifier.fillMaxWidth().height(96.dp)
-        )
         Text("Map tools", style = MaterialTheme.typography.titleLarge)
-        Text(if (pack == null) "Live tiles load over HTTPS on the map. Import an offline pack for zero-network terrain."
-            else "Offline pack available: ${pack.name}", style = MaterialTheme.typography.bodySmall)
+        Text("Offline terrain, file exchange, measurement and saved pins.", style = MaterialTheme.typography.bodySmall)
+
+        // HD-21: problem notices stay outside every fold, so an error or an
+        // unreadable registration can never hide behind a collapsed group.
         mapPacksError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
-        pack?.details?.attribution?.takeIf { it.isNotBlank() }
-            ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        if (packs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            packs.forEach { candidate ->
-                FilterChip(selected = pack?.id == candidate.id, onClick = { onSelectPack(candidate.id) }, label = { Text(candidate.name) })
-            }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onImportPack) { Text("Import offline pack") }
-            if (pack != null) CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onRemovePack) { Text("Remove offline pack") }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = onImportSpatial) { Text("Import GPX / GeoJSON") }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(false) }) { Text("Export GeoJSON") }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(true) }) { Text("Export GPX") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRemoteMarker) { Text("Remote marker") }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRangefinder) { Text("Rangefinder drop") }
-            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRecon) { Text("Recon mission planner") }
-        }
         if (orphanedFiles.isNotEmpty()) {
             Text("Orphaned pack files (not registered)", style = MaterialTheme.typography.titleMedium)
             orphanedFiles.forEach { name ->
@@ -895,38 +897,160 @@ private fun MapToolsSheet(
                 }
             }
         }
-        OutlinedTextField(
-            wind, onWindChange,
-            label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        Text("Saved pins", style = MaterialTheme.typography.titleMedium)
+
+        // HD-21: offline management opens itself when a pack is missing or
+        // invalid; everything else is a collapsed group the user opens.
+        MapToolsGroup(
+            title = "Offline maps",
+            subtitle = if (pack == null) "No offline pack installed" else "Active: ${pack.name}",
+            startsExpanded = offlineGroupStartsExpanded(pack, mapPacksError, corruptPackFiles)
+        ) {
+            if (pack == null) {
+                Text(
+                    "Live tiles load over HTTPS on the map. Import an offline pack for zero-network terrain.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                pack.details.attribution.takeIf { it.isNotBlank() }
+                    ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            // Vertical pack list: no selection depends on swiping an
+            // unlabeled horizontal row, and a long pack name wraps instead
+            // of being clipped by a fixed-height chip.
+            packs.forEach { candidate ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { onSelectPack(candidate.id) }
+                        .semantics { contentDescription = "Use offline pack ${candidate.name}" }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = pack?.id == candidate.id, onClick = null)
+                    Text(candidate.name, modifier = Modifier.weight(1f))
+                }
+            }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onImportPack, modifier = Modifier.fillMaxWidth()) {
+                Text("Import offline pack")
+            }
+            if (pack != null) {
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onRemovePack, modifier = Modifier.fillMaxWidth()) {
+                    Text("Remove offline pack")
+                }
+            }
+        }
+
+        MapToolsGroup(title = "File exchange", subtitle = "Import or export GPX / GeoJSON") {
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = onImportSpatial, modifier = Modifier.fillMaxWidth()) {
+                Text("Import GPX / GeoJSON")
+            }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(false) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Export GeoJSON")
+            }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, enabled = vaultReady, onClick = { onExport(true) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Export GPX")
+            }
+        }
+
+        MapToolsGroup(title = "Measurement", subtitle = "Remote marker and rangefinder") {
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRemoteMarker, modifier = Modifier.fillMaxWidth()) {
+                Text("Remote marker")
+            }
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRangefinder, modifier = Modifier.fillMaxWidth()) {
+                Text("Rangefinder drop")
+            }
+        }
+
+        MapToolsGroup(title = "Wind", subtitle = wind.ifBlank { "Manual wind direction" }) {
+            OutlinedTextField(
+                wind, onWindChange,
+                label = { Text("Wind from ° (manual; select a stand for scent estimate)") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        MapToolsGroup(title = "Inspection planning", subtitle = "Recon mission planner") {
+            CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = onOpenRecon, modifier = Modifier.fillMaxWidth()) {
+                Text("Recon mission planner")
+            }
+        }
+
+        Text(savedPinsHeader(pins.size), style = MaterialTheme.typography.titleMedium)
         if (pins.isEmpty()) {
             Text("No pins yet. Long-press the map or use Drop pin. New pins are private.")
         } else {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
-                items(pins, key = { it.id }) { pin ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
-                            contentDescription = pin.type.name,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { onSelectPin(pin.id) }, modifier = Modifier.weight(1f)) {
+            // A flat list inside the sheet's own scroll: no nested scrolling.
+            pins.forEach { pin ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Image(
+                        painter = painterResource(PinIconCatalog.drawableFor(pin.type)),
+                        contentDescription = pin.type.name,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(Modifier.weight(1f)) {
+                        CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { onSelectPin(pin.id) }, modifier = Modifier.fillMaxWidth()) {
                             Text("${pin.type} • ${pin.title}")
                         }
                         if (pin.type == PinType.TRAP) {
-                            Text(TrapCheckStatus.evaluate(pin, now).displayLabel())
+                            Text(TrapCheckStatus.evaluate(pin, now).displayLabel(), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
+        Text("Green markers: MN public-land centers, not access boundaries. Verify closures.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * HD-21: offline management opens itself whenever there is something to
+ * fix - no pack, a pack error, or an unreadable registration.
+ */
+internal fun offlineGroupStartsExpanded(
+    pack: OfflineMapPack?,
+    mapPacksError: String?,
+    corruptPackFiles: List<String>
+): Boolean = pack == null || mapPacksError != null || corruptPackFiles.isNotEmpty()
+
+/** HD-21: the saved-pin header always names how many pins are listed. */
+internal fun savedPinsHeader(count: Int): String = "Saved pins ($count)"
+
+/**
+ * HD-21: one vertical, labelled group. Collapsed groups keep their actions
+ * one tap away instead of clipped or hidden behind a horizontal swipe.
+ */
+@Composable
+private fun MapToolsGroup(
+    title: String,
+    subtitle: String? = null,
+    startsExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(startsExpanded) }
+    LaunchedEffect(startsExpanded) { if (startsExpanded) expanded = true }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .semantics { contentDescription = if (expanded) "Collapse $title" else "Expand $title" },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                subtitle?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = null
+            )
+        }
+        if (expanded) content()
     }
 }
 
@@ -944,19 +1068,21 @@ private fun PinDropSheet(
     var interval by remember { mutableStateOf((existing?.trapCheckIntervalHours ?: 24).toString()) }
     var checked by remember { mutableStateOf(existing?.lastCheckedUtc) }
     var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
-    // Geofence (REA wave 2, item 02; spec docs/rea/specs/geofence-model.md):
-    // circle radius in whole metres (blank = no circle), WSEN box bounds
-    // in decimal degrees (all four or none), notify toggles defaulting
-    // off. Pre-filled from the pin being edited; cleared on save when all
-    // shape fields are blank. Editing a geofence on a PRIVATE_VAULT pin is
-    // allowed — privacy governs sharing, not local use.
+    // Visual zone (REA wave 2, item 02; spec docs/rea/specs/geofence-model.md):
+    // circle radius in whole metres (blank = no circle) and WSEN box bounds
+    // in decimal degrees (all four or none). Pre-filled from the pin being
+    // edited; cleared on save when all shape fields are blank. Editing a zone
+    // on a PRIVATE_VAULT pin is allowed — privacy governs sharing, not local
+    // use. HD-18: no notification switch is offered until monitoring,
+    // permission, delivery and failure states exist, but any stored enter/exit
+    // flags are carried through unchanged so a saved zone keeps its data.
     var radius by remember { mutableStateOf(existing?.geofence?.circleRadiusM?.toString().orEmpty()) }
     var boxSouth by remember { mutableStateOf(existing?.geofence?.boxSouth?.toString().orEmpty()) }
     var boxWest by remember { mutableStateOf(existing?.geofence?.boxWest?.toString().orEmpty()) }
     var boxNorth by remember { mutableStateOf(existing?.geofence?.boxNorth?.toString().orEmpty()) }
     var boxEast by remember { mutableStateOf(existing?.geofence?.boxEast?.toString().orEmpty()) }
-    var notifyEnter by remember { mutableStateOf(existing?.geofence?.notifyEnter ?: false) }
-    var notifyExit by remember { mutableStateOf(existing?.geofence?.notifyExit ?: false) }
+    var storedNotifyEnter by remember { mutableStateOf(existing?.geofence?.notifyEnter ?: false) }
+    var storedNotifyExit by remember { mutableStateOf(existing?.geofence?.notifyExit ?: false) }
     var localError by remember { mutableStateOf<String?>(null) }
     val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
@@ -999,11 +1125,17 @@ private fun PinDropSheet(
             }
         }
         OutlinedTextField(notes, { notes = it.take(VaultPolicy.MAX_NOTES_CHARS) }, label = { Text("Pin notes") })
-        Text("Geofence (optional)", style = MaterialTheme.typography.titleMedium)
+        Text("Visual zone (optional)", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Alert / exclusion zone around this pin. Circle is centred on the pin; box bounds are decimal degrees. Leave all shape fields blank for no geofence.",
+            "A boundary drawn around this pin on the map. No entry/exit alerts are sent: zone monitoring and notification delivery are not available yet. Circle is centred on the pin; box bounds are decimal degrees. Leave all shape fields blank for no zone.",
             style = MaterialTheme.typography.bodySmall
         )
+        if (storedNotifyEnter || storedNotifyExit) {
+            Text(
+                "This zone has stored alert flags. They are kept unchanged, but they do not send alerts.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         OutlinedTextField(radius, { radius = it }, label = { Text("Circle radius m (blank = none)") }, singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(boxSouth, { boxSouth = it }, label = { Text("Box south °") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -1013,10 +1145,6 @@ private fun PinDropSheet(
             OutlinedTextField(boxWest, { boxWest = it }, label = { Text("Box west °") }, singleLine = true, modifier = Modifier.weight(1f))
             OutlinedTextField(boxEast, { boxEast = it }, label = { Text("Box east °") }, singleLine = true, modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = notifyEnter, onClick = { notifyEnter = !notifyEnter }, label = { Text("Notify on enter") })
-            FilterChip(selected = notifyExit, onClick = { notifyExit = !notifyExit }, label = { Text("Notify on exit") })
-        }
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         CyberdeckButton(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1025,22 +1153,17 @@ private fun PinDropSheet(
                 require(latitude.isNotBlank() && longitude.isNotBlank()) {
                     "Enter coordinates: no current fix was available."
                 }
-                // Geofence: a partial box (some bounds entered, others
-                // blank) has no well-defined rectangle — require all four
-                // or none. buildStored returns null when no shape survives,
-                // so clearing every shape field clears the geofence.
-                val boxFields = listOf(boxSouth, boxWest, boxNorth, boxEast)
-                require(boxFields.all { it.isBlank() } || boxFields.none { it.isBlank() }) {
-                    "Enter all four box bounds or leave them all blank."
-                }
-                val geofence = GeofenceModel.buildStored(
-                    circleRadiusM = radius.takeIf { it.isNotBlank() }?.toInt(),
-                    boxSouth = boxSouth.takeIf { it.isNotBlank() }?.toDouble(),
-                    boxWest = boxWest.takeIf { it.isNotBlank() }?.toDouble(),
-                    boxNorth = boxNorth.takeIf { it.isNotBlank() }?.toDouble(),
-                    boxEast = boxEast.takeIf { it.isNotBlank() }?.toDouble(),
-                    notifyEnter = notifyEnter,
-                    notifyExit = notifyExit
+                // Visual zone: a partial box (some bounds entered, others
+                // blank) has no well-defined rectangle. The helper also keeps
+                // any stored notify flags without offering them.
+                val geofence = zoneGeofenceForSave(
+                    radiusText = radius,
+                    boxSouthText = boxSouth,
+                    boxWestText = boxWest,
+                    boxNorthText = boxNorth,
+                    boxEastText = boxEast,
+                    storedNotifyEnter = storedNotifyEnter,
+                    storedNotifyExit = storedNotifyExit
                 )
                 val pin = VaultPolicy.forStorage(VaultPin(
                     id = existing?.id ?: UUID.randomUUID().toString(), type = type, title = title.trim(),
@@ -1067,6 +1190,54 @@ private fun PinDropSheet(
 }
 
 /**
+ * HD-17: the camera is padded for VISIBLE sheets only. Editing is not a
+ * sheet, so there is deliberately no editing parameter here.
+ */
+internal fun mapSheetVisible(
+    pinEditor: Boolean,
+    tools: Boolean,
+    legends: Boolean,
+    hound: Boolean,
+    recon: Boolean,
+    remoteMarker: Boolean,
+    rangefinder: Boolean,
+    markerDetails: Boolean
+): Boolean = pinEditor || tools || legends || hound || recon ||
+    remoteMarker || rangefinder || markerDetails
+
+/**
+ * HD-18: builds the stored visual zone from the editor fields. Stored notify
+ * flags are preserved unchanged - no switch is offered until monitoring,
+ * permission, delivery and failure states exist - and the whole zone (with
+ * its flags) is dropped when every shape field is blank. A partial box is
+ * rejected; out-of-range bounds throw from GeofenceModel, and the editor
+ * shows the message inline.
+ */
+internal fun zoneGeofenceForSave(
+    radiusText: String,
+    boxSouthText: String,
+    boxWestText: String,
+    boxNorthText: String,
+    boxEastText: String,
+    storedNotifyEnter: Boolean,
+    storedNotifyExit: Boolean
+): PinGeofence? {
+    val boxFields = listOf(boxSouthText, boxWestText, boxNorthText, boxEastText)
+    require(boxFields.all { it.isBlank() } || boxFields.none { it.isBlank() }) {
+        "Enter all four box bounds or leave them all blank."
+    }
+    return GeofenceModel.buildStored(
+        circleRadiusM = radiusText.takeIf { it.isNotBlank() }?.toInt(),
+        boxSouth = boxSouthText.takeIf { it.isNotBlank() }?.toDouble(),
+        boxWest = boxWestText.takeIf { it.isNotBlank() }?.toDouble(),
+        boxNorth = boxNorthText.takeIf { it.isNotBlank() }?.toDouble(),
+        boxEast = boxEastText.takeIf { it.isNotBlank() }?.toDouble(),
+        notifyEnter = storedNotifyEnter,
+        notifyExit = storedNotifyExit
+    )
+}
+
+/**
  * Remote Marker — manual fallback (REA pass 2, pattern 11A). Type the distance
  * in yards/meters and the azimuth (magnetic, corrected by the local
  * declination, or true); the target pin is computed by spherical offset from
@@ -1089,8 +1260,27 @@ private fun RemoteMarkerSheet(
     var unit by remember { mutableStateOf(DistanceUnit.YARDS) }
     var azimuth by remember { mutableStateOf("") }
     var azimuthIsMagnetic by remember { mutableStateOf(true) }
-    var reading by remember { mutableStateOf<com.huntingdog.core.map.RemoteMarkerReading?>(null) }
+    // HD-19: the computed point is a preview keyed to the exact inputs it
+    // came from. Editing any input makes it stale, and losing the observer
+    // removes it; a stale preview is labelled, cannot be saved, and must be
+    // recomputed.
+    var reading by remember { mutableStateOf<RemoteMarkerReading?>(null) }
+    var readingDraft by remember { mutableStateOf<RemoteMarkerDraft?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val draft = RemoteMarkerDraft(
+        hasObserver = observer != null,
+        distanceText = distance,
+        unit = unit,
+        azimuthText = azimuth,
+        azimuthIsMagnetic = azimuthIsMagnetic,
+        declinationDeg = declinationDeg
+    )
+    // HD-19: the preview only exists while the inputs are unchanged since
+    // Compute and an eligible fix is present; it is re-anchored to the live
+    // observer so a saved point always matches the fix shown above.
+    val preview = remember(reading, readingDraft, draft, observer) {
+        remoteMarkerPreview(reading, readingDraft, draft, observer)
+    }
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1135,54 +1325,117 @@ private fun RemoteMarkerSheet(
         }
         (localError ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         CyberdeckButton(
-            enabled = observer != null && vaultReady,
+            enabled = observer != null,
             onClick = {
-                try {
-                    val rangeMeters = RemoteMarker.toMeters(distance.toDouble(), unit)
-                    val azimuthDeg = azimuth.toDouble()
-                    reading = if (azimuthIsMagnetic) {
-                        computeRemoteMarker(
-                            observer = observer!!, magneticAzimuthDeg = azimuthDeg,
-                            declinationDeg = declinationDeg, rangeMeters = rangeMeters,
-                            origin = RemoteMarkerOrigin.MANUAL
-                        )
-                    } else {
-                        computeRemoteMarker(
-                            observer = observer!!, trueAzimuthDeg = azimuthDeg,
-                            rangeMeters = rangeMeters, origin = RemoteMarkerOrigin.MANUAL
-                        )
-                    }
+                val computed = computeRemoteMarkerPreview(observer, draft)
+                if (computed == null) {
+                    localError = "Enter a valid distance (> 0, max ${RemoteMarker.MAX_RANGE_METERS.toInt()} m) and azimuth (0–359.99) as numbers."
+                } else {
+                    reading = computed
+                    readingDraft = draft
                     localError = null
-                } catch (_: NumberFormatException) {
-                    localError = "Enter a distance and an azimuth as numbers."
-                } catch (_: IllegalArgumentException) {
-                    localError = "Check the distance (> 0, max ${RemoteMarker.MAX_RANGE_METERS.toInt()} m) and azimuth (0–359.99)."
                 }
             }
-        ) { Text("Compute target") }
-        reading?.let { computed ->
-            Text("Target: %.6f, %.6f".format(computed.target.lat, computed.target.lon), style = MaterialTheme.typography.bodySmall)
+        ) { Text("Compute preview") }
+        if (preview != null) {
+            Text(
+                "Preview target (not saved yet): %.6f, %.6f".format(preview.target.lat, preview.target.lon),
+                style = MaterialTheme.typography.bodySmall
+            )
             Text(
                 "True bearing %.1f° • range %.0f m (%.0f ${unit.label})".format(
-                    computed.trueBearingDeg, computed.rangeMeters,
-                    RemoteMarker.fromMeters(computed.rangeMeters, unit)
+                    preview.trueBearingDeg, preview.rangeMeters,
+                    RemoteMarker.fromMeters(preview.rangeMeters, unit)
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
                 "Observer → target line: %.6f, %.6f → %.6f, %.6f".format(
-                    computed.observer.lat, computed.observer.lon, computed.target.lat, computed.target.lon
+                    preview.observer.lat, preview.observer.lon, preview.target.lat, preview.target.lon
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
             CyberdeckButton(
-                enabled = vaultReady,
-                onClick = { onSave(computed.toVaultPin(title, nowUtc = System.currentTimeMillis())) }
-            ) { Text("Mark target pin") }
+                enabled = remoteMarkerSaveEnabled(vaultReady, preview),
+                onClick = {
+                    // Re-check at the tap: a preview never outlives its
+                    // inputs or the observer fix.
+                    if (remoteMarkerSaveEnabled(vaultReady, preview)) {
+                        onSave(preview.toVaultPin(title, nowUtc = System.currentTimeMillis()))
+                    }
+                }
+            ) { Text("Save preview as pin") }
+        } else if (reading != null) {
+            Text(
+                "Preview is stale: distance, unit, direction or the observer fix changed. Compute again to update it.",
+                color = MaterialTheme.colorScheme.error
+            )
         }
         Spacer(Modifier.height(24.dp))
     }
 }
+
+/**
+ * HD-19: the exact inputs a remote-marker preview was computed from. The
+ * observer is keyed by presence, not by its coordinates: losing the fix
+ * invalidates the preview, while ordinary GPS updates do not force a
+ * recompute on every tick.
+ */
+internal data class RemoteMarkerDraft(
+    val hasObserver: Boolean,
+    val distanceText: String,
+    val unit: DistanceUnit,
+    val azimuthText: String,
+    val azimuthIsMagnetic: Boolean,
+    val declinationDeg: Double?
+)
+
+/**
+ * HD-19: computes a preview for [draft] from the eligible [observer], or
+ * null when any input is unusable (no fix, unparseable or out-of-range
+ * distance/azimuth).
+ */
+internal fun computeRemoteMarkerPreview(observer: GeoCoordinate?, draft: RemoteMarkerDraft): RemoteMarkerReading? {
+    if (observer == null || !draft.hasObserver) return null
+    val rangeMeters = draft.distanceText.toDoubleOrNull()
+        ?.let { runCatching { RemoteMarker.toMeters(it, draft.unit) }.getOrNull() }
+        ?: return null
+    val azimuthDeg = draft.azimuthText.toDoubleOrNull() ?: return null
+    return runCatching {
+        if (draft.azimuthIsMagnetic) {
+            computeRemoteMarker(
+                observer = observer, magneticAzimuthDeg = azimuthDeg,
+                declinationDeg = draft.declinationDeg, rangeMeters = rangeMeters,
+                origin = RemoteMarkerOrigin.MANUAL
+            )
+        } else {
+            computeRemoteMarker(
+                observer = observer, trueAzimuthDeg = azimuthDeg,
+                rangeMeters = rangeMeters, origin = RemoteMarkerOrigin.MANUAL
+            )
+        }
+    }.getOrNull()
+}
+
+/**
+ * HD-19: the live preview. It exists only while the inputs are unchanged
+ * since Compute AND an eligible observer fix is present. The observer is a
+ * live input, so the point is re-anchored to the current fix - and vanishes
+ * when the fix is lost - instead of outliving it.
+ */
+internal fun remoteMarkerPreview(
+    computed: RemoteMarkerReading?,
+    computedFrom: RemoteMarkerDraft?,
+    current: RemoteMarkerDraft,
+    observer: GeoCoordinate?
+): RemoteMarkerReading? {
+    if (computed == null || computedFrom != current) return null
+    return computeRemoteMarkerPreview(observer, current)
+}
+
+/** HD-19: saving needs the vault ready plus a live preview of the current inputs. */
+internal fun remoteMarkerSaveEnabled(vaultReady: Boolean, preview: RemoteMarkerReading?): Boolean =
+    vaultReady && preview != null
 
 /**
  * Rangefinder drop — Compass Mode (REA pass 2, pattern 8D, onX Hunt,

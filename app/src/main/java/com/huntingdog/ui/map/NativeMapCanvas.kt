@@ -36,10 +36,63 @@ import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
 import kotlin.math.roundToInt
 
-// A-P3-22: bottom-sheet camera padding, in dp. The sheet height is not
-// measurable from the canvas; 320 dp is the documented default — tune if the
-// pin sheet grows.
+// A-P3-22 / HD-17: bottom-sheet camera padding, in dp. The sheet height is
+// not measurable from the canvas; 320 dp is the documented default and is
+// clamped to half the screen on short (landscape) windows. A measured
+// overlap is a follow-up.
 private const val SHEET_PADDING_DP = 320
+
+/**
+ * HD-17: camera padding for a VISIBLE bottom sheet, clamped so a short
+ * screen never gives the sheet more than half its height.
+ */
+internal fun sheetCameraPaddingDp(sheetVisible: Boolean, screenHeightDp: Int): Int {
+    if (!sheetVisible) return 0
+    return SHEET_PADDING_DP.coerceAtMost(screenHeightDp.coerceAtLeast(0) / 2)
+}
+
+/**
+ * HD-30: the camera fields that survive Map leaving composition.
+ */
+internal data class MapCameraSnapshot(
+    val lat: Double,
+    val lon: Double,
+    val zoom: Double,
+    val tilt: Double,
+    val bearing: Double
+)
+
+/**
+ * HD-30: in-process camera memory for the map renderer, which is recreated
+ * every time the Map tab re-enters composition. It is deliberately a plain
+ * process-memory object: private coordinates are never written to ordinary
+ * UI preferences (layer mode and pack id stay in MapLayerPreferences, which
+ * is coordinate-free). [userMoved] records an intentional gesture so a later
+ * first fix cannot yank the view away, and [centeredOnFix] keeps a restored
+ * view from auto-centering again. [lastAppliedPackId] keeps a recreated
+ * renderer from re-applying the same pack's opening camera. Cleared only by
+ * process death or [MapCameraMemory.clear].
+ */
+internal object MapCameraMemory {
+    private var snapshot: MapCameraSnapshot? = null
+    var userMoved: Boolean = false
+    var centeredOnFix: Boolean = false
+    var lastAppliedPackId: String? = null
+
+    fun restore(): MapCameraSnapshot? = snapshot
+
+    fun record(lat: Double, lon: Double, zoom: Double, tilt: Double, bearing: Double) {
+        if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return
+        snapshot = MapCameraSnapshot(lat, lon, zoom, tilt, bearing)
+    }
+
+    fun clear() {
+        snapshot = null
+        userMoved = false
+        centeredOnFix = false
+        lastAppliedPackId = null
+    }
+}
 
 object MapGlSupport {
     fun available(context: Context): Boolean {
@@ -123,7 +176,29 @@ fun NativeMapCanvas(
         view?.addOnDidFailLoadingMapListener { failure = "Offline map could not be rendered. Pins remain available below." }
         view?.getMapAsync { ready ->
             map = ready
-            ready.cameraPosition = CameraPosition.Builder().target(LatLng(46.0, -94.5)).zoom(6.0).build()
+            // HD-30: restore the last in-process view (target, zoom, tilt,
+            // rotation) instead of resetting to the opening camera. A
+            // restored view counts as centered, so the first fix holds.
+            val remembered = MapCameraMemory.restore()
+            if (remembered != null) {
+                ready.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(remembered.lat, remembered.lon))
+                    .zoom(remembered.zoom)
+                    .tilt(remembered.tilt)
+                    .bearing(remembered.bearing)
+                    .build()
+                MapCameraMemory.centeredOnFix = true
+            } else {
+                ready.cameraPosition = CameraPosition.Builder().target(LatLng(46.0, -94.5)).zoom(6.0).build()
+            }
+            // HD-30: an intentional gesture outranks the first-fix follow;
+            // every settled camera is remembered for the next composition.
+            ready.addOnCameraMoveStartedListener { reason ->
+                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    MapCameraMemory.userMoved = true
+                }
+            }
+            ready.addOnCameraIdleListener { rememberCamera(ready) }
             // HD-08: MapLibre's built-in attribution is an expandable control
             // (credit hidden behind a toggle), so it stays off here. The map
             // screen draws its own always-visible provider credit line, with
@@ -146,6 +221,8 @@ fun NativeMapCanvas(
         onDispose {
             owner.lifecycle.removeObserver(observer)
             context.applicationContext.unregisterComponentCallbacks(memory)
+            // HD-30: keep the view the user was looking at across the tab change.
+            map?.let { rememberCamera(it) }
             if (resumed) view?.onPause()
             if (started) view?.onStop()
             view?.onDestroy()
@@ -227,11 +304,23 @@ fun NativeMapCanvas(
         }
     }
     LaunchedEffect(map, pack?.id) {
-        pack?.let { local ->
-            map?.cameraPosition = CameraPosition.Builder()
-                .target(LatLng(local.details.centerLat.coerceIn(-85.0, 85.0), local.details.centerLon))
-                .zoom(local.details.zoom).build()
+        val readyMap = map ?: return@LaunchedEffect
+        val local = pack
+        if (local == null) {
+            // Leaving the offline layer forgets the applied pack, so choosing
+            // it again re-centers on its region.
+            MapCameraMemory.lastAppliedPackId = null
+            return@LaunchedEffect
         }
+        // HD-30: only a pack CHANGE re-centers. Returning from another tab
+        // recreates the renderer with the same pack, and the remembered view
+        // must win over re-applying the pack's opening camera.
+        if (MapCameraMemory.lastAppliedPackId == local.id) return@LaunchedEffect
+        MapCameraMemory.lastAppliedPackId = local.id
+        readyMap.cameraPosition = CameraPosition.Builder()
+            .target(LatLng(local.details.centerLat.coerceIn(-85.0, 85.0), local.details.centerLon))
+            .zoom(local.details.zoom).build()
+        rememberCamera(readyMap)
     }
     LaunchedEffect(loaded, pins, lands, tracks, wind, activeStandId, now, night) {
         val style = loaded ?: return@LaunchedEffect
@@ -365,14 +454,13 @@ fun NativeMapCanvas(
         style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
-    // A-P3-22: camera padding for the bottom sheet. When a sheet is open the
-    // camera focal point moves up so a selected pin (or the user location)
-    // does not sit under the sheet; when no sheet is open the padding is 0
-    // and behaviour is unchanged.
-    LaunchedEffect(map, sheetOpen) {
+    // A-P3-22 / HD-17: camera padding for a VISIBLE bottom sheet. The fixed
+    // 320 dp is clamped on short screens; when no sheet is open the padding
+    // is 0 and behaviour is unchanged. A measured overlap is a follow-up.
+    val sheetPaddingDp = sheetCameraPaddingDp(sheetOpen, context.resources.configuration.screenHeightDp)
+    LaunchedEffect(map, sheetPaddingDp) {
         val readyMap = map ?: return@LaunchedEffect
-        val bottomPx = if (sheetOpen) (SHEET_PADDING_DP * context.resources.displayMetrics.density).roundToInt() else 0
-        readyMap.setPadding(0, 0, 0, bottomPx)
+        readyMap.setPadding(0, 0, 0, (sheetPaddingDp * context.resources.displayMetrics.density).roundToInt())
     }
     LaunchedEffect(map, northUpSignal) {
         val readyMap = map ?: return@LaunchedEffect
@@ -382,18 +470,21 @@ fun NativeMapCanvas(
             readyMap.animateCamera(CameraUpdateFactory.newCameraPosition(northUp), 400)
         }
     }
-    var centeredOnFix by remember { mutableStateOf(false) }
     var lastCenterSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(map, userLocation, centerSignal) {
         val readyMap = map ?: return@LaunchedEffect
         val loc = userLocation ?: return@LaunchedEffect
         val requested = centerSignal != lastCenterSignal
-        if (!centeredOnFix || requested) {
+        // HD-30: a remembered view or an intentional pan is held; only an
+        // explicit recenter (or the very first fix with no interaction)
+        // moves the camera.
+        val mayFollowFix = !MapCameraMemory.userMoved && !MapCameraMemory.centeredOnFix
+        if (requested || mayFollowFix) {
             val zoom = readyMap.cameraPosition.zoom.coerceAtLeast(15.0)
             readyMap.animateCamera(
                 CameraUpdateFactory.newLatLngZoom(LatLng(loc.lat, loc.lon), zoom), 600
             )
-            centeredOnFix = true
+            MapCameraMemory.centeredOnFix = true
             lastCenterSignal = centerSignal
         }
     }
@@ -401,6 +492,19 @@ fun NativeMapCanvas(
         if (view != null) AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         if (view == null || failure != null) Text(failure ?: "OpenGL unavailable. Use coordinate pin entry and offline pack management below.")
     }
+}
+
+/** HD-30: copies a live camera into the in-process memory. */
+private fun rememberCamera(map: MapLibreMap) {
+    val position = map.cameraPosition
+    val target = position.target ?: return
+    MapCameraMemory.record(
+        lat = target.latitude,
+        lon = target.longitude,
+        zoom = position.zoom,
+        tilt = position.tilt,
+        bearing = position.bearing
+    )
 }
 
 private fun point(lat: Double, lon: Double) = buildJsonObject {

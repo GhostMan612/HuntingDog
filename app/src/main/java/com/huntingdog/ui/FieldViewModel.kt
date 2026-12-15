@@ -174,6 +174,425 @@ internal class SerialPacketProcessor(
     }
 }
 
+// ---------------------------------------------------------------------------
+// HD-25: encrypted-transfer coordinator
+// ---------------------------------------------------------------------------
+
+/** Which encrypted transfer a pending system-picker result belongs to. */
+enum class VaultTransferKind { EXPORT, IMPORT }
+
+/**
+ * Where a pending transfer is: waiting for a picker, waiting for the
+ * passphrase, running, or showing the decrypted import preview.
+ */
+enum class VaultTransferPhase { PICKING, AWAITING_PASSPHRASE, RUNNING, PREVIEW_READY }
+
+/**
+ * HD-25: the ephemeral state of one encrypted transfer.
+ *
+ * It deliberately holds ONLY what is needed to resume after a picker or a
+ * rotation: the document URI as a string (the ViewModel, not the UI
+ * composition, owns it), the kind, and whether the app was locked or
+ * backgrounded in between. It never holds the passphrase or the decrypted
+ * archive. A lock/backgrounding moves it back to
+ * [VaultTransferPhase.AWAITING_PASSPHRASE] with [interrupted] set, so the
+ * user must authenticate (when a lock is set) and type the passphrase again;
+ * process death simply drops it and the user starts over. Nothing here is
+ * persisted to disk.
+ */
+data class PendingVaultTransfer(
+    val kind: VaultTransferKind,
+    val uri: String? = null,
+    val phase: VaultTransferPhase = VaultTransferPhase.PICKING,
+    val interrupted: Boolean = false,
+    val message: String? = null
+)
+
+/**
+ * The pure state machine behind [PendingVaultTransfer]. Kept free of
+ * Android types so the interruption rules (HD-25) are unit-testable:
+ * - a picker that backgrounds the activity never loses the operation;
+ * - a lock or backgrounding while a passphrase/preview is pending forces
+ *   passphrase re-entry (the passphrase is never carried across);
+ * - a running operation is left to finish or fail honestly.
+ */
+internal class VaultTransferCoordinator {
+    private var pending: PendingVaultTransfer? = null
+
+    fun state(): PendingVaultTransfer? = pending
+
+    fun pickerOpened(kind: VaultTransferKind) {
+        pending = PendingVaultTransfer(kind = kind, phase = VaultTransferPhase.PICKING)
+    }
+
+    fun pickerCancelled() {
+        pending = null
+    }
+
+    /**
+     * The picker result can outlive the coordinator after process death:
+     * the activity result registry delivers it to the recreated activity.
+     * Accept it as a fresh passphrase request instead of silently dropping
+     * the user's pick. The document grant may already be gone, in which case
+     * the read fails safely with a visible error and nothing is written.
+     */
+    fun pickerReturned(kind: VaultTransferKind, uri: String) {
+        val current = pending
+        pending = when {
+            current == null -> PendingVaultTransfer(
+                kind = kind, uri = uri, phase = VaultTransferPhase.AWAITING_PASSPHRASE
+            )
+            // A lock may have interrupted the picker; the result still
+            // belongs to the operation, so attach it and keep interrupted set.
+            current.kind != kind -> return
+            else -> current.copy(uri = uri, phase = VaultTransferPhase.AWAITING_PASSPHRASE)
+        }
+    }
+
+    fun onBackgrounded() {
+        val current = pending ?: return
+        // Nothing to lose before a document is chosen, and a running
+        // operation is allowed to finish or fail on its own.
+        if (current.phase == VaultTransferPhase.PICKING || current.phase == VaultTransferPhase.RUNNING) return
+        pending = current.copy(
+            phase = VaultTransferPhase.AWAITING_PASSPHRASE, interrupted = true, message = null
+        )
+    }
+
+    fun onLocked() {
+        val current = pending ?: return
+        // A picker may be in flight: keep it resumable and only mark the
+        // interruption; the result will attach the URI when it arrives.
+        pending = if (current.phase == VaultTransferPhase.PICKING) {
+            current.copy(interrupted = true)
+        } else {
+            current.copy(
+                phase = VaultTransferPhase.AWAITING_PASSPHRASE, interrupted = true, message = null
+            )
+        }
+    }
+
+    fun started() {
+        pending = pending?.copy(
+            phase = VaultTransferPhase.RUNNING, interrupted = false, message = null
+        )
+    }
+
+    fun previewReady() {
+        pending = pending?.copy(phase = VaultTransferPhase.PREVIEW_READY)
+    }
+
+    fun awaitingPassphrase(message: String? = null) {
+        pending = pending?.copy(phase = VaultTransferPhase.AWAITING_PASSPHRASE, message = message)
+    }
+
+    fun clear() {
+        pending = null
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HD-28: import preview planner
+// ---------------------------------------------------------------------------
+
+/**
+ * What an archive record means for the local vault. Only [ADD] and
+ * [ARCHIVE_NEWER] import by default; [CONFLICT] needs an explicit
+ * [VaultImportResolution.PREFER_ARCHIVE]; everything else is kept or skipped.
+ */
+enum class VaultImportStatus {
+    ADD,             // id not in the vault
+    ARCHIVE_NEWER,   // same id, archive timestamp is newer
+    LOCAL_NEWER,     // same id, local timestamp is newer -> local kept
+    CONFLICT,        // same id and timestamp, different contents -> explicit choice
+    IDENTICAL,       // same id and contents
+    LOCAL_DELETED,   // vault tombstone: a deleted record is never resurrected
+    OVER_PIN_LIMIT,  // new pin beyond the Free pin limit
+    SECRET_RETYPE   // a secret fishing spot would be reclassified
+}
+
+data class VaultImportKindCounts(
+    val added: Int = 0,
+    val archiveNewer: Int = 0,
+    val localNewer: Int = 0,
+    val conflicts: Int = 0,
+    val identical: Int = 0,
+    val localDeleted: Int = 0,
+    val overPinLimit: Int = 0,
+    val secretRetypes: Int = 0,
+    val duplicates: Int = 0
+) {
+    val importedByDefault: Int get() = added + archiveNewer
+    val keptLocal: Int get() = localNewer + identical + localDeleted
+    val skipped: Int get() = identical + localDeleted + overPinLimit + secretRetypes + duplicates
+}
+
+/** How the user resolves same-timestamp conflicts in the preview. */
+enum class VaultImportResolution {
+    /** Default: import new records and archive-newer updates, keep local on conflicts. */
+    KEEP_NEWEST,
+
+    /** Explicit choice: also replace same-timestamp conflicts with the archive copy. */
+    PREFER_ARCHIVE
+}
+
+/**
+ * HD-28: the comparison of one archive against the current vault. It is a
+ * snapshot for the preview; the ViewModel re-derives it against the live vault
+ * before applying, so a stale preview cannot bypass the pin limit or overwrite
+ * records that changed in between.
+ */
+data class VaultImportPlan(
+    val exportedAtUtc: Long,
+    val sourceEdition: String,
+    val pinStatus: Map<String, VaultImportStatus>,
+    val trackStatus: Map<String, VaultImportStatus>,
+    val journalStatus: Map<String, VaultImportStatus>,
+    val pinCounts: VaultImportKindCounts,
+    val trackCounts: VaultImportKindCounts,
+    val journalCounts: VaultImportKindCounts,
+    val localOnlyPins: Int,
+    val localOnlyTracks: Int,
+    val localOnlyJournal: Int,
+    val pinLimit: Int,
+    val localPinCount: Int,
+    val archivePinCount: Int,
+    val personaAvailable: Boolean,
+    val conflictSamples: List<String>
+) {
+    val pinsAfterDefaultImport: Int get() = localPinCount + pinCounts.importedByDefault
+    val hasConflicts: Boolean
+        get() = pinCounts.conflicts + trackCounts.conflicts + journalCounts.conflicts > 0
+    val keptLocalTotal: Int get() = pinCounts.keptLocal + trackCounts.keptLocal + journalCounts.keptLocal
+    val conflictTotal: Int get() = pinCounts.conflicts + trackCounts.conflicts + journalCounts.conflicts
+    val overPinLimitTotal: Int get() = pinCounts.overPinLimit
+}
+
+/** The archive subset the user asked to write, plus the persona opt-in. */
+internal fun VaultImportPlan.importPayload(
+    payload: VaultTransferPayload,
+    resolution: VaultImportResolution,
+    restorePersona: Boolean
+): VaultTransferPayload = VaultTransferPayload(
+    formatVersion = payload.formatVersion,
+    exportedAtUtc = payload.exportedAtUtc,
+    sourceEdition = payload.sourceEdition,
+    itemCounts = payload.itemCounts,
+    pins = payload.pins.distinctBy { it.id }.filter { acceptedImportStatus(pinStatus[it.id], resolution) },
+    tracks = payload.tracks.distinctBy { it.id }.filter { acceptedImportStatus(trackStatus[it.id], resolution) },
+    journal = payload.journal.distinctBy { it.id }.filter { acceptedImportStatus(journalStatus[it.id], resolution) },
+    persona = if (restorePersona) payload.persona else null
+)
+
+private fun acceptedImportStatus(
+    status: VaultImportStatus?,
+    resolution: VaultImportResolution
+): Boolean = when (status) {
+    VaultImportStatus.ADD, VaultImportStatus.ARCHIVE_NEWER -> true
+    VaultImportStatus.CONFLICT -> resolution == VaultImportResolution.PREFER_ARCHIVE
+    else -> false
+}
+
+/**
+ * What an applied import changed, so it can be undone in this session: the
+ * local copies of every record the import overwrote, and the ids it added.
+ * The undo is deliberately memory-only - it never touches disk and ends with
+ * the process, because persisting vault contents outside SQLCipher is not
+ * acceptable.
+ */
+internal data class VaultImportRollback(
+    val replacedLocal: VaultTransferPayload,
+    val addedPinIds: List<String>,
+    val addedTrackIds: List<String>,
+    val addedJournalIds: List<String>
+) {
+    val isEmpty: Boolean
+        get() = replacedLocal.pins.isEmpty() && replacedLocal.tracks.isEmpty() &&
+            replacedLocal.journal.isEmpty() && addedPinIds.isEmpty() &&
+            addedTrackIds.isEmpty() && addedJournalIds.isEmpty()
+}
+
+internal fun VaultImportPlan.rollbackFor(
+    payload: VaultTransferPayload,
+    localPins: List<VaultPin>,
+    localTracks: List<BreadcrumbTrack>,
+    localJournal: List<JournalEntry>,
+    resolution: VaultImportResolution
+): VaultImportRollback {
+    fun replaced(status: VaultImportStatus?): Boolean =
+        status == VaultImportStatus.ARCHIVE_NEWER ||
+            (status == VaultImportStatus.CONFLICT && resolution == VaultImportResolution.PREFER_ARCHIVE)
+    val pinsById = localPins.associateBy { it.id }
+    val tracksById = localTracks.associateBy { it.id }
+    val journalById = localJournal.associateBy { it.id }
+    return VaultImportRollback(
+        replacedLocal = VaultTransferPayload(
+            formatVersion = VaultTransferCodec.FORMAT_VERSION,
+            exportedAtUtc = System.currentTimeMillis(),
+            sourceEdition = "rollback",
+            itemCounts = emptyMap(),
+            pins = payload.pins.distinctBy { it.id }.filter { replaced(pinStatus[it.id]) }
+                .mapNotNull { pinsById[it.id]?.toTransferPin() },
+            tracks = payload.tracks.distinctBy { it.id }.filter { replaced(trackStatus[it.id]) }
+                .mapNotNull { tracksById[it.id]?.toTransferTrack() },
+            journal = payload.journal.distinctBy { it.id }.filter { replaced(journalStatus[it.id]) }
+                .mapNotNull { journalById[it.id]?.toTransferJournal() }
+        ),
+        addedPinIds = payload.pins.distinctBy { it.id }.filter { pinStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
+        addedTrackIds = payload.tracks.distinctBy { it.id }.filter { trackStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
+        addedJournalIds = payload.journal.distinctBy { it.id }.filter { journalStatus[it.id] == VaultImportStatus.ADD }.map { it.id }
+    )
+}
+
+/**
+ * HD-28: compare an archive against the vault. Pro archives are legitimate on
+ * a Free install: they are never rejected, but new pins are admitted only up
+ * to the Free pin limit, and the rest are reported as [VaultImportStatus.OVER_PIN_LIMIT]
+ * (kept in the archive, never silently dropped, never allowed to bypass the
+ * limit). Tracks and journal entries are not pin-limited.
+ */
+internal fun planVaultImport(
+    payload: VaultTransferPayload,
+    localPins: List<VaultPin>,
+    localTracks: List<BreadcrumbTrack>,
+    localJournal: List<JournalEntry>,
+    pinLimit: Int
+): VaultImportPlan {
+    val pinsById = localPins.associateBy { it.id }
+    val tracksById = localTracks.associateBy { it.id }
+    val journalById = localJournal.associateBy { it.id }
+    val localPinCount = localPins.count { !it.deletedFlag }
+    var pinSlots = (pinLimit - localPinCount).coerceAtLeast(0)
+    // A well-formed export never repeats an id; a corrupt archive is compared
+    // once per id (first occurrence wins) and the repeats are reported, never
+    // imported twice.
+    val archivePins = payload.pins.distinctBy { it.id }
+    val archiveTracks = payload.tracks.distinctBy { it.id }
+    val archiveJournal = payload.journal.distinctBy { it.id }
+
+    val pinStatus = LinkedHashMap<String, VaultImportStatus>()
+    archivePins.forEach { archive ->
+        val local = pinsById[archive.id]
+        val status = when {
+            local == null ->
+                if (pinSlots > 0) {
+                    pinSlots--
+                    VaultImportStatus.ADD
+                } else VaultImportStatus.OVER_PIN_LIMIT
+            local.deletedFlag -> VaultImportStatus.LOCAL_DELETED
+            local.type == PinType.SECRET_FISHING_SPOT &&
+                archive.type != PinType.SECRET_FISHING_SPOT.name -> VaultImportStatus.SECRET_RETYPE
+            else -> compareTransferVersions(
+                archive.updatedAtUtc, local.updatedAtUtc, archive == local.toTransferPin()
+            )
+        }
+        pinStatus[archive.id] = status
+    }
+
+    val trackStatus = LinkedHashMap<String, VaultImportStatus>()
+    archiveTracks.forEach { archive ->
+        val local = tracksById[archive.id]
+        trackStatus[archive.id] = when {
+            local == null -> VaultImportStatus.ADD
+            else -> compareTransferVersions(
+                archive.startedAtUtc, local.startedAtUtc, archive == local.toTransferTrack()
+            )
+        }
+    }
+
+    val journalStatus = LinkedHashMap<String, VaultImportStatus>()
+    archiveJournal.forEach { archive ->
+        val local = journalById[archive.id]
+        journalStatus[archive.id] = when {
+            local == null -> VaultImportStatus.ADD
+            else -> compareTransferVersions(
+                archive.createdAtUtc, local.createdAtUtc, archive == local.toTransferJournal()
+            )
+        }
+    }
+
+    val archivePinIds = archivePins.mapTo(mutableSetOf()) { it.id }
+    val archiveTrackIds = archiveTracks.mapTo(mutableSetOf()) { it.id }
+    val archiveJournalIds = archiveJournal.mapTo(mutableSetOf()) { it.id }
+    val conflictSamples = buildList {
+        archivePins.firstOrNull { pinStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
+            add("Pin \"${it.title}\": same timestamp, different contents")
+        }
+        archiveTracks.firstOrNull { trackStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
+            add("Track \"${it.name}\": same timestamp, different contents")
+        }
+        archiveJournal.firstOrNull { journalStatus[it.id] == VaultImportStatus.CONFLICT }?.let {
+            add("Journal \"${it.title}\": same timestamp, different contents")
+        }
+        val more = pinStatus.values.count { it == VaultImportStatus.CONFLICT } +
+            trackStatus.values.count { it == VaultImportStatus.CONFLICT } +
+            journalStatus.values.count { it == VaultImportStatus.CONFLICT } - size
+        if (more > 0) add("+ $more more conflict(s)")
+    }
+
+    return VaultImportPlan(
+        exportedAtUtc = payload.exportedAtUtc,
+        sourceEdition = payload.sourceEdition,
+        pinStatus = pinStatus,
+        trackStatus = trackStatus,
+        journalStatus = journalStatus,
+        pinCounts = countsOf(pinStatus.values, payload.pins.size - archivePins.size),
+        trackCounts = countsOf(trackStatus.values, payload.tracks.size - archiveTracks.size),
+        journalCounts = countsOf(journalStatus.values, payload.journal.size - archiveJournal.size),
+        localOnlyPins = localPins.count { !it.deletedFlag && it.id !in archivePinIds },
+        localOnlyTracks = localTracks.count { it.id !in archiveTrackIds },
+        localOnlyJournal = localJournal.count { it.id !in archiveJournalIds },
+        pinLimit = pinLimit,
+        localPinCount = localPinCount,
+        archivePinCount = payload.pins.size,
+        personaAvailable = payload.persona != null,
+        conflictSamples = conflictSamples
+    )
+}
+
+private fun compareTransferVersions(
+    archiveTimestamp: Long,
+    localTimestamp: Long,
+    sameContents: Boolean
+): VaultImportStatus = when {
+    archiveTimestamp > localTimestamp -> VaultImportStatus.ARCHIVE_NEWER
+    archiveTimestamp < localTimestamp -> VaultImportStatus.LOCAL_NEWER
+    sameContents -> VaultImportStatus.IDENTICAL
+    else -> VaultImportStatus.CONFLICT
+}
+
+private fun countsOf(
+    statuses: Collection<VaultImportStatus>,
+    duplicates: Int = 0
+) = VaultImportKindCounts(
+    added = statuses.count { it == VaultImportStatus.ADD },
+    archiveNewer = statuses.count { it == VaultImportStatus.ARCHIVE_NEWER },
+    localNewer = statuses.count { it == VaultImportStatus.LOCAL_NEWER },
+    conflicts = statuses.count { it == VaultImportStatus.CONFLICT },
+    identical = statuses.count { it == VaultImportStatus.IDENTICAL },
+    localDeleted = statuses.count { it == VaultImportStatus.LOCAL_DELETED },
+    overPinLimit = statuses.count { it == VaultImportStatus.OVER_PIN_LIMIT },
+    secretRetypes = statuses.count { it == VaultImportStatus.SECRET_RETYPE },
+    duplicates = duplicates
+)
+
+/** One-line per-kind summary for the preview dialog and its tests. */
+internal fun VaultImportKindCounts.summaryLine(): String {
+    val parts = mutableListOf("new $added", "archive newer $archiveNewer", "local kept ${localNewer + identical}")
+    if (conflicts > 0) parts += "conflicts $conflicts"
+    if (localDeleted > 0) parts += "locally deleted $localDeleted"
+    if (overPinLimit > 0) parts += "over pin limit $overPinLimit"
+    if (secretRetypes > 0) parts += "secret retype blocked $secretRetypes"
+    if (duplicates > 0) parts += "duplicate ids $duplicates"
+    return parts.joinToString(" • ")
+}
+
+/** HD-28: the decrypted preview held in memory while the dialog is open. */
+data class VaultImportPreviewState(
+    val plan: VaultImportPlan,
+    val personaAvailable: Boolean
+)
+
 class FieldViewModel(application: Application) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(FieldState())
     val state = mutable.asStateFlow()
@@ -192,6 +611,22 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     val appLockState = appLockMutable.asStateFlow()
     private var vaultJob: Job? = null
     private var searchJob: Job? = null
+    // HD-25: the pending encrypted transfer lives in the ViewModel, not in
+    // UI composition, so a system picker that backgrounds (and relocks) the
+    // activity cannot lose it. The passphrase and the decrypted archive are
+    // never part of this state.
+    private val transferCoordinator = VaultTransferCoordinator()
+    private val vaultTransferMutable = MutableStateFlow<PendingVaultTransfer?>(null)
+    val vaultTransfer = vaultTransferMutable.asStateFlow()
+    // HD-28: the decrypted archive and its comparison exist in memory only,
+    // for the lifetime of the preview. A lock or backgrounding discards them
+    // and the passphrase must be entered again.
+    private val importPreviewMutable = MutableStateFlow<VaultImportPreviewState?>(null)
+    val vaultImportPreview = importPreviewMutable.asStateFlow()
+    private var pendingImportPayload: VaultTransferPayload? = null
+    private var lastImportRollback: VaultImportRollback? = null
+    private val undoImportMutable = MutableStateFlow(false)
+    val canUndoVaultImport = undoImportMutable.asStateFlow()
     private val entitlement = createEntitlementRepository(application)
     val mapPacks = OfflineMapPackManager(File(application.noBackupFilesDir, "map_packs"),
         { entitlement.snapshot.value }, AndroidMapPackInspector::inspect)
@@ -244,7 +679,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
      * shared offline TTS backend. Fed guidance snapshots by MapScreen; the
      * service dedupes and cooldown-gates every prompt itself. */
     val voiceNavigation = VoiceNavigationService(
-        speaker = { text -> offlineVoiceBackend.speak(text) {} }
+        speaker = { text -> offlineVoiceBackend.speak(text) {} },
+        // HD-23: mute / dismiss / target exit must release playback this
+        // service started, or speech keeps running after the card is gone.
+        stopSpeaker = { offlineVoiceBackend.stopSpeaking() }
     )
     private val meshMutable = MutableStateFlow(MeshUiState())
     val mesh = meshMutable.asStateFlow()
@@ -607,6 +1045,16 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun lockApp() {
         if (!appLock.isSet) return
+        // HD-25: a relock interrupts a pending encrypted transfer. The picked
+        // document URI survives (ephemeral, in the ViewModel), but the
+        // passphrase and the decrypted archive do not: the user unlocks, then
+        // re-enters the passphrase. Locking is never disabled for a transfer.
+        transferCoordinator.onLocked()
+        clearImportPreview()
+        // The rollback snapshot is vault content too: a lock drops it.
+        lastImportRollback = null
+        undoImportMutable.value = false
+        publishVaultTransfer()
         RecordingStoreProvider.clear()
         val jobToCancel = vaultJob
         vaultJob = null
@@ -638,17 +1086,28 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Background re-lock (CoMapeo re-locks on background/inactive). Called
-     * from the app lifecycle observer on ON_STOP. Caveat, documented not
-     * solved: CoMapeo skips the re-lock while a system dialog (file picker,
-     * share sheet) is mid-flight; this implementation does not track that,
-     * so returning from a picker re-locks the app. Device follow-up.
+     * from the app lifecycle observer on ON_STOP.
+     *
+     * HD-25: a pending encrypted transfer is interrupted even when no app
+     * lock is configured. The document URI is kept so the operation can be
+     * resumed, but the passphrase/preview are dropped and must be re-entered:
+     * a system picker or a home press never resumes a half-typed passphrase.
+     * When a lock is set and the transfer was interrupted, the app re-locks
+     * even if background re-lock was turned off - locking is never disabled
+     * for a transfer.
      */
     fun onAppBackgrounded() {
-        if (appLock.isSet && appLock.lockOnBackground &&
-            appLockMutable.value.mode == AppLockMode.UNLOCKED
-        ) {
-            lockApp()
-        }
+        transferCoordinator.onBackgrounded()
+        val interrupted = transferCoordinator.state()?.interrupted == true
+        if (interrupted) clearImportPreview()
+        publishVaultTransfer()
+        // A configured lock normally re-locks here. An interrupted encrypted
+        // transfer re-locks even when the user disabled background re-lock:
+        // the passphrase/preview window is exactly what must not resume
+        // without authentication. Locking is never disabled for a transfer.
+        val shouldLock = appLock.isSet && appLockMutable.value.mode == AppLockMode.UNLOCKED &&
+            (appLock.lockOnBackground || interrupted)
+        if (shouldLock) lockApp()
     }
 
     /** Decoy screen's Lock button: obscured -> locked. */
@@ -797,13 +1256,63 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ------------------------------------------------------------------
+    // HD-25 / HD-28: encrypted transfer
+    // ------------------------------------------------------------------
+
+    private fun publishVaultTransfer() {
+        vaultTransferMutable.value = transferCoordinator.state()
+    }
+
+    /**
+     * Drops the decrypted archive and its preview. Called on lock,
+     * backgrounding, cancellation and after an import: the plaintext archive
+     * exists only while the preview dialog is actually in use.
+     */
+    private fun clearImportPreview() {
+        pendingImportPayload = null
+        importPreviewMutable.value = null
+    }
+
+    fun beginVaultTransferPicker(kind: VaultTransferKind) {
+        transferCoordinator.pickerOpened(kind)
+        publishVaultTransfer()
+    }
+
+    fun onVaultTransferPickerCancelled() {
+        transferCoordinator.pickerCancelled()
+        publishVaultTransfer()
+    }
+
+    fun onVaultTransferPicked(kind: VaultTransferKind, uri: Uri) {
+        transferCoordinator.pickerReturned(kind, uri.toString())
+        publishVaultTransfer()
+    }
+
+    /** Explicit cancel: forget the pending operation and any decrypted preview. */
+    fun discardVaultTransfer() {
+        transferCoordinator.clear()
+        clearImportPreview()
+        publishVaultTransfer()
+    }
+
     fun exportVaultTransfer(passphrase: CharArray, uri: Uri) {
         if (mindMutable.value.busy) {
             passphrase.fill('\u0000')
             return
         }
+        // Never open the destination with an unusable passphrase: a failed
+        // export must not leave an empty document behind as a false success.
+        if (!VaultTransferCodec.validatePassphrase(passphrase)) {
+            passphrase.fill('\u0000')
+            transferCoordinator.awaitingPassphrase("Passphrase must be at least 12 characters and not blank.")
+            publishVaultTransfer()
+            return
+        }
         viewModelScope.launch {
             mindMutable.update { it.copy(busy = true) }
+            transferCoordinator.started()
+            publishVaultTransfer()
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
@@ -835,45 +1344,128 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                         output.write(bytes)
                     } ?: throw IllegalStateException("Could not open the export destination.")
                 }
+                transferCoordinator.clear()
+                publishVaultTransfer()
                 mindMutable.update {
                     it.copy(
-                        busy = false,
                         transferMessage = "Encrypted vault exported (${bytes.size} bytes). Keep the passphrase safe — it cannot be recovered."
                     )
                 }
             } catch (failure: VaultTransferException) {
+                transferCoordinator.awaitingPassphrase(failure.message ?: "Vault export failed.")
+                publishVaultTransfer()
                 mindMutable.update {
-                    it.copy(busy = false, transferMessage = failure.message ?: "Vault export failed.")
+                    it.copy(transferMessage = failure.message ?: "Vault export failed.")
                 }
             } catch (_: Exception) {
+                transferCoordinator.awaitingPassphrase("Vault export failed. The destination may hold a partial file; delete it and retry.")
+                publishVaultTransfer()
                 mindMutable.update {
-                    it.copy(busy = false, transferMessage = "Vault export failed. No unencrypted copy was written.")
+                    it.copy(transferMessage = "Vault export failed. The destination may hold a partial file; delete it and retry.")
                 }
             } finally {
                 passphrase.fill('\u0000')
+                mindMutable.update { it.copy(busy = false) }
             }
         }
     }
 
-    fun importVaultTransfer(uri: Uri, passphrase: CharArray) {
+    /**
+     * HD-28: decrypt the picked archive into an in-memory PREVIEW. Nothing is
+     * written here; the user sees added/conflicting/kept/skipped counts and
+     * must choose before [applyVaultImport] runs.
+     */
+    fun prepareVaultImport(passphrase: CharArray) {
+        val pending = transferCoordinator.state()
+        if (pending == null || pending.kind != VaultTransferKind.IMPORT) {
+            passphrase.fill('\u0000')
+            return
+        }
+        val uriString = pending.uri
+        if (uriString == null) {
+            passphrase.fill('\u0000')
+            return
+        }
         if (mindMutable.value.busy) {
             passphrase.fill('\u0000')
             return
         }
+        val uri = Uri.parse(uriString)
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            transferCoordinator.started()
+            publishVaultTransfer()
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    VaultTransferCodec.decrypt(passphrase, readTransferBytesCapped(uri)).getOrThrow()
+                }
+                val plan = withContext(Dispatchers.IO) { planCurrentImport(payload) }
+                pendingImportPayload = payload
+                importPreviewMutable.value = VaultImportPreviewState(plan, personaAvailable = payload.persona != null)
+                transferCoordinator.previewReady()
+                publishVaultTransfer()
+            } catch (failure: VaultTransferException) {
+                transferCoordinator.awaitingPassphrase(failure.message)
+                publishVaultTransfer()
+                mindMutable.update {
+                    it.copy(transferMessage = "Import preview failed: ${failure.message} Nothing was changed.")
+                }
+            } catch (_: Exception) {
+                transferCoordinator.awaitingPassphrase("The archive could not be read.")
+                publishVaultTransfer()
+                mindMutable.update {
+                    it.copy(transferMessage = "Import preview failed: the file could not be read. Nothing was changed.")
+                }
+            } finally {
+                passphrase.fill('\u0000')
+                mindMutable.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private suspend fun planCurrentImport(payload: VaultTransferPayload): VaultImportPlan {
+        val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
+        return planVaultImport(
+            payload = payload,
+            localPins = dao.pins(),
+            localTracks = dao.observeTracks().first(),
+            localJournal = dao.journal(),
+            pinLimit = OfflineMapPackManager.pinLimit(entitlement.snapshot.value)
+        )
+    }
+
+    /**
+     * HD-28: write only the archive records the user approved. The plan is
+     * re-derived from the live vault first, so the pin limit and newer local
+     * records are honoured even if the preview is stale.
+     */
+    fun applyVaultImport(resolution: VaultImportResolution, restorePersona: Boolean) {
+        val payload = pendingImportPayload ?: return
+        if (mindMutable.value.busy) return
         viewModelScope.launch {
             mindMutable.update { it.copy(busy = true) }
             try {
-                val payload = withContext(Dispatchers.IO) {
-                    val bytes = readTransferBytesCapped(uri)
-                    VaultTransferCodec.decrypt(passphrase, bytes).getOrThrow()
+                val outcome = withContext(Dispatchers.IO) {
+                    val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
+                    val localPins = dao.pins()
+                    val localTracks = dao.observeTracks().first()
+                    val localJournal = dao.journal()
+                    val plan = planVaultImport(
+                        payload, localPins, localTracks, localJournal,
+                        OfflineMapPackManager.pinLimit(entitlement.snapshot.value)
+                    )
+                    val selected = plan.importPayload(payload, resolution, restorePersona)
+                    val rollback = plan.rollbackFor(payload, localPins, localTracks, localJournal, resolution)
+                    val counts = checkNotNull(vault) { "Encrypted vault is still opening." }
+                        .importVaultTransfer(selected)
+                    Triple(plan, counts, rollback)
                 }
-                val counts = withContext(Dispatchers.IO) {
-                    checkNotNull(vault) { "Encrypted vault is still opening." }
-                        .importVaultTransfer(payload)
-                }
+                val (plan, counts, rollback) = outcome
+                lastImportRollback = rollback.takeUnless { it.isEmpty }
+                undoImportMutable.value = lastImportRollback != null
                 var personaNote = "Persona unchanged."
                 val transferPersona = payload.persona
-                if (transferPersona != null) {
+                if (restorePersona && transferPersona != null) {
                     try {
                         val applied = withContext(Dispatchers.IO) {
                             hound.applyPersona(
@@ -892,30 +1484,75 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                         personaNote = "Persona not applied (Hound access required)."
                     }
                 }
+                clearImportPreview()
+                transferCoordinator.clear()
+                publishVaultTransfer()
+                val overLimitNote = if (plan.overPinLimitTotal > 0) {
+                    " ${plan.overPinLimitTotal} new pin(s) stayed in the archive: the ${if (plan.pinLimit == Int.MAX_VALUE) "pin" else "Free ($plan.pinLimit-pin)"} limit is full. Upgrade, or delete pins, then import again."
+                } else ""
                 mindMutable.update {
                     it.copy(
-                        busy = false,
                         transferMessage = "Imported ${counts.pins} pins, ${counts.tracks} tracks, " +
-                            "${counts.journal} journal entries. $personaNote " +
-                            "Skipped ${counts.skippedRetypes} secret-pin reclassification(s)."
+                            "${counts.journal} journal entries. Kept local: ${plan.keptLocalTotal} " +
+                            "(conflicts kept local: ${plan.conflictTotal}). " +
+                            "Skipped ${counts.skippedRetypes} secret-pin reclassification(s), " +
+                            "${counts.skippedTombstones} locally deleted pin(s).$overLimitNote $personaNote"
                     )
                 }
             } catch (failure: VaultTransferException) {
                 mindMutable.update {
-                    it.copy(
-                        busy = false,
-                        transferMessage = "Import failed: ${failure.message} No vault data was changed."
-                    )
+                    it.copy(transferMessage = "Import failed: ${failure.message} No vault data was changed.")
                 }
             } catch (_: Exception) {
                 mindMutable.update {
-                    it.copy(
-                        busy = false,
-                        transferMessage = "Import failed: the file could not be verified. No vault data was changed."
-                    )
+                    it.copy(transferMessage = "Import failed. No vault data was changed.")
                 }
             } finally {
-                passphrase.fill('\u0000')
+                mindMutable.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun discardVaultImportPreview() {
+        clearImportPreview()
+        transferCoordinator.clear()
+        publishVaultTransfer()
+    }
+
+    /**
+     * HD-28 rollback: restores the local copies the last import overwrote and
+     * removes the records it added. Memory-only by design (no vault content is
+     * ever written outside SQLCipher); it is cleared on lock and lives only as
+     * long as the process.
+     */
+    fun rollbackLastVaultImport() {
+        val rollback = lastImportRollback ?: return
+        if (mindMutable.value.busy) return
+        viewModelScope.launch {
+            mindMutable.update { it.copy(busy = true) }
+            try {
+                withContext(Dispatchers.IO) {
+                    val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
+                    val repository = checkNotNull(vault) { "Encrypted vault is still opening." }
+                    // Restore first (journal references resolve against the
+                    // restored pins), then remove what the import added.
+                    repository.importVaultTransfer(rollback.replacedLocal)
+                    rollback.addedJournalIds.forEach { dao.deleteJournal(it) }
+                    rollback.addedTrackIds.forEach { dao.deleteTrack(it) }
+                    val now = System.currentTimeMillis()
+                    rollback.addedPinIds.forEach { dao.deletePin(it, now) }
+                }
+                lastImportRollback = null
+                undoImportMutable.value = false
+                mindMutable.update {
+                    it.copy(transferMessage = "Last import undone: overwritten records were restored and the records it added were removed (pins are tombstoned). Undo is memory-only: it ends when the app locks or the process ends.")
+                }
+            } catch (_: Exception) {
+                mindMutable.update {
+                    it.copy(transferMessage = "Undo failed. No further changes were made.")
+                }
+            } finally {
+                mindMutable.update { it.copy(busy = false) }
             }
         }
     }
@@ -2382,6 +3019,11 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshTransport.close()
         incomingQueue.stop()
         nativeUnloadScope.launch { runCatching { hound.unload() } }
+        // HD-25/HD-28: the pending transfer URI is ephemeral and the
+        // decrypted archive/rollback never outlive the ViewModel.
+        pendingImportPayload = null
+        lastImportRollback = null
+        transferCoordinator.clear()
         RecordingStoreProvider.clear()
         database?.close()
         atlas?.close()

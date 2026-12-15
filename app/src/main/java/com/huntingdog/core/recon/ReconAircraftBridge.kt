@@ -9,10 +9,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * Aircraft telemetry and capability snapshot.
+ *
+ * [deviceControlAvailable] is true only when a real aircraft-control
+ * runtime is linked. The shipped [DjiMobileSdkBridge] always reports false:
+ * it can validate, gate and export a mission, but cannot command an aircraft.
+ */
 data class AircraftTelemetry(
     val connected: Boolean = false,
     val sdkConfigured: Boolean = false,
     val batteryPercent: Int? = null,
+    val deviceControlAvailable: Boolean = false,
     val status: String = "Not connected"
 )
 
@@ -37,6 +45,9 @@ class DjiMobileSdkBridge : ReconAircraftBridge {
         AircraftTelemetry(
             connected = false,
             sdkConfigured = BuildConfig.DJI_APP_KEY.isNotBlank(),
+            // HD-24: a configured key is not a linked control runtime. No
+            // Connect/Abort action is offered until this can be true.
+            deviceControlAvailable = false,
             status = if (BuildConfig.DJI_APP_KEY.isNotBlank()) {
                 "DJI App Key configured locally; no aircraft bridge runtime is linked in this build"
             } else {
@@ -90,6 +101,7 @@ class DjiMobileSdkBridge : ReconAircraftBridge {
         _telemetry.value = AircraftTelemetry(
             connected = false,
             sdkConfigured = sdkConfigured,
+            deviceControlAvailable = false,
             status = "Disconnected"
         )
     }

@@ -12,7 +12,8 @@ include(FetchContent)
 FetchContent_Declare(
     llama_cpp
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-    GIT_TAG b8999
+    # WO-010 pinned tag b8999 by its commit: a tag can move, a revision cannot.
+    GIT_TAG b97ebdc98f6053604a19d681c08d8087601b96e0
     GIT_SHALLOW TRUE
 )
 

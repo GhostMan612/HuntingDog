@@ -597,41 +597,31 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
                             }
                         }
                 ) {
-                    Column(
-                        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(
-                                if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
-                            ),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = if (redLight) 0.55f else 0.32f,
-                            modifier = Modifier.fillMaxWidth().height(96.dp)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Settings • $tab", style = MaterialTheme.typography.titleLarge)
-                            Spacer(Modifier.weight(1f))
-                            CyberdeckIconButton(
-                                onClick = { settingsDrawerOpen = false },
-                                icon = Icons.Default.Close,
-                                contentDescription = "Close Settings"
-                            )
-                        }
-                        Text("Per-screen settings for $tab. Global user settings are under the logo at the top-left of the banner.")
-                        HoundMindSoulSettings(model, mind)
-                        Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.")
-                        Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.")
-                        telemetry.solunar?.let { solar ->
-                            Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
-                        }
-                        Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
-                        Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.")
-                        Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
-                    }
+                    TuneDrawer(
+                        tab = tab,
+                        model = model,
+                        mind = mind,
+                        telemetry = telemetry,
+                        lockState = lockState,
+                        dark = dark,
+                        onDarkChange = { dark = it },
+                        redLight = redLight,
+                        onRedLightChange = { redLight = it },
+                        activityId = activityId,
+                        onActivityChange = { activityId = it },
+                        guideIds = state.guides.map { it.id },
+                        expandedGuideIds = expandedGuideIds,
+                        onExpandedGuidesChange = { expandedGuideIds = it },
+                        onOpenAtlasSource = {
+                            settingsDrawerOpen = false
+                            dnrUrl = AtlasRepository.LAKEFINDER_URL
+                        },
+                        onOpenGlobalSettings = {
+                            settingsDrawerOpen = false
+                            showGlobalSettings = true
+                        },
+                        onClose = { settingsDrawerOpen = false }
+                    )
                 }
             }
         }
@@ -639,6 +629,256 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
       }
       }
       }
+    }
+}
+
+internal enum class TuneSectionId {
+    RED_LIGHT, MAP_DISPLAY, ATLAS_SOURCE, SURVIVAL_GUIDES, VAULT_LOCK,
+    ALL_SETTINGS, HOUND_AI, DIAGNOSTICS, APP_LOCK
+}
+
+/**
+ * HD-20: Tune used to show the same technical Hound panel on every tab, with
+ * global settings hidden behind the banner logo. The drawer is now ordered
+ * per screen: the current tab's control comes right after the red-light
+ * toggle (which stays near the top), then a named path to all settings, then
+ * the heavy AI, diagnostics and lock editors as collapsed folds.
+ */
+internal fun tuneSectionOrder(tab: String): List<TuneSectionId> {
+    val tabSection = when (tab) {
+        "Map" -> TuneSectionId.MAP_DISPLAY
+        "Atlas" -> TuneSectionId.ATLAS_SOURCE
+        "Survival" -> TuneSectionId.SURVIVAL_GUIDES
+        "Vault" -> TuneSectionId.VAULT_LOCK
+        else -> null
+    }
+    return listOfNotNull(
+        TuneSectionId.RED_LIGHT,
+        tabSection,
+        TuneSectionId.ALL_SETTINGS,
+        TuneSectionId.HOUND_AI,
+        TuneSectionId.DIAGNOSTICS,
+        TuneSectionId.APP_LOCK
+    )
+}
+
+@Composable
+private fun TuneDrawer(
+    tab: String,
+    model: FieldViewModel,
+    mind: HoundMindState,
+    telemetry: com.huntingdog.core.sensors.FieldTelemetry,
+    lockState: AppLockUiState,
+    dark: Boolean,
+    onDarkChange: (Boolean) -> Unit,
+    redLight: Boolean,
+    onRedLightChange: (Boolean) -> Unit,
+    activityId: String?,
+    onActivityChange: (String?) -> Unit,
+    guideIds: List<String>,
+    expandedGuideIds: Set<String>,
+    onExpandedGuidesChange: (Set<String>) -> Unit,
+    onOpenAtlasSource: () -> Unit,
+    onOpenGlobalSettings: () -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Branding only: global settings are reachable by name below (and
+        // from the banner logo). Kept compact so the display toggle and the
+        // current screen's control stay at the top.
+        Image(
+            painter = painterResource(
+                if (redLight) R.drawable.bg_splash_title_night else R.drawable.bg_splash_title
+            ),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = if (redLight) 0.55f else 0.32f,
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings • $tab", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.weight(1f))
+            CyberdeckIconButton(
+                onClick = onClose,
+                icon = Icons.Default.Close,
+                contentDescription = "Close Settings"
+            )
+        }
+        tuneSectionOrder(tab).forEach { section ->
+            when (section) {
+                TuneSectionId.RED_LIGHT -> {
+                    Text("Display", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(value = redLight, role = Role.Switch) {
+                            onRedLightChange(it)
+                        },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Red-light mode")
+                        Spacer(Modifier.weight(1f))
+                        Switch(checked = redLight, onCheckedChange = null)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(value = dark, role = Role.Switch) {
+                            onDarkChange(it)
+                        },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Dark theme")
+                        Spacer(Modifier.weight(1f))
+                        Switch(checked = dark, onCheckedChange = null)
+                    }
+                }
+                TuneSectionId.MAP_DISPLAY -> TuneCard("Map display", "Applies to the Map screen") {
+                    ActivityPicker(activityId, onActivityChange)
+                }
+                TuneSectionId.ATLAS_SOURCE -> TuneCard("Atlas reference", "Minnesota seed pack • applicability is unverified") {
+                    Text("Regulations are an offline seed. Verify harvest clearance with MN DNR.")
+                    CyberdeckButton(
+                        style = CyberdeckButtonStyle.Ghost,
+                        onClick = onOpenAtlasSource
+                    ) { Text("Open MN DNR LakeFinder") }
+                }
+                TuneSectionId.SURVIVAL_GUIDES -> TuneCard("Survival guides", "Guide list on the Survival screen") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CyberdeckButton(
+                            style = CyberdeckButtonStyle.Ghost,
+                            onClick = { onExpandedGuidesChange(guideIds.toSet()) }
+                        ) { Text("Expand all") }
+                        CyberdeckButton(
+                            style = CyberdeckButtonStyle.Ghost,
+                            onClick = { onExpandedGuidesChange(emptySet()) }
+                        ) { Text("Collapse all") }
+                    }
+                    Text("${expandedGuideIds.size} guide(s) expanded.")
+                }
+                TuneSectionId.VAULT_LOCK -> TuneCard("Vault", "App lock and encrypted transfer") {
+                    if (lockState.mode == AppLockMode.DISABLED) {
+                        Text("No app lock is set. Set one under App lock below.")
+                    } else {
+                        CyberdeckButton(
+                            style = CyberdeckButtonStyle.Ghost,
+                            onClick = { model.lockApp(); onClose() }
+                        ) { Text("Lock now") }
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = lockState.lockOnBackground,
+                                role = Role.Switch
+                            ) { model.setAppLockLockOnBackground(it) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Re-lock in background")
+                            Spacer(Modifier.weight(1f))
+                            Switch(checked = lockState.lockOnBackground, onCheckedChange = null)
+                        }
+                    }
+                    Text("Encrypted vault transfer is on the Vault screen. A lock interrupts it and requires the passphrase again.")
+                }
+                TuneSectionId.ALL_SETTINGS -> CyberdeckButton(onClick = onOpenGlobalSettings) {
+                    Text("All settings")
+                }
+                TuneSectionId.HOUND_AI -> SettingsFold(
+                    "Hound AI configuration",
+                    "Models, persona and imports • persona drafts require Apply"
+                ) {
+                    HoundMindSoulSettings(model, mind)
+                }
+                TuneSectionId.DIAGNOSTICS -> SettingsFold("Diagnostics", "GNSS, compass, pressure and moon") {
+                    Text("GNSS: ${telemetry.gnssState} • satellites used: ${telemetry.satellitesUsed}. No background tracking or network location.")
+                    Text("Compass: ${telemetry.headingAccuracy}. Pressure: ${telemetry.pressure.reason}. These are field estimates, not a weather forecast.")
+                    telemetry.solunar?.let { solar ->
+                        Text("Moon: ${solar.moonPhaseName}, ${kotlin.math.round(solar.illuminationPct * 100).toInt()}% illuminated (approximate). Sunrise/light estimates are not legal harvest clearance. Verify with MN DNR.")
+                    }
+                    Text("Vault backup is disabled. Uninstalling can permanently remove your data and key. Encrypted Free-to-Pro transfer (.hdvault) is available in the Vault tab for migration to Pro.")
+                    Text("Maps load live HTTPS tiles or imported local PMTiles/MBTiles offline packs. Wind direction is manually entered, not a forecast. Sovereign Mantle mesh is in the Vault tab; media imports and aircraft workflows remain unavailable.")
+                    Text("Pack revision: 0.3.0-seed. Pack build metadata is not a regulation verification date.")
+                }
+                TuneSectionId.APP_LOCK -> SettingsFold("App lock", "Set, change or remove the lock") {
+                    AppLockSettingsSection(model, lockState)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TuneCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsFold(title: String, subtitle: String, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable(title) { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(
+                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title"
+                )
+            }
+            if (expanded) {
+                Column(
+                    Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityPicker(activityId: String?, onActivityChange: (String?) -> Unit) {
+    val appContext = LocalContext.current
+    val taxonomy = remember(appContext) { ActivityMapDefaults.loadTaxonomy(appContext) }
+    if (taxonomy == null) {
+        Text("Activity options could not be loaded.")
+        return
+    }
+    Text("Your activity picks the map's default layers. You can still switch layers on the map at any time.")
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(selected = activityId == null, onClick = { onActivityChange(null) }, label = { Text("None") })
+        taxonomy.onboardingActivities().forEach { activity ->
+            FilterChip(
+                selected = activityId == activity.id,
+                onClick = { onActivityChange(activity.id) },
+                label = { Text(activity.name) }
+            )
+        }
+    }
+    taxonomy.resolve(activityId ?: "")?.let { selected ->
+        Text("Default map layers for ${selected.name}: ${ActivityMapDefaults.defaultLayerMode(taxonomy, selected.id).label}.")
     }
 }
 
@@ -738,7 +978,7 @@ private fun GlobalSettingsScreen(
                     icon = Icons.Default.ArrowBack,
                     contentDescription = "Back to app"
                 )
-                Text("User settings", style = MaterialTheme.typography.titleLarge)
+                Text("All settings", style = MaterialTheme.typography.titleLarge)
             }
             Column(
                 Modifier.fillMaxWidth().weight(1f)
@@ -746,21 +986,8 @@ private fun GlobalSettingsScreen(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (BuildConfig.IS_PRO_EDITION) {
-                    Text("Pro edition • no billing SDK")
-                } else {
-                    BillingUpgradeSection(model, mind.billingUi)
-                }
-                Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
-                Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}")
-                Row(
-                    Modifier.toggleable(value = dark, role = Role.Switch) { onDarkChange(it) }
-                ) {
-                    Text("Dark theme")
-                    Spacer(Modifier.weight(1f))
-                    Switch(checked = dark, onCheckedChange = null)
-                }
+                // HD-20: the red-light toggle stays near the top of the named
+                // all-settings destination too, not below billing/model info.
                 Row(
                     Modifier.toggleable(value = redLight, role = Role.Switch) { onRedLightChange(it) }
                 ) {
@@ -768,6 +995,20 @@ private fun GlobalSettingsScreen(
                     Spacer(Modifier.weight(1f))
                     Switch(checked = redLight, onCheckedChange = null)
                 }
+                Row(
+                    Modifier.toggleable(value = dark, role = Role.Switch) { onDarkChange(it) }
+                ) {
+                    Text("Dark theme")
+                    Spacer(Modifier.weight(1f))
+                    Switch(checked = dark, onCheckedChange = null)
+                }
+                // REA 7G: activity taxonomy — the single onboarding decision.
+                // The picked activity selects the map's default layers (see
+                // ActivityMapDefaults); the user can still switch layers on
+                // the map at any time. The section hides itself if the
+                // shipped taxonomy fails to load, instead of crashing.
+                Text("Activity", style = MaterialTheme.typography.titleMedium)
+                ActivityPicker(activityId, onActivityChange)
                 OutlinedTextField(
                     value = meshDisplayName,
                     onValueChange = { onMeshDisplayNameChange(it.take(UiPreferences.MAX_DISPLAY_NAME_LENGTH)) },
@@ -778,33 +1019,15 @@ private fun GlobalSettingsScreen(
                 Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
                 // REA wave 2, item 09 — app lock (CoMapeo 4E, ideas-only).
                 AppLockSettingsSection(model, lockState)
-                // REA 7G: activity taxonomy — the single onboarding decision.
-                // The picked activity selects the map's default layers (see
-                // ActivityMapDefaults); the user can still switch layers on
-                // the map at any time. The section hides itself if the
-                // shipped taxonomy fails to load, instead of crashing.
-                val appContext = LocalContext.current
-                val taxonomy = remember(appContext) { ActivityMapDefaults.loadTaxonomy(appContext) }
-                if (taxonomy != null) {
-                    Text("Activity", style = MaterialTheme.typography.titleMedium)
-                    Text("Your activity picks the map's default layers. You can still switch layers on the map at any time.")
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(selected = activityId == null, onClick = { onActivityChange(null) }, label = { Text("None") })
-                        taxonomy.onboardingActivities().forEach { activity ->
-                            FilterChip(
-                                selected = activityId == activity.id,
-                                onClick = { onActivityChange(activity.id) },
-                                label = { Text(activity.name) }
-                            )
-                        }
-                    }
-                    taxonomy.resolve(activityId ?: "")?.let { selected ->
-                        Text("Default map layers for ${selected.name}: ${ActivityMapDefaults.defaultLayerMode(taxonomy, selected.id).label}.")
-                    }
+                if (BuildConfig.IS_PRO_EDITION) {
+                    Text("Pro edition • no billing SDK")
+                } else {
+                    BillingUpgradeSection(model, mind.billingUi)
                 }
+                Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
+                Text("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                Text("Shared GGUF folder: ${mind.sharedGgufDir.ifBlank { "not resolved yet" }}")
+                Text("Vault wrapping key: ${telemetry.keySecurity.level} (KeyInfo level ${telemetry.keySecurity.rawSecurityLevel ?: "not available"}). StrongBox advertised: ${telemetry.keySecurity.strongBoxAdvertised}")
                 uiPreferencesError?.let { error ->
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }
