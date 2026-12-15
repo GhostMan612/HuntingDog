@@ -48,6 +48,20 @@ data class MeshUiState(
     // REA 8I: one generated SOS pack per paired peer from activateMeshSos().
     // The mesh has no broadcast primitive, so a broadcast is one pack per peer.
     val sosPacks: List<SosBroadcastPack> = emptyList(),
+    // HD-05: preparing packs is not sending them. Each recipient has its own
+    // state; no state claims acknowledged delivery - the mesh has no ack.
+    val sosSendStates: Map<String, SosSendState> = emptyMap(),
     val lastDecoded: String = "",
     val message: String = "Sovereign Mantle identity/trust initialization is pending."
 )
+/** Per-recipient state of one prepared SOS pack. */
+enum class SosSendState {
+    /** Pack created, nothing transmitted. */
+    PREPARED,
+    /** Handed to the send path, result not yet known. */
+    SENDING,
+    /** Transport accepted the packet. Delivery is NOT acknowledged. */
+    SENT,
+    /** The last send attempt failed; the pack is still usable. */
+    FAILED
+}

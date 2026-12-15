@@ -33,6 +33,7 @@ import com.huntingdog.core.mesh.MeshPermissionPolicy
 import com.huntingdog.core.mesh.MeshRadioKind
 import com.huntingdog.ui.FieldViewModel
 import com.huntingdog.ui.MESH_LEDGER_PAGE_SIZE
+import com.huntingdog.ui.SosSendState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -286,7 +287,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                 // button composes a pre-loaded SOS (mesh identity + current GPS
                 // fix) and creates one encrypted pack per paired peer. Mesh
                 // broadcast only: no SMS, no call center, no satellite service.
-                Text("SOS activation", style = MaterialTheme.typography.titleMedium)
+                Text("SOS broadcast (mesh only)", style = MaterialTheme.typography.titleMedium)
                 Text("One button composes a pre-loaded SOS — your mesh identity plus your current GPS fix — and creates one encrypted pack per paired peer. This is a mesh broadcast only: no SMS is sent and no call center is contacted. A peer that receives it sees it in the mesh ledger.")
                 if (state.peers.isEmpty()) {
                     Text("No paired peers yet — pair a partner first; SOS has nobody to broadcast to.")
@@ -297,14 +298,16 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         confirmSos = true
                     }
-                ) { Text("Activate SOS broadcast") }
+                ) { Text("Prepare SOS packs") }
                 if (state.sosPacks.isNotEmpty()) {
-                    Text("SOS packs (${state.sosPacks.size}) — send each by the selected radio, or show its QR pack text.", style = MaterialTheme.typography.titleMedium)
+                    Text("SOS packs (${state.sosPacks.size}) - nothing sent yet. Send each by the selected radio, or show its QR pack text.", style = MaterialTheme.typography.titleMedium)
                     state.sosPacks.forEach { pack ->
+                        val sendState = state.sosSendStates[pack.peerId] ?: SosSendState.PREPARED
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("SOS → ${pack.displayName}")
+                            Text("SOS -> ${pack.displayName}")
                             Button(
-                                enabled = state.canSend && selectedRadio != null && !state.busy,
+                                enabled = state.canSend && selectedRadio != null && !state.busy &&
+                                    sendState != SosSendState.SENT && sendState != SosSendState.SENDING,
                                 onClick = {
                                     val radio = selectedRadio
                                     if (radio?.bearer == MeshBearer.WIFI_DIRECT) {
@@ -313,8 +316,26 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                                         radio?.let { model.sendSosPackViaRadio(pack.peerId, it) }
                                     }
                                 }
-                            ) { Text("Send by radio") }
+                            ) {
+                                Text(
+                                    when (sendState) {
+                                        SosSendState.PREPARED -> "Send by radio"
+                                        SosSendState.SENDING -> "Sending..."
+                                        SosSendState.SENT -> "Sent (no ack)"
+                                        SosSendState.FAILED -> "Retry send"
+                                    }
+                                )
+                            }
                         }
+                        Text(
+                            when (sendState) {
+                                SosSendState.PREPARED -> "Prepared - not sent."
+                                SosSendState.SENDING -> "Sending..."
+                                SosSendState.SENT -> "Handed to the radio - delivery is not acknowledged."
+                                SosSendState.FAILED -> "Last send failed - see the message above."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         OutlinedTextField(
                             value = pack.packText,
                             onValueChange = {},
@@ -472,7 +493,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
     if (confirmSos) {
         AlertDialog(
             onDismissRequest = { confirmSos = false },
-            title = { Text("Activate SOS broadcast?") },
+            title = { Text("Prepare SOS packs?") },
             text = {
                 Text(
                     "This creates one encrypted SOS pack for each of your ${state.peers.size} paired peer(s), " +
@@ -487,7 +508,7 @@ fun MeshSheet(model: FieldViewModel, onDismiss: () -> Unit) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     model.activateMeshSos()
                     confirmSos = false
-                }) { Text("Activate SOS") }
+                }) { Text("Prepare packs") }
             },
             dismissButton = {
                 CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { confirmSos = false }) { Text("Cancel") }

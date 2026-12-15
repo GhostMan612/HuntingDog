@@ -1918,7 +1918,8 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         meshMutable.update {
             it.copy(
                 sosPacks = summaries,
-                message = "SOS activated: ${summaries.size} encrypted pack(s) created — one per paired peer. " +
+                sosSendStates = summaries.associate { it.peerId to SosSendState.PREPARED },
+                message = "Prepared ${summaries.size} encrypted SOS pack(s) - nothing sent yet. " +
                     "Send each by radio below or show its QR pack text." +
                     if (hasFix) "" else " This SOS carries no GPS coordinates — no fresh fix was available when it was created."
             )
@@ -1994,10 +1995,26 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     // REA 8I: send one fan-out SOS pack by radio. The pack bytes were created
     // by activateMeshSos() and are keyed by recipient peer id. The shared
     // pending pack is NOT consumed: SOS sends do not own it.
-    fun sendSosPackViaRadio(packPeerId: String, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) = meshAction {
-        val bytes = pendingSosPacks[packPeerId]
-            ?: throw IllegalStateException("Activate SOS first — no SOS pack exists for that peer")
-        sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = false)
+    fun sendSosPackViaRadio(packPeerId: String, peer: DiscoveredMeshPeer, recipientConfirmed: Boolean = false) {
+        setSosSendState(packPeerId, SosSendState.SENDING)
+        meshAction {
+            try {
+                val bytes = pendingSosPacks[packPeerId]
+                    ?: throw IllegalStateException("Prepare SOS packs first - no SOS pack exists for that peer")
+                sendMeshBytesViaRadio(bytes, peer, recipientConfirmed, consumePending = false)
+                setSosSendState(packPeerId, SosSendState.SENT)
+            } catch (cancelled: CancellationException) {
+                setSosSendState(packPeerId, SosSendState.FAILED)
+                throw cancelled
+            } catch (failure: Exception) {
+                setSosSendState(packPeerId, SosSendState.FAILED)
+                throw failure
+            }
+        }
+    }
+
+    private fun setSosSendState(peerId: String, state: SosSendState) {
+        meshMutable.update { it.copy(sosSendStates = it.sosSendStates + (peerId to state)) }
     }
 
     private suspend fun sendMeshBytesViaRadio(
