@@ -66,21 +66,21 @@ class RecorderSessionCoordinator(
      */
     suspend fun startOrResume(name: String): String = mutex.withLock {
         active?.let { return@withLock it.id }
-        val newest = RecordingSession.openSessions(store).maxWithOrNull(
-            compareBy<RecordingSessionEntity> { it.startedAtUtc }
-                .thenBy { it.updatedAtUtc }
-                .thenBy { it.id }
-        )
-        val resumed = newest?.let { RecordingSession.resume(store, it.id, nowUtc()) }
+        val resumed = newestOpen()?.let { RecordingSession.resume(store, it.id, nowUtc()) }
         val session = resumed ?: RecordingSession.start(store, name, nowUtc())
-        // Starting the live recorder means the durable session must accept
-        // fixes: a session resumed from PAUSED is resumed here too (resume()
-        // is a no-op for an already RECORDING session).
-        if (session.isPaused) session.resume(nowUtc())
+        // The stored phase is preserved: a PAUSED session stays paused until
+        // the caller explicitly resumes it, exactly like the live recorder.
         lastFinished = null
         active = session
         session.id
     }
+
+    private suspend fun newestOpen(): RecordingSessionEntity? =
+        RecordingSession.openSessions(store).maxWithOrNull(
+            compareBy<RecordingSessionEntity> { it.startedAtUtc }
+                .thenBy { it.updatedAtUtc }
+                .thenBy { it.id }
+        )
 
     /**
      * Appends one accepted fix to the active session, stamped with [nowUtc].
@@ -119,20 +119,50 @@ class RecorderSessionCoordinator(
      */
     suspend fun partialSnapshot(): BreadcrumbTrack? = mutex.withLock { active?.collectTrack() }
 
+    /** Number of stored fixes in the active session (0 when there is none). */
+    suspend fun fixCount(): Int = mutex.withLock { active?.fixCount() ?: 0 }
+
     /**
-     * Finalizes the active session exactly once and returns its
-     * [BreadcrumbTrack] (id = session id), or null when fewer than two points
-     * were recorded. The first call ends the session in the store and clears
-     * the active session; a second call returns the same cached result without
-     * writing anything, so no rows are duplicated. The cached result is dropped
-     * when a new session starts or [discard] runs.
+     * Finalizes the session exactly once and returns its [BreadcrumbTrack]
+     * (id = session id), or null when fewer than two points were recorded.
+     * Adopts the newest open session when none is active, so a stop after a
+     * process restart can still finalize the work left behind. The first call
+     * ends the session in the store and clears the active session; a second
+     * call returns the same cached result without writing anything, so no rows
+     * are duplicated. The cached result is dropped when a new session starts
+     * or [discard] runs.
      */
     suspend fun finish(): BreadcrumbTrack? = mutex.withLock {
-        val session = active ?: return@withLock lastFinished?.track
+        lastFinished?.let { return@withLock it.track }
+        val session = active ?: newestOpen()?.let { RecordingSession.resume(store, it.id, nowUtc()) }
+            ?: return@withLock null
         val track = session.finish(nowUtc())
         lastFinished = FinishedSession(session.id, track)
         active = null
         track
+    }
+
+    /**
+     * Commits the durable track through [commit] and only then finalizes the
+     * session. This is the stop path: the track must reach the vault before
+     * the session stops being recoverable. If [commit] throws, the session
+     * stays open (a later [startOrResume] picks it up) and nothing is marked
+     * finished. Repeated calls replay the cached track without committing or
+     * writing again.
+     */
+    suspend fun finishAndCommit(commit: suspend (BreadcrumbTrack) -> Unit): BreadcrumbTrack? = mutex.withLock {
+        lastFinished?.let { return@withLock it.track }
+        val session = active ?: newestOpen()?.let { RecordingSession.resume(store, it.id, nowUtc()) }
+            ?: return@withLock null
+        // Stamp the end time here: collectTrack() leaves it null while the
+        // session is open, and the vault copy must be complete.
+        val collected = session.collectTrack()?.let { it.copy(endedAtUtc = nowUtc()) }
+        if (collected != null) commit(collected)
+        val finished = session.finish(nowUtc())
+        val canonical = collected ?: finished
+        lastFinished = FinishedSession(session.id, canonical)
+        active = null
+        canonical
     }
 
     /**

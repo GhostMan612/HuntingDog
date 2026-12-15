@@ -83,6 +83,7 @@ import com.huntingdog.data.vault.BreadcrumbTrack
 import com.huntingdog.data.vault.RecordingSessionStore
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -143,10 +144,29 @@ class TrackRecordingService : Service(), LocationListener {
      * losing later fixes.
      */
     private fun persist(action: suspend (RecorderSessionCoordinator) -> Unit) {
+        val previous = sessionCoordinator
         val durable = coordinator() ?: return
+        val reattached = durable !== previous
         persistScope.launch {
-            runCatching { durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME) }
-            runCatching { action(durable) }
+            try {
+                durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME)
+                // Mirror the live phase: a resumed PAUSED session must accept
+                // fixes, and a paused recorder must not keep writing.
+                if (recorder.isPaused) durable.pause() else durable.resume()
+                // Re-attach after a vault lock or process gap: split the
+                // segment so the recovered track never draws a straight line
+                // across the gap.
+                if (reattached && durable.fixCount() > 0) {
+                    durable.pause()
+                    durable.resume()
+                }
+                action(durable)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The vault can close under the service; the next action
+                // rebinds to a fresh store.
+            }
         }
     }
 
@@ -312,23 +332,33 @@ class TrackRecordingService : Service(), LocationListener {
     private fun stopAndPersist() {
         val inMemory = saveAndStop()
         val durable = coordinator()
-        if (durable == null) {
+        val sink = RecordingStoreProvider.currentTrackSink()
+        if (durable == null || sink == null) {
             Toast.makeText(
                 this,
                 if (inMemory == null) R.string.track_recording_nothing_to_save
                 else R.string.track_recording_not_saved_locked,
-                Toast.LENGTH_SHORT
+                Toast.LENGTH_LONG
             ).show()
             stopSelf()
             return
         }
         persistScope.launch {
-            val finished = runCatching { durable.finish() }
+            val finished = try {
+                Result.success(durable.finishAndCommit { track -> sink.commit(track) })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
             finished.getOrNull()?.let { lastCompletedTrackMutable.value = it }
+            // "Saved" only when the durable track exists - a successful call
+            // that returned null saved nothing, whatever the in-memory copy has.
             val message = when {
                 finished.isFailure -> R.string.track_recording_save_failed
-                finished.getOrNull() == null && inMemory == null -> R.string.track_recording_nothing_to_save
-                else -> R.string.track_recording_saved
+                finished.getOrNull() != null -> R.string.track_recording_saved
+                inMemory != null -> R.string.track_recording_not_saved_locked
+                else -> R.string.track_recording_nothing_to_save
             }
             mainHandler.post {
                 Toast.makeText(this@TrackRecordingService, message, Toast.LENGTH_SHORT).show()

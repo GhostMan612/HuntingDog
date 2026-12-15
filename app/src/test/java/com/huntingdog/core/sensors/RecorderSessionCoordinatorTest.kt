@@ -4,6 +4,8 @@
 package com.huntingdog.core.sensors
 
 import com.huntingdog.data.vault.RecordingFixEntity
+import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.RecordingSession
 import com.huntingdog.data.vault.RecordingSessionEntity
 import com.huntingdog.data.vault.RecordingSessionStatus
 import com.huntingdog.data.vault.RecordingSessionStore
@@ -148,11 +150,10 @@ class RecorderSessionCoordinatorTest {
         val coordinator = coordinator(store, Clock(startUtc + 20_000))
 
         assertEquals("newer", coordinator.startOrResume("Fresh"))
-        // The recorder is live after startOrResume, so the resumed PAUSED
-        // session must accept fixes again - otherwise every fix is dropped.
-        assertTrue(
-            coordinator.appendFix(46.0, -94.5, null, 5f, null, 1_000_000_000L)
-        )
+        // The stored PAUSED phase is preserved until the caller resumes.
+        assertFalse(coordinator.appendFix(46.0, -94.5, null, 5f, null, 1_000_000_000L))
+        assertTrue(coordinator.resume())
+        assertTrue(coordinator.appendFix(46.0, -94.5, null, 5f, null, 1_000_000_000L))
         assertEquals(2, store.sessions.size)
     }
 
@@ -332,6 +333,61 @@ class RecorderSessionCoordinatorTest {
         )
 
         assertEquals(setOf(liveId, "paused-1"), coordinator.recoverable().map { it.id }.toSet())
+    }
+
+    // HD-04 stop path: the track must reach the vault before the session stops
+    // being recoverable, and a failure must leave it open for the next resume.
+    @Test fun finishAndCommitCommitsTheTrackThenFinalizesOnce() = runTest {
+        val store = FakeStore()
+        val clock = Clock(startUtc)
+        val coordinator = coordinator(store, clock)
+        val id = coordinator.startOrResume("Track")
+        assertTrue(coordinator.appendNorthOf(0.0, 1_000_000_000L, clock))
+        assertTrue(coordinator.appendNorthOf(50.0, 3_000_000_000L, clock))
+        val committed = mutableListOf<BreadcrumbTrack>()
+
+        val first = coordinator.finishAndCommit { committed += it }
+        val second = coordinator.finishAndCommit { committed += it }
+
+        assertEquals(first, second)
+        assertEquals(listOf(first), committed)
+        assertEquals(id, first?.id)
+        assertEquals(2, first!!.points.size)
+        assertEquals(RecordingSessionStatus.FINISHED, store.sessionById(id)!!.status)
+    }
+
+    @Test fun finishAndCommitFailureLeavesTheSessionOpenForRecovery() = runTest {
+        val store = FakeStore()
+        val clock = Clock(startUtc)
+        val coordinator = coordinator(store, clock)
+        val id = coordinator.startOrResume("Track")
+        assertTrue(coordinator.appendNorthOf(0.0, 1_000_000_000L, clock))
+        assertTrue(coordinator.appendNorthOf(50.0, 3_000_000_000L, clock))
+
+        val failure = runCatching {
+            coordinator.finishAndCommit { throw IllegalStateException("vault closed") }
+        }
+
+        assertTrue(failure.isFailure)
+        assertEquals(RecordingSessionStatus.RECORDING, store.sessionById(id)!!.status)
+        assertEquals(1, coordinator.recoverable().size)
+    }
+
+    // A stop after process death adopts the open session instead of losing it.
+    @Test fun finishAdoptsAnOpenSessionFromAPreviousProcess() = runTest {
+        val store = FakeStore()
+        val clock = Clock(startUtc)
+        val first = coordinator(store, clock)
+        val id = first.startOrResume("Track")
+        assertTrue(first.appendNorthOf(0.0, 1_000_000_000L, clock))
+        assertTrue(first.appendNorthOf(50.0, 3_000_000_000L, clock))
+
+        val reopened = coordinator(store, Clock(startUtc + 60_000))
+        val track = reopened.finish()
+
+        assertEquals(id, track?.id)
+        assertEquals(2, track!!.points.size)
+        assertEquals(RecordingSessionStatus.FINISHED, store.sessionById(id)!!.status)
     }
 
     @Test fun pauseResumeSplitsSegments() = runTest {

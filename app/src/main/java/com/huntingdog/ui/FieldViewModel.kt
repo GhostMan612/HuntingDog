@@ -449,7 +449,9 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 // Field audit HD-04: the recorder service persists through this
                 // store only while the vault is open; it never opens the vault
                 // itself, so the app-lock invariant holds.
-                RecordingStoreProvider.install(RoomRecordingSessionStore(opened.recordingSessionDao()))
+                RecordingStoreProvider.install(
+                    RoomRecordingSessionStore(opened.recordingSessionDao())
+                ) { track -> opened.dao().upsertTrack(track) }
                 val repository = VaultRepository(opened.dao()) { entitlement.snapshot.value }
                 vault = repository
                 mutable.update { it.copy(vaultLoading = false) }
