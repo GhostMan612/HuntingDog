@@ -108,7 +108,10 @@ internal data class FixAssessment(
 internal fun assessFix(
     previous: FixSample?,
     candidate: FixSample,
-    maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS
+    maxAccuracyMeters: Float = ACCEPT_FIX_MAX_ACCURACY_METERS,
+    // An out-of-order callback older than the latest observation must not
+    // move the anchor (or the published coordinate) backwards.
+    notBeforeNanos: Long? = null
 ): FixAssessment {
     if (!candidate.latitude.isFinite() || candidate.latitude !in -90.0..90.0 ||
         !candidate.longitude.isFinite() || candidate.longitude !in -180.0..180.0) {
@@ -116,6 +119,9 @@ internal fun assessFix(
     }
     val accuracy = candidate.accuracyMeters ?: return FixAssessment(false, false)
     if (!accuracy.isFinite() || accuracy > maxAccuracyMeters) return FixAssessment(false, false)
+    if (notBeforeNanos != null && candidate.elapsedRealtimeNanos < notBeforeNanos) {
+        return FixAssessment(trustworthyObservation = false, acceptedMovement = false)
+    }
     val prev = previous ?: return FixAssessment(trustworthyObservation = true, acceptedMovement = true)
     val dtSeconds = (candidate.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1_000_000_000.0
     if (dtSeconds <= 0.0) return FixAssessment(false, false)
@@ -328,8 +334,10 @@ class FieldSensorRepository(context: Context, scope: CoroutineScope) {
                     // HD-15: a fix that passes every gate except the 5 m step is
                     // still an observation: it refreshes freshness without
                     // moving the anchor or the published coordinate.
-                    val assessment = if (coarseFix) assessFix(lastAcceptedFix, sample, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS)
-                        else assessFix(lastAcceptedFix, sample)
+                    val assessment = if (coarseFix) assessFix(
+                        lastAcceptedFix, sample, ACCEPT_COARSE_FIX_MAX_ACCURACY_METERS,
+                        notBeforeNanos = lastObservationElapsedNanos
+                    ) else assessFix(lastAcceptedFix, sample, notBeforeNanos = lastObservationElapsedNanos)
                     if (assessment.trustworthyObservation) {
                         lastObservationElapsedNanos = advanceObservationNanos(lastObservationElapsedNanos, sample.elapsedRealtimeNanos)
                         if (assessment.acceptedMovement) {

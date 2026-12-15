@@ -40,7 +40,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -252,7 +254,7 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var exportGpx by remember { mutableStateOf<Boolean?>(null) }
-    var includePrivate by remember { mutableStateOf(false) }
+    var includePrivate by rememberSaveable { mutableStateOf(false) }
     // HD-12: private plaintext export is a separate review step, never the
     // dismiss slot of the standard export dialog. Always starts closed, and
     // includePrivate always resets to false on cancel, so recreating either
@@ -450,7 +452,12 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
                     shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(1.5f, 1.5f), blurRadius = 3f)
                 ),
                 textAlign = TextAlign.End,
-                modifier = Modifier.fillMaxWidth().padding(end = 4.dp)
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp)
+                    .background(Color.Black.copy(alpha = 0.25f))
             )
             Box(Modifier.fillMaxWidth()) {
                 Row(
@@ -637,18 +644,29 @@ fun MapScreen(state: FieldState, model: FieldViewModel, nightVisionMode: Boolean
     // HD-13: the exact record title is named and Cancel is neutral; nothing
     // is deleted until the user confirms in this dialog.
     pendingDelete?.let { pin ->
+        // Close only after the pin actually leaves the vault; a failed write
+        // keeps the dialog and shows the error in it (HD-13).
+        LaunchedEffect(state.pins) {
+            if (state.pins.none { it.id == pin.id }) pendingDelete = null
+        }
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete pin?") },
-            text = { Text("\"${pin.title}\" (${pin.type}) will be deleted from the encrypted vault. This cannot be undone.") },
+            text = {
+                Column {
+                    Text("\"${pin.title}\" (${pin.type}) will be deleted from the encrypted vault. This cannot be undone.")
+                    state.actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
             confirmButton = {
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
-                    model.deletePin(pin.id)
-                    pendingDelete = null
-                }) { Text("Delete") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deletePin(pin.id) }) { Text("Delete") }
             },
             dismissButton = {
-                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingDelete = null }) { Text("Cancel") }
+                CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
+                    pendingDelete = null
+                    // Cancel returns to the editor it came from.
+                    if (editing != null) sheet = true
+                }) { Text("Cancel") }
             }
         )
     }

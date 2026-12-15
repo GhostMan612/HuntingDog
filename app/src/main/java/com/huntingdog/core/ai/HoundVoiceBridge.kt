@@ -16,7 +16,10 @@ interface OfflineVoiceBackend {
      * Speaks [text] and reports the end of this playback session: [onComplete] when it finishes,
      * [onUnavailable] when it fails. A backend must never deliver either callback for a session it
      * has already superseded (a later speak or [close]), so an obsolete callback cannot clear a
-     * newer session's state. The default keeps backends that cannot report completion working.
+     * newer session's state. The default delegates to the two-argument speak, so a
+     * backend that does not override this can never report completion: the bridge
+     * keeps speaking/resourcesActive until stop() or close(). Every production
+     * backend must override it.
      */
     fun speak(text: String, onComplete: () -> Unit, onUnavailable: (String) -> Unit): Boolean =
         speak(text, onUnavailable)

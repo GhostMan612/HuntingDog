@@ -10,6 +10,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -24,6 +26,9 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
     private var tts: TextToSpeech? = null
     private var focus: AudioFocusRequest? = null
     private var generation = 0
+    // Utterance callbacks arrive off the main thread; posted so the
+    // generation check and the state write stay atomic with speak/stop.
+    private val mainHandler = Handler(Looper.getMainLooper())
     override val resourcesActive: Boolean get() = recognizer != null || tts != null || focus != null
 
     private fun requestFocus(onUnavailable: (String) -> Unit): Boolean {
@@ -101,15 +106,19 @@ class AndroidOfflineVoiceBackend(context: Context) : OfflineVoiceBackend {
                         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) = Unit
                             override fun onDone(utteranceId: String?) {
-                                if (generation == current) {
-                                    releaseTts()
-                                    onComplete()
+                                mainHandler.post {
+                                    if (generation == current) {
+                                        releaseTts()
+                                        onComplete()
+                                    }
                                 }
                             }
                             override fun onError(utteranceId: String?) {
-                                if (generation == current) {
-                                    releaseTts()
-                                    onUnavailable("Offline TTS playback failed. Read the response instead.")
+                                mainHandler.post {
+                                    if (generation == current) {
+                                        releaseTts()
+                                        onUnavailable("Offline TTS playback failed. Read the response instead.")
+                                    }
                                 }
                             }
                         })

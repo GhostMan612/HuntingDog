@@ -26,10 +26,14 @@ class MapLayerPreferencesTest {
         assertEquals(MapLayerMode.OFFLINE, preferences.layerMode("hunting.deer-stand"))
     }
 
-    @Test fun choiceIsScopedToItsActivity() {
+    @Test fun explicitChoiceCarriesOverToANeverConfiguredActivity() {
         preferences.saveLayerMode("hunting.deer-stand", MapLayerMode.OFFLINE)
-        assertNull(preferences.layerMode("hunting.waterfowl"))
-        assertNull(preferences.layerMode(null))
+        // HD-06: Offline is maintained through activity changes until the
+        // user selects a live layer - it is never silently reset.
+        assertEquals(MapLayerMode.OFFLINE, preferences.layerMode("hunting.waterfowl"))
+        assertEquals(MapLayerMode.OFFLINE, preferences.layerMode(null))
+        preferences.saveLayerMode("hunting.waterfowl", MapLayerMode.STREET)
+        assertEquals(MapLayerMode.STREET, preferences.layerMode("hunting.waterfowl"))
     }
 
     @Test fun missingOrCorruptChoiceFallsBackToActivityDefault() {

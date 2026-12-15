@@ -40,10 +40,11 @@ object ActivityMapDefaults {
 
 /**
  * HD-06: the explicit map layer choice must survive MapScreen leaving
- * composition (tab switches), rotation and process death. MapScreen owns the
- * choice; this store persists it. The activity id is part of the key so
- * changing the activity still re-applies that activity's default stack
- * ([ActivityMapDefaults]) until the user explicitly picks a layer.
+ * composition (tab switches), rotation, process death AND activity changes:
+ * once the user picks a layer, that choice is maintained until they pick a
+ * live layer again. The per-activity key keeps a configured default, and the
+ * last explicit choice is the fallback for an activity that has none yet, so
+ * switching activity cannot silently re-enable live tiles.
  *
  * Only the non-private layer mode and the offline pack id are stored here -
  * never coordinates or vault content. The read/write lambdas keep the logic
@@ -53,9 +54,13 @@ class MapLayerPreferences(
     private val read: (String) -> String?,
     private val write: (String, String?) -> Unit
 ) {
-    fun layerMode(activityId: String?): MapLayerMode? = parseLayerMode(read(layerModeKey(activityId)))
+    fun layerMode(activityId: String?): MapLayerMode? =
+        parseLayerMode(read(layerModeKey(activityId))) ?: parseLayerMode(read(KEY_LAST_MODE))
 
-    fun saveLayerMode(activityId: String?, mode: MapLayerMode) = write(layerModeKey(activityId), mode.name)
+    fun saveLayerMode(activityId: String?, mode: MapLayerMode) {
+        write(layerModeKey(activityId), mode.name)
+        write(KEY_LAST_MODE, mode.name)
+    }
 
     fun packId(): String? = read(KEY_PACK_ID)?.takeIf { it.isNotBlank() }
 
@@ -64,6 +69,7 @@ class MapLayerPreferences(
     companion object {
         private const val PREFS_FILE = "map_layer_preferences"
         private const val KEY_PACK_ID = "offline_pack_id"
+        private const val KEY_LAST_MODE = "layer_mode:last"
         private const val LAYER_MODE_PREFIX = "layer_mode"
 
         internal fun layerModeKey(activityId: String?): String = "$LAYER_MODE_PREFIX:${activityId ?: "default"}"

@@ -151,4 +151,16 @@ class FieldSensorObservationFreshnessTest {
         assertEquals(10L, advanceObservationNanos(10L, 5L))
         assertEquals(12L, advanceObservationNanos(10L, 12L))
     }
-}
+    // An out-of-order callback older than the latest observation must not
+    // move the anchor or be published as a current fix.
+    @Test fun anOlderCallbackCannotMoveTheAnchorBackwards() {
+        // The anchor is old, observations have advanced to 20 s, and a delayed
+        // callback from 5 s arrives: it is plausible against the anchor but
+        // older than the observation, so it must not move anything.
+        val anchor = FixSample(45.0, -93.0, 10f, 1_000_000_000L)
+        val delayed = northOf(anchor, 50.0, 5_000_000_000L)
+        assertFalse(assessFix(anchor, delayed, notBeforeNanos = 20_000_000_000L).acceptedMovement)
+        assertFalse(assessFix(anchor, delayed, notBeforeNanos = 20_000_000_000L).trustworthyObservation)
+        // Without the observation floor the same sample is a valid movement.
+        assertTrue(assessFix(anchor, delayed).acceptedMovement)
+    }}

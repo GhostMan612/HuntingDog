@@ -503,15 +503,22 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             }
         }
         pendingJournalDelete?.let { entry ->
+            // Close only after the entry actually leaves the vault; a failed
+            // write keeps the dialog and shows the error in it (HD-13).
+            LaunchedEffect(state.journal) {
+                if (state.journal.none { it.id == entry.id }) pendingJournalDelete = null
+            }
             AlertDialog(
                 onDismissRequest = { pendingJournalDelete = null },
                 title = { Text("Delete journal entry?") },
-                text = { Text("\"${entry.title}\" will be permanently deleted. This cannot be undone.") },
+                text = {
+                    Column {
+                        Text("\"${entry.title}\" will be permanently deleted. This cannot be undone.")
+                        state.actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
                 confirmButton = {
-                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
-                        model.deleteJournal(entry.id)
-                        pendingJournalDelete = null
-                    }) { Text("Delete") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deleteJournal(entry.id) }) { Text("Delete") }
                 },
                 dismissButton = {
                     CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingJournalDelete = null }) {
@@ -521,15 +528,20 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             )
         }
         pendingPinDelete?.let { pin ->
+            LaunchedEffect(state.pins) {
+                if (state.pins.none { it.id == pin.id }) pendingPinDelete = null
+            }
             AlertDialog(
                 onDismissRequest = { pendingPinDelete = null },
                 title = { Text("Delete pin?") },
-                text = { Text("\"${pin.title}\" will be removed from the vault. A deletion record is kept for mesh merge.") },
+                text = {
+                    Column {
+                        Text("\"${pin.title}\" will be removed from the vault. A deletion record is kept for mesh merge.")
+                        state.actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
                 confirmButton = {
-                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = {
-                        model.deletePin(pin.id)
-                        pendingPinDelete = null
-                    }) { Text("Delete") }
+                    CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { model.deletePin(pin.id) }) { Text("Delete") }
                 },
                 dismissButton = {
                     CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = { pendingPinDelete = null }) {
