@@ -3,6 +3,7 @@
 
 package com.huntingdog.data
 
+import com.huntingdog.core.vault.TransferGeofence
 import com.huntingdog.core.vault.TransferJournal
 import com.huntingdog.core.vault.TransferPin
 import com.huntingdog.core.vault.VaultTransferPayload
@@ -81,6 +82,100 @@ class VaultRepositoryTest {
         assertEquals(PinType.SECRET_FISHING_SPOT, dao.pins().single { it.id == "secret-1" }.type)
     }
 
+    // HD-10: a tombstone is merge history, not a visible pin - it must not
+    // hold a Free slot.
+    @Test fun pinLimitCountsLivePinsNotTombstones() = runTest {
+        vault.addPin(VaultPin("live-1", PinType.CAMP, "camp", 46.0, -94.5, createdAtUtc = 1, updatedAtUtc = 1))
+        vault.addPin(VaultPin("gone-1", PinType.CAMP, "old camp", 46.1, -94.6, createdAtUtc = 1, updatedAtUtc = 1))
+        vault.deletePin("gone-1")
+        assertEquals(1, dao.pinCount())
+        assertEquals(listOf("gone-1"), dao.deletedPinIds())
+    }
+
+    // HD-03: a local tombstone wins over an archive - a deleted private
+    // location must never come back as a normal pin.
+    @Test fun importSkipsLocallyDeletedPinsAndCountsThem() = runTest {
+        vault.addPin(VaultPin("stand-1", PinType.STAND_BLIND, "Stand", 46.0, -94.5, createdAtUtc = 1, updatedAtUtc = 1))
+        vault.deletePin("stand-1")
+        val payload = VaultTransferPayload(
+            formatVersion = 1,
+            exportedAtUtc = 100L,
+            sourceEdition = "free",
+            itemCounts = mapOf("pins" to 1),
+            pins = listOf(
+                TransferPin(
+                    id = "stand-1", type = "STAND_BLIND", title = "Stand (archive)",
+                    lat = 46.0, lon = -94.5, visibility = "PRIVATE_VAULT",
+                    createdAtUtc = 1, updatedAtUtc = 2
+                )
+            )
+        )
+        val counts = vault.importVaultTransfer(payload)
+        assertEquals(0, counts.pins)
+        assertEquals(1, counts.skippedTombstones)
+        assertTrue(dao.pins().single().deletedFlag)
+    }
+
+    // HD-03: a journal entry whose pin is not reachable after the import is
+    // detached, never restored as a dangling reference.
+    @Test fun importDetachesJournalReferencesToMissingPins() = runTest {
+        val payload = VaultTransferPayload(
+            formatVersion = 1,
+            exportedAtUtc = 100L,
+            sourceEdition = "free",
+            itemCounts = mapOf("journal" to 1),
+            journal = listOf(
+                TransferJournal(id = "entry-1", title = "Wind", body = "NW", createdAtUtc = 50L, pinId = "missing-pin")
+            )
+        )
+        vault.importVaultTransfer(payload)
+        assertNull(dao.journal().single().pinId)
+    }
+
+    // HD-11: an archive without a zone keeps the destination's boundary.
+    @Test fun importKeepsDestinationZoneWhenArchiveHasNone() = runTest {
+        val zone = PinGeofence(circleRadiusM = 250)
+        vault.addPin(
+            VaultPin("stand-1", PinType.STAND_BLIND, "Stand", 46.0, -94.5, createdAtUtc = 1, updatedAtUtc = 1, geofence = zone)
+        )
+        val payload = VaultTransferPayload(
+            formatVersion = 1,
+            exportedAtUtc = 100L,
+            sourceEdition = "free",
+            itemCounts = mapOf("pins" to 1),
+            pins = listOf(
+                TransferPin(
+                    id = "stand-1", type = "STAND_BLIND", title = "Stand", lat = 46.0, lon = -94.5,
+                    visibility = "PRIVATE_VAULT", createdAtUtc = 1, updatedAtUtc = 2
+                )
+            )
+        )
+        vault.importVaultTransfer(payload)
+        assertEquals(zone, dao.pins().single { it.id == "stand-1" }.geofence)
+    }
+
+    // HD-11: a zone carried by the archive is restored.
+    @Test fun importRestoresArchiveZone() = runTest {
+        val payload = VaultTransferPayload(
+            formatVersion = 1,
+            exportedAtUtc = 100L,
+            sourceEdition = "free",
+            itemCounts = mapOf("pins" to 1),
+            pins = listOf(
+                TransferPin(
+                    id = "stand-2", type = "STAND_BLIND", title = "Stand", lat = 46.0, lon = -94.5,
+                    visibility = "PRIVATE_VAULT", createdAtUtc = 1, updatedAtUtc = 2,
+                    geofence = TransferGeofence(circleRadiusM = 400, notifyExit = true)
+                )
+            )
+        )
+        vault.importVaultTransfer(payload)
+        assertEquals(
+            PinGeofence(circleRadiusM = 400, notifyExit = true),
+            dao.pins().single { it.id == "stand-2" }.geofence
+        )
+    }
+
     @Test fun editOfMissingPinStillFails() = runTest {
         val failure = runCatching {
             vault.editPin(secretSpot().copy(id = "missing"))
@@ -119,6 +214,7 @@ class VaultRepositoryTest {
         private val droneFlow = MutableStateFlow<List<DroneMissionEntity>>(emptyList())
         override fun observePins() = pinFlow
         override suspend fun pins() = pinFlow.value
+    override suspend fun visiblePins() = pins().filter { !it.deletedFlag }
         override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
         override suspend fun insertPin(pin: VaultPin) {
             check(pins().none { it.id == pin.id })
@@ -129,7 +225,7 @@ class VaultRepositoryTest {
             pinFlow.value = pins().map { if (it.id == pin.id) pin else it }
             return 1
         }
-        override suspend fun pinCount() = pinFlow.value.size
+        override suspend fun pinCount() = pinFlow.value.count { !it.deletedFlag }
         override suspend fun deletePin(id: String, deletedAtUtc: Long) {
             pinFlow.value = pins().map {
                 if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it

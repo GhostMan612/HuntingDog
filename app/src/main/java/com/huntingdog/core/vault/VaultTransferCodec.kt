@@ -28,7 +28,25 @@ data class TransferPin(
     val lastCheckedUtc: Long? = null,
     val notes: String = "",
     val createdAtUtc: Long,
-    val updatedAtUtc: Long
+    val updatedAtUtc: Long,
+    /**
+     * Optional geofence zone (field audit HD-11). Null in archives from
+     * older apps, which is why an import keeps the destination's zone
+     * instead of erasing it. Older readers ignore the field
+     * (ignoreUnknownKeys).
+     */
+    val geofence: TransferGeofence? = null
+)
+
+@Serializable
+data class TransferGeofence(
+    val circleRadiusM: Int? = null,
+    val boxSouth: Double? = null,
+    val boxWest: Double? = null,
+    val boxNorth: Double? = null,
+    val boxEast: Double? = null,
+    val notifyEnter: Boolean = false,
+    val notifyExit: Boolean = false
 )
 
 @Serializable

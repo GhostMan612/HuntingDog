@@ -24,6 +24,7 @@ import com.huntingdog.data.vault.VaultDatabase
 import com.huntingdog.data.vault.VaultPin
 import com.huntingdog.data.vault.VaultRepository
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.core.vault.TransferGeofence
 import com.huntingdog.core.vault.TransferJournal
 import com.huntingdog.core.vault.TransferPersona
 import com.huntingdog.core.vault.TransferPin
@@ -797,7 +798,10 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
-                    val pins = dao.pins()
+                    // Live pins only: tombstones are merge history, not user
+                    // data, and must never leave the device in a transfer
+                    // (field audit HD-03).
+                    val pins = dao.visiblePins()
                     val tracks = dao.observeTracks().first()
                     val journal = dao.journal()
                     val persona = personas.read()
@@ -2370,7 +2374,18 @@ private fun VaultPin.toTransferPin(): TransferPin = TransferPin(
     lastCheckedUtc = lastCheckedUtc,
     notes = notes,
     createdAtUtc = createdAtUtc,
-    updatedAtUtc = updatedAtUtc
+    updatedAtUtc = updatedAtUtc,
+    geofence = geofence?.let {
+        TransferGeofence(
+            circleRadiusM = it.circleRadiusM,
+            boxSouth = it.boxSouth,
+            boxWest = it.boxWest,
+            boxNorth = it.boxNorth,
+            boxEast = it.boxEast,
+            notifyEnter = it.notifyEnter,
+            notifyExit = it.notifyExit
+        )
+    }
 )
 
 private fun BreadcrumbTrack.toTransferTrack(): TransferTrack = TransferTrack(

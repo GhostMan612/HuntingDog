@@ -217,6 +217,7 @@ private class MemoryVaultDao : VaultDao {
     // pins only; pins() still returns every row, tombstones included.
     override fun observePins() = pinFlow.map { pins -> pins.filter { !it.deletedFlag } }
     override suspend fun pins() = pinFlow.value
+    override suspend fun visiblePins() = pins().filter { !it.deletedFlag }
     override suspend fun meshCandidates() = VaultPolicy.meshExport(pins())
     override suspend fun insertPin(pin: VaultPin) {
         check(pins().none { it.id == pin.id })
@@ -227,7 +228,7 @@ private class MemoryVaultDao : VaultDao {
         pinFlow.value = pins().map { if (it.id == pin.id) pin else it }
         return 1
     }
-    override suspend fun pinCount() = pinFlow.value.size
+    override suspend fun pinCount() = pinFlow.value.count { !it.deletedFlag }
     override suspend fun deletePin(id: String, deletedAtUtc: Long) {
         pinFlow.value = pins().map { if (it.id == id) it.copy(deletedFlag = true, deletedAtUtc = deletedAtUtc) else it }
     }
