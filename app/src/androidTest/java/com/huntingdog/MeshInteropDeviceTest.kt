@@ -268,7 +268,21 @@ class InteropReceiveTest {
                     )
                 )
                 val packet = withTimeoutOrNull(90_000) { transport.incomingPackets.first() }
-                    ?: error("no radio packet received within 90 s")
+                    ?: run {
+                        // Diagnostic: the advertised-key reassembly gate drops
+                        // chunks silently when this map is empty, so record it.
+                        val discovered = transport.discoveredPeers.value
+                        val senderKey = BleAdvertisedKey.hexForPeer(senderTrust.peerId)
+                        emitInteropStatus(
+                            mapOf(
+                                "interopDiscoveredAtTimeout" to discovered.size.toString(),
+                                "interopDiscoveredKeysAtTimeout" to discovered.map { it.key }.toString(),
+                                "interopSenderKey" to senderKey,
+                                "interopSenderKeyKnown" to discovered.any { it.key.equals(senderKey, ignoreCase = true) }.toString()
+                            )
+                        )
+                        error("no radio packet received within 90 s")
+                    }
                 val decoded = service.receive(packet.cborPayload)
                 val payload = decoded.payload as? PinSharePayload
                     ?: error("expected PIN_SHARE payload, got ${decoded.payload}")
