@@ -136,6 +136,13 @@ internal class BleReassemblyBuffer(
         if (address != null) assemblies.remove(address)
     }
 
+    /** Bounded progress text for the transport message while a packet is incomplete. */
+    @Synchronized
+    fun progress(address: String): String {
+        val assembly = assemblies[address] ?: return "no assembly"
+        return "${assembly.chunks.size}/${assembly.total} chunks, ${assembly.storedBytes} bytes"
+    }
+
     @Synchronized
     fun offer(address: String, sequence: Int, total: Int, chunk: ByteArray, nowNanos: Long): ByteArray? {
         dropStale(nowNanos)
@@ -1025,6 +1032,8 @@ class AndroidMeshTransport(
             if (bleReassemblyBuffer.refusedFullCount > refusedBefore) {
                 messageMutable.value = "BLE reassembly buffer full: a chunk from a new sender was refused " +
                     "(${bleReassemblyBuffer.refusedFullCount} refused). It will retry after a slot frees."
+            } else {
+                messageMutable.value = "BLE packet assembling: ${bleReassemblyBuffer.progress(reassemblyKey)}"
             }
             return
         }
@@ -1033,6 +1042,10 @@ class AndroidMeshTransport(
                 if (!incomingMutable.tryEmit(packet)) {
                     recordQueueDrop()
                 }
+            }
+            .onFailure { failure ->
+                messageMutable.value =
+                    "BLE packet assembled but could not be encoded: ${failure.message?.take(120) ?: "unknown error"}"
             }
     }
 
