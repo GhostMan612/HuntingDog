@@ -42,7 +42,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -248,6 +250,10 @@ fun MapScreen(
     var reconSheet by remember { mutableStateOf(false) }
     // HD-07: telemetry is one tap away instead of permanently over the map.
     var telemetrySheet by rememberMemoryState("map.telemetry") { false }
+    // HD-17: measured height of the visible sheet's content, reported by
+    // MeasuredSheetContent below. Cleared the moment no sheet is visible so
+    // a stale measurement can never pad the camera after close.
+    var measuredSheetHeightDp by remember { mutableStateOf<Int?>(null) }
     var editing by rememberMemoryState<VaultPin?>("pin.editing") { null }
     var viewing by rememberMemoryState<VaultPin?>("pin.viewing") { null }
     // HD-32: the short candidate list when several pins sit under one tap.
@@ -346,6 +352,22 @@ fun MapScreen(
         includePrivate = false
     }
     val activeRecon = state.droneMissions.firstOrNull { it.id == state.activeReconMissionId }
+    // HD-17: only VISIBLE sheets push the camera focal point up. The edit
+    // object is not a sheet, and marker Details and the rangefinder sheet
+    // count too. HD-07: the telemetry sheet is a visible sheet as well.
+    val anySheetVisible = mapSheetVisible(
+        pinEditor = sheet,
+        tools = toolsSheet,
+        legends = legendsSheet,
+        hound = houndSheet,
+        recon = reconSheet,
+        remoteMarker = remoteMarkerSheet,
+        rangefinder = rangefinderSheet,
+        markerDetails = viewing != null
+    ) || telemetrySheet
+    LaunchedEffect(anySheetVisible) {
+        if (!anySheetVisible) measuredSheetHeightDp = null
+    }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (state.actionError != null) Text(state.actionError, color = MaterialTheme.colorScheme.error)
         styleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -375,20 +397,9 @@ fun MapScreen(
             centerSignal = centerSignal,
             northUpSignal = northUpSignal,
             allowLiveTiles = layerMode != MapLayerMode.OFFLINE,
-            // HD-17 (A-P3-22): only VISIBLE sheets push the camera focal
-            // point up. The edit object is not a sheet, and marker Details
-            // and the rangefinder sheet count too. HD-07: the telemetry sheet
-            // is a visible sheet as well.
-            sheetOpen = mapSheetVisible(
-                pinEditor = sheet,
-                tools = toolsSheet,
-                legends = legendsSheet,
-                hound = houndSheet,
-                recon = reconSheet,
-                remoteMarker = remoteMarkerSheet,
-                rangefinder = rangefinderSheet,
-                markerDetails = viewing != null
-            ) || telemetrySheet,
+            // HD-17: visible-sheet state + its measured overlap (above).
+            sheetOpen = anySheetVisible,
+            sheetMeasuredHeightDp = measuredSheetHeightDp,
             // HD-32: several pins under one tap become a short list.
             onSelectMany = { ids -> candidateIds = ids },
             focusTarget = focusTarget,
@@ -619,6 +630,7 @@ fun MapScreen(
     }
     if (houndSheet) HoundOrbSheet(model) { houndSheet = false }
     if (toolsSheet) ModalBottomSheet(onDismissRequest = { toolsSheet = false }) {
+      Box(Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }) {
         MapToolsSheet(
             pack = pack,
             packs = state.mapPacks,
@@ -652,13 +664,14 @@ fun MapScreen(
                 activeStandId = id
             }
         )
+      }
     }
     // HD-07: the full instruments are one tap away instead of stacked over
     // the map. Track/lap scopes are not offered: the recorder feed is not
     // wired in, so only live cells are shown.
     if (telemetrySheet) ModalBottomSheet(onDismissRequest = { telemetrySheet = false }) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }.verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Telemetry", style = MaterialTheme.typography.titleLarge)
@@ -748,7 +761,7 @@ fun MapScreen(
         val legendsScroll = rememberScrollState(initial = MapDraftMemory.legendsScrollPosition)
         LaunchedEffect(legendsScroll.value) { MapDraftMemory.legendsScrollPosition = legendsScroll.value }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(legendsScroll).padding(16.dp),
+            Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }.verticalScroll(legendsScroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Layer legends", style = MaterialTheme.typography.titleLarge)
@@ -762,6 +775,7 @@ fun MapScreen(
     }
     if (reconSheet) ReconMissionSheet(model, state, telemetry) { reconSheet = false }
     if (rangefinderSheet) ModalBottomSheet(onDismissRequest = { rangefinderSheet = false }) {
+      Box(Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }) {
         RangefinderSheet(
             observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
@@ -771,8 +785,10 @@ fun MapScreen(
             onSave = { pin -> model.savePin(pin, false) { rangefinderSheet = false } },
             error = state.actionError
         )
+      }
     }
     if (remoteMarkerSheet) ModalBottomSheet(onDismissRequest = { remoteMarkerSheet = false }) {
+      Box(Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }) {
         RemoteMarkerSheet(
             observer = guidanceLocation,
             magneticHeadingDeg = telemetry.magneticHeadingDeg,
@@ -782,12 +798,14 @@ fun MapScreen(
             onSave = { pin -> model.savePin(pin, false) { remoteMarkerSheet = false } },
             error = state.actionError
         )
+      }
     }
     // REA pass 2, HuntWise 12H: the tabbed marker sheet is the pin view
     // path — both pin-tap routes (map tap, tools-sheet pin list) open it,
     // and Edit inside it hands off to PinDropSheet.
     val viewedPin = viewing
     if (viewedPin != null) ModalBottomSheet(onDismissRequest = { viewing = null }) {
+      Column(Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.End
@@ -826,9 +844,11 @@ fun MapScreen(
             // so this path invokes only after that confirmation.
             onDeletePin = { pin -> model.deletePin(pin.id); viewing = null }
         )
+      }
     }
     if (sheet) ModalBottomSheet(onDismissRequest = { closePinSheet() }) {
         val editingPin = editing
+      Box(Modifier.fillMaxWidth().measuredSheetHeight { if (measuredSheetHeightDp != it) measuredSheetHeightDp = it }) {
         PinDropSheet(editingPin, dropLat, dropLon, dropSource, dropAccuracy,
             onSave = { pin ->
                 val wasEditing = editingPin != null
@@ -842,6 +862,7 @@ fun MapScreen(
             onDelete = editingPin?.let { pin -> { pendingDelete = pin; closePinSheet() } },
             error = state.actionError,
             night = nightVisionMode)
+      }
     }
     // HD-13: the exact record title is named and Cancel is neutral; nothing
     // is deleted until the user confirms in this dialog.
@@ -1561,6 +1582,22 @@ private fun PinDropSheet(
         }) { Text("Save tactical pin") }
         onDelete?.let { CyberdeckButton(style = CyberdeckButtonStyle.Ghost, onClick = it) { Text("Delete pin") } }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * HD-17: reports this sheet content's laid-out height in dp so the camera
+ * padding can follow the measured overlap instead of a fixed guess. The
+ * hound and recon sheets own their content in other files and keep the
+ * documented default until they report a measurement too.
+ */
+@Composable
+private fun Modifier.measuredSheetHeight(onHeightDp: (Int) -> Unit): Modifier {
+    val density = LocalDensity.current.density
+    return this.onSizeChanged { size ->
+        if (size.height > 0 && density > 0f) {
+            onHeightDp(kotlin.math.round(size.height / density).toInt())
+        }
     }
 }
 

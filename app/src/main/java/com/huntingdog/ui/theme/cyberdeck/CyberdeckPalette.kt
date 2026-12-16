@@ -109,7 +109,7 @@ object CyberdeckPalettes {
         onSurface = 0xFFFF6B63,
         phosphor = 0xFFFF3B30,
         red = 0xFFFF3B30,
-        raisedContent = 0xFFFFB4AB
+        raisedContent = 0xFFE87F72
     )
 }
 

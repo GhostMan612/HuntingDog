@@ -992,7 +992,7 @@ fun HuntingDogApp(model: FieldViewModel = viewModel(), verification: Verificatio
             )
         }
         if (meshSheet) MeshSheet(model) { meshSheet = false }
-        if (dnrUrl.isNotEmpty()) DnrMiniBrowserScreen(dnrUrl) { dnrUrl = "" }
+        if (dnrUrl.isNotEmpty()) DnrMiniBrowserScreen(dnrUrl, nightVisionMode = redLight) { dnrUrl = "" }
         // HD-36: no edge-swipe strip. The drawer opens from the visible Tune
         // action and closes with its Close button, the scrim, or Back, so it
         // cannot compete with the system gesture edges or list scrolling.

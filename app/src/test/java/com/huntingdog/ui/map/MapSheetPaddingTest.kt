@@ -9,8 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * HD-17: camera padding follows a VISIBLE sheet only and is clamped on
- * short screens instead of always moving the camera by 320 dp.
+ * HD-17: camera padding follows a VISIBLE sheet only, follows the sheet's
+ * measured overlap once reported, and is clamped on short screens instead
+ * of always moving the camera by 320 dp.
  */
 class MapSheetPaddingTest {
     @Test fun noVisibleSheetMeansNoPadding() {
@@ -31,6 +32,28 @@ class MapSheetPaddingTest {
 
     @Test fun clampNeverGrowsTheDefault() {
         assertEquals(320, sheetCameraPaddingDp(true, 10_000))
+    }
+
+    @Test fun measuredOverlapReplacesTheFixedDefault() {
+        assertEquals(180, measuredSheetCameraPaddingDp(true, 180, 800))
+        assertEquals(420, measuredSheetCameraPaddingDp(true, 420, 1000))
+    }
+
+    @Test fun measuredOverlapIsClampedToHalfTheScreen() {
+        assertEquals(240, measuredSheetCameraPaddingDp(true, 600, 480))
+        assertEquals(160, measuredSheetCameraPaddingDp(true, 600, 320))
+    }
+
+    @Test fun unmeasuredSheetFallsBackToTheDocumentedDefault() {
+        assertEquals(320, measuredSheetCameraPaddingDp(true, null, 800))
+        assertEquals(320, measuredSheetCameraPaddingDp(true, 0, 800))
+        assertEquals(320, measuredSheetCameraPaddingDp(true, -50, 800))
+        assertEquals(240, measuredSheetCameraPaddingDp(true, null, 480))
+    }
+
+    @Test fun measuredPaddingNeverSticksAfterTheSheetCloses() {
+        assertEquals(0, measuredSheetCameraPaddingDp(false, 420, 800))
+        assertEquals(0, measuredSheetCameraPaddingDp(false, null, 800))
     }
 
     @Test fun markerDetailsAndRangefinderCountAsVisibleSheets() {

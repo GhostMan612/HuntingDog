@@ -3,7 +3,9 @@
 
 package com.huntingdog.ui
 
+import android.graphics.Color
 import android.net.http.SslError
+import android.os.Build
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -62,8 +64,22 @@ object DnrUrlPolicy {
         runCatching { URI(url.orEmpty().trim()).host?.lowercase() }.getOrNull()
 }
 
+/**
+ * HD-34: the embedded DNR page is the one surface the red-light theme
+ * cannot reach through Material roles. In red-light mode the WebView gets
+ * a near-black red background before first paint (no white flash while the
+ * page loads) and platform force-dark where the OS supports it (API 29+),
+ * so the page itself renders dark instead of bright white.
+ */
+internal fun dnrWebForceDark(nightVisionMode: Boolean, sdkInt: Int): Boolean =
+    nightVisionMode && sdkInt >= Build.VERSION_CODES.Q
+
+/** HD-34: WebView background painted before the page loads. */
+internal fun dnrWebBackgroundArgb(nightVisionMode: Boolean): Int =
+    if (nightVisionMode) 0xFF050000.toInt() else Color.WHITE
+
 @Composable
-fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
+fun DnrMiniBrowserScreen(url: String, nightVisionMode: Boolean = false, onClose: () -> Unit) {
     val context = LocalContext.current
     var currentUrl by remember(url) { mutableStateOf(url) }
     var pageTitle by remember(url) { mutableStateOf("") }
@@ -74,6 +90,13 @@ fun DnrMiniBrowserScreen(url: String, onClose: () -> Unit) {
     var tlsError by remember(url) { mutableStateOf(false) }
     val webView = remember {
         WebView(context).apply {
+            // HD-34: night background + force-dark before any load, so the
+            // embedded page never flashes bright in red-light mode.
+            setBackgroundColor(dnrWebBackgroundArgb(nightVisionMode))
+            if (dnrWebForceDark(nightVisionMode, Build.VERSION.SDK_INT)) {
+                @Suppress("DEPRECATION")
+                settings.forceDark = WebSettings.FORCE_DARK_ON
+            }
             settings.javaScriptEnabled = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.allowFileAccess = false
