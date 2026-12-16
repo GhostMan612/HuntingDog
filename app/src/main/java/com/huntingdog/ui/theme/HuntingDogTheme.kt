@@ -30,32 +30,61 @@ private val RedLightNightColors = darkColorScheme(
     primary = Color(0xFFFF3B30),
     onPrimary = Color(0xFF1A0000),
     primaryContainer = Color(0xFF4A0503),
-    onPrimaryContainer = Color(0xFFFFB4AB),
+    onPrimaryContainer = Color(0xFFE87F72),
     inversePrimary = Color(0xFF8A1F18),
     secondary = Color(0xFFE05A50),
     onSecondary = Color(0xFF1A0000),
     secondaryContainer = Color(0xFF3A0A08),
-    onSecondaryContainer = Color(0xFFFFB4AB),
+    onSecondaryContainer = Color(0xFFE87F72),
     tertiary = Color(0xFFE05A50),
     onTertiary = Color(0xFF1A0000),
     tertiaryContainer = Color(0xFF3A0A08),
-    onTertiaryContainer = Color(0xFFFFDAD6),
+    onTertiaryContainer = Color(0xFFE87F72),
     background = Color(0xFF050000),
     onBackground = Color(0xFFFF6B63),
     surface = Color(0xFF140404),
     onSurface = Color(0xFFFF6B63),
     surfaceVariant = Color(0xFF2A0A08),
-    onSurfaceVariant = Color(0xFFE8A09A),
+    // Dialog body text resolves to onSurfaceVariant. The old #E8A09A is a
+    // pale salmon (green 0.63, blue 0.60): bright enough in both channels
+    // to count as a bright-neutral leak in the HD-26 synthetic render and
+    // to put real green/blue light into red-light mode. #D97A6E keeps the
+    // same hue family at green 0.48 / blue 0.43, still 6:1 on the dialog
+    // container. Every "on" role below is capped the same way.
+    onSurfaceVariant = Color(0xFFD97A6E),
     surfaceTint = Color(0xFFFF3B30),
     inverseSurface = Color(0xFF3A0A08),
-    inverseOnSurface = Color(0xFFFFDAD6),
-    error = Color(0xFFFFB4AB),
+    inverseOnSurface = Color(0xFFE87F72),
+    error = Color(0xFFF47A6B),
     onError = Color(0xFF1A0000),
     errorContainer = Color(0xFF4A0503),
-    onErrorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFFE87F72),
     outline = Color(0xFF8A3A34),
     outlineVariant = Color(0xFF5A1F1A),
-    scrim = Color(0xFF000000)
+    scrim = Color(0xFF000000),
+    // Surface-container and fixed roles were previously left to the
+    // baseline dark defaults - neutral greys and pale lavenders. The
+    // AlertDialog container itself resolves to surfaceContainerHigh, so
+    // these are part of the red-light surface, not an afterthought.
+    surfaceBright = Color(0xFF38120D),
+    surfaceDim = Color(0xFF0D0202),
+    surfaceContainer = Color(0xFF1E0605),
+    surfaceContainerHigh = Color(0xFF2A0A08),
+    surfaceContainerHighest = Color(0xFF38120D),
+    surfaceContainerLow = Color(0xFF140404),
+    surfaceContainerLowest = Color(0xFF050000),
+    primaryFixed = Color(0xFF7A241C),
+    primaryFixedDim = Color(0xFF5A1A14),
+    onPrimaryFixed = Color(0xFFE87F72),
+    onPrimaryFixedVariant = Color(0xFFD97A6E),
+    secondaryFixed = Color(0xFF6E2019),
+    secondaryFixedDim = Color(0xFF521711),
+    onSecondaryFixed = Color(0xFFE87F72),
+    onSecondaryFixedVariant = Color(0xFFD97A6E),
+    tertiaryFixed = Color(0xFF6E2019),
+    tertiaryFixedDim = Color(0xFF521711),
+    onTertiaryFixed = Color(0xFFE87F72),
+    onTertiaryFixedVariant = Color(0xFFD97A6E)
 )
 
 private val FieldLightColors = lightColorScheme(
