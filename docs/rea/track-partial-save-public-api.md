@@ -55,7 +55,9 @@ The public PAUSE action needs a pause, so the state machine gains one:
 The service is exported with an intent-filter for five actions (the
 `com.huntingdog.api` namespace is HuntingDog's own — Locus uses
 `locus.api.android.ACTION_TRACK_RECORD_*`). Any app can send these, e.g.
-from Tasker or another automation app:
+from Tasker or another automation app, **but only after the user opts in**
+to recording automation (off by default, HD-27 — see the consent gate
+below); while opted out they are refused:
 
 | Action | Effect |
 | --- | --- |
@@ -81,20 +83,36 @@ Notes:
 - A no-op action sent to a service with no live session does not leave the
   service lingering (`stopSelf()` on the idle path).
 - The in-app companions `startRecording / pauseRecording / resumeRecording /
-  stopRecording / partialSave` send the same intents; the notification's
-  stop action still uses the internal `STOP_TRACK_RECORDING` action.
+  stopRecording / partialSave` use internal actions carrying a per-process
+  token only this app's code can mint; they never depend on automation
+  consent, and an outside app guessing an internal action string cannot
+  present the token. A null or unknown action is refused — it no longer
+  falls through to a start.
 
-## Security note (decision owed)
+## Consent gate (HD-27)
 
-Exporting the service is deliberate — it mirrors Locus's published API — and
-it means **any installed app can start, pause, stop, or snapshot a location
-recording**. The service still re-checks `ACCESS_FINE_LOCATION` on every
-start command, and recording is visible via the foreground notification, but
-there is no caller authentication. Options for Glenn: keep it open (Locus
-model), or gate the actions behind a custom permission
-(`com.huntingdog.permission.TRACK_RECORD_CONTROL`, `signature` or `normal`
-protection) that outside apps must declare. Until that call is made, this
-stays open and the trade-off is recorded here, not silently assumed.
+Exporting the service is deliberate — it mirrors Locus's published API — but
+the public actions are now a deliberate user decision, per field audit
+HD-27. **Recording automation is OFF by default** (the audit left the
+default open; consent-first was chosen, so existing installs also start
+opted out). While off, every public action above is refused with a toast
+naming the settings path, and a refusal never disturbs a live in-app
+recording. The opt-in/opt-out surface is All settings > Recording
+automation, which states the scope plainly: with consent on, **any
+installed app can start, pause, stop, or snapshot a location recording** —
+there is no per-app approval and no caller authentication. Turning consent
+off also stops a live recording an outside app started; an in-app recording
+is left alone. The service still re-checks `ACCESS_FINE_LOCATION` on every
+start command, and recording state plus Stop stay visible on every tab
+(the HD-27 banner) even when notifications are denied.
+
+Integration-permission review (HD-27): no custom permission
+(`com.huntingdog.permission.TRACK_RECORD_CONTROL`, `signature` or `normal`)
+guards the service. A `signature` permission would break third-party
+automation outright, and a `normal` one is granted to any app that declares
+it, so neither replaces consent; the consent gate is the control. If
+per-app approval is ever wanted, that is a new decision for Glenn, not a
+silent change.
 
 ## Follow-ups (not in this PR)
 
@@ -107,4 +125,4 @@ stays open and the trade-off is recorded here, not silently assumed.
   itself per a preference, without user action.
 - Widget start path (Organic Maps starts recording from the home-screen
   widget).
-- The custom-permission decision above.
+- Per-app automation approval, if Glenn ever wants it (see consent gate above).

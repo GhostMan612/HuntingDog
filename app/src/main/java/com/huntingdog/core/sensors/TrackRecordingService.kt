@@ -42,6 +42,11 @@
 // locus.api.android.ACTION_TRACK_RECORD_*); RESUME is a HuntingDog addition —
 // Locus's published set has no resume action, and pause without resume is
 // unusable from outside. See docs/rea/track-partial-save-public-api.md.
+// HD-27: that public API is consent-gated — automation is off until the user
+// opts in under All settings (RecordingAutomationConsentStore), and every
+// public action is refused with a toast while it is off. In-app controls use
+// internal actions carrying a per-process token, so they never depend on
+// automation consent and cannot be spoofed by guessing an action string.
 // REA pass 2, pattern 8G (onX Hunt 26.44.0, ideas-only fresh reimplementation
 // — proprietary, no source copied): the accuracy filter with accepted/skipped
 // counters, post-hoc smoothing at save time, the Discarded state (discard
@@ -81,6 +86,7 @@ import com.huntingdog.R
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
 import com.huntingdog.data.vault.RecordingSessionStore
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -231,6 +237,7 @@ class TrackRecordingService : Service(), LocationListener {
             ?: lastCompletedTrackMutable.value
         statisticsMutable.value = null
         isPausedMutable.value = false
+        automationStartedMutable.value = false
         // Publish only here: after this point the recording is off, so false
         // always means the service state.
         isRecordingMutable.value = false
@@ -245,6 +252,25 @@ class TrackRecordingService : Service(), LocationListener {
     // }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // HD-27: consent gate first, before any action runs. Public
+        // automation actions need the user's opt-in; internal actions need
+        // this process's token; a null or unknown action is refused instead
+        // of treated as a start. A refusal never disturbs a live session —
+        // it only stops the service when nothing is recording.
+        val decision = RecordingAutomationGate.decide(
+            action = intent?.action,
+            consentGranted = RecordingAutomationConsentStore.load(noBackupFilesDir),
+            internalTokenMatches = intent?.getStringExtra(EXTRA_INTERNAL_TOKEN) == internalToken
+        )
+        if (decision != RecordingAutomationGate.Decision.ALLOW) {
+            if (decision == RecordingAutomationGate.Decision.REFUSE_NOT_CONSENTED) {
+                Toast.makeText(
+                    this, R.string.track_recording_automation_off, Toast.LENGTH_LONG
+                ).show()
+            }
+            if (!recorder.isRecording && !recorder.isPaused) stopSelf()
+            return START_NOT_STICKY
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -255,15 +281,15 @@ class TrackRecordingService : Service(), LocationListener {
             return START_NOT_STICKY // The service will be stopped by stopSelf().
         }
 
-        // Public API actions (Locus 9A) plus the internal notification stop
-        // action. A null or unknown action falls through to the start path,
-        // as before — the plain startRecording() intent carries no action.
+        // Public API actions (Locus 9A, consent-gated above) plus their
+        // internal token-carrying counterparts for in-app controls and the
+        // notification stop action. Null/unknown actions never reach here.
         when (intent?.action) {
             STOP_TRACK_RECORDING, ACTION_TRACK_RECORD_STOP -> {
                 stopAndPersist()
                 return START_NOT_STICKY
             }
-            ACTION_TRACK_RECORD_PAUSE -> {
+            ACTION_TRACK_RECORD_PAUSE, INTERNAL_TRACK_RECORD_PAUSE -> {
                 if (recorder.pause(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = true
                     refreshNotification()
@@ -274,7 +300,7 @@ class TrackRecordingService : Service(), LocationListener {
                 }
                 return START_NOT_STICKY
             }
-            ACTION_TRACK_RECORD_RESUME -> {
+            ACTION_TRACK_RECORD_RESUME, INTERNAL_TRACK_RECORD_RESUME -> {
                 if (recorder.resume(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = false
                     refreshNotification()
@@ -285,12 +311,12 @@ class TrackRecordingService : Service(), LocationListener {
                 }
                 return START_NOT_STICKY
             }
-            ACTION_TRACK_RECORD_PARTIAL_SAVE -> {
+            ACTION_TRACK_RECORD_PARTIAL_SAVE, INTERNAL_TRACK_RECORD_PARTIAL_SAVE -> {
                 partialSave()
                 return START_NOT_STICKY
             }
-            ACTION_TRACK_RECORD_START, null -> Unit // Start below.
-            else -> Unit // Unknown action: treat as a start, as before.
+            ACTION_TRACK_RECORD_START, INTERNAL_TRACK_RECORD_START -> Unit // Start below.
+            else -> Unit // Discard is handled below; the gate refused the rest.
         }
 
         if (intent?.action == DISCARD_TRACK_RECORDING) {
@@ -301,6 +327,8 @@ class TrackRecordingService : Service(), LocationListener {
             // no-op that just stops the service.
             recorder.discard()
             statisticsMutable.value = null
+            isPausedMutable.value = false
+            automationStartedMutable.value = false
             isRecordingMutable.value = false
             val discarded = coordinator()
             if (discarded == null) {
@@ -336,6 +364,13 @@ class TrackRecordingService : Service(), LocationListener {
         // service — not the activity — owns the listener, so the recording
         // survives the activity being backgrounded.
         val started = recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
+        // HD-27: remember who created this session so opting out of
+        // automation can stop an automation-started recording without
+        // touching one the user started in the app.
+        if (started) {
+            automationStartedMutable.value =
+                intent?.action == ACTION_TRACK_RECORD_START
+        }
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
         // Only a real new session resets the count: a re-delivered start while
@@ -360,6 +395,7 @@ class TrackRecordingService : Service(), LocationListener {
         if (track != null) lastCompletedTrackMutable.value = track
         statisticsMutable.value = null
         isPausedMutable.value = false
+        automationStartedMutable.value = false
         return track
     }
 
@@ -572,7 +608,7 @@ class TrackRecordingService : Service(), LocationListener {
         if (unavailable) {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag()
             val retry = PendingIntent.getService(
-                this, 2, Intent(this, TrackRecordingService::class.java), flags
+                this, 2, internalIntent(this, INTERNAL_TRACK_RECORD_START), flags
             )
             builder.addAction(0, getString(R.string.track_recording_try_again), retry)
         }
@@ -591,8 +627,7 @@ class TrackRecordingService : Service(), LocationListener {
 
     private fun exitPendingIntent(context: Context): PendingIntent {
         exitPendingIntent?.let { return it }
-        val exitIntent = Intent(context, TrackRecordingService::class.java)
-        exitIntent.action = STOP_TRACK_RECORDING
+        val exitIntent = internalIntent(context, STOP_TRACK_RECORDING)
         val pending = PendingIntent.getService(
             context, 1, exitIntent, PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag()
         )
@@ -609,6 +644,25 @@ class TrackRecordingService : Service(), LocationListener {
         const val DISCARD_TRACK_RECORDING = "DISCARD_TRACK_RECORDING"
         const val TRACK_REC_NOTIFICATION_ID = 54321
 
+        // HD-27 internal counterparts of the public actions, for in-app
+        // controls and notification actions. They are not in the manifest
+        // intent-filter, and the gate only honors them with EXTRA_INTERNAL_TOKEN
+        // matching this process's token, so an outside app cannot drive the
+        // recorder by guessing these strings. The token is minted per
+        // process and never persisted; a re-delivered intent from a dead
+        // process fails closed.
+        const val INTERNAL_TRACK_RECORD_START = "com.huntingdog.internal.ACTION_TRACK_RECORD_START"
+        const val INTERNAL_TRACK_RECORD_PAUSE = "com.huntingdog.internal.ACTION_TRACK_RECORD_PAUSE"
+        const val INTERNAL_TRACK_RECORD_RESUME = "com.huntingdog.internal.ACTION_TRACK_RECORD_RESUME"
+        const val INTERNAL_TRACK_RECORD_PARTIAL_SAVE = "com.huntingdog.internal.ACTION_TRACK_RECORD_PARTIAL_SAVE"
+        const val EXTRA_INTERNAL_TOKEN = "com.huntingdog.internal.EXTRA_TOKEN"
+        private val internalToken: String = UUID.randomUUID().toString()
+
+        internal fun internalIntent(context: Context, action: String): Intent =
+            Intent(context, TrackRecordingService::class.java)
+                .setAction(action)
+                .putExtra(EXTRA_INTERNAL_TOKEN, internalToken)
+
         /**
          * Public track-recording API (Locus 9A pattern, HuntingDog action
          * strings). Any app can send these to
@@ -621,10 +675,12 @@ class TrackRecordingService : Service(), LocationListener {
          *
          * The service is exported with an intent-filter for these actions
          * (AndroidManifest.xml). This is deliberate — it mirrors Locus's
-         * published `locus.api.android.ACTION_TRACK_RECORD_*` API — and it
-         * means any installed app can drive recording; see
-         * docs/rea/track-partial-save-public-api.md for the trade-off and the
-         * open decision on a signature/custom permission.
+         * published `locus.api.android.ACTION_TRACK_RECORD_*` API. HD-27:
+         * every one of these actions is refused unless the user has opted
+         * in to recording automation in All settings (off by default);
+         * with consent on, any installed app can drive recording and there
+         * is no per-app approval. See
+         * docs/rea/track-partial-save-public-api.md.
          */
         const val ACTION_TRACK_RECORD_START = "com.huntingdog.api.ACTION_TRACK_RECORD_START"
         const val ACTION_TRACK_RECORD_PAUSE = "com.huntingdog.api.ACTION_TRACK_RECORD_PAUSE"
@@ -649,6 +705,14 @@ class TrackRecordingService : Service(), LocationListener {
 
         private val isPausedMutable = MutableStateFlow(false)
         val isPaused: StateFlow<Boolean> = isPausedMutable.asStateFlow()
+
+        /**
+         * HD-27: true while the live session was started by an outside app
+         * through the public automation API. Opting out of automation stops
+         * such a session; an in-app recording is left alone.
+         */
+        private val automationStartedMutable = MutableStateFlow(false)
+        val automationStarted: StateFlow<Boolean> = automationStartedMutable.asStateFlow()
 
         /** Null when not recording or before the first accepted fix. */
         private val statisticsMutable = MutableStateFlow<TrackRecordingStatistics?>(null)
@@ -707,7 +771,7 @@ class TrackRecordingService : Service(), LocationListener {
             }
             return try {
                 isRecordingMutable.value = true
-                ContextCompat.startForegroundService(context, Intent(context, TrackRecordingService::class.java))
+                ContextCompat.startForegroundService(context, internalIntent(context, INTERNAL_TRACK_RECORD_START))
                 StartTrackingResult.Started
             } catch (_: RuntimeException) {
                 isRecordingMutable.value = false
@@ -724,23 +788,21 @@ class TrackRecordingService : Service(), LocationListener {
          */
         fun discardRecording(context: Context) {
             runCatching {
-                val intent = Intent(context, TrackRecordingService::class.java)
-                intent.action = DISCARD_TRACK_RECORDING
-                context.startService(intent)
+                context.startService(internalIntent(context, DISCARD_TRACK_RECORDING))
             }
         }
 
         /** Pauses the recording, if one is running. No-op otherwise. */
         fun pauseRecording(context: Context) {
             context.startService(
-                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_PAUSE)
+                internalIntent(context, INTERNAL_TRACK_RECORD_PAUSE)
             )
         }
 
         /** Resumes a paused recording. No-op unless paused. */
         fun resumeRecording(context: Context) {
             context.startService(
-                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_RESUME)
+                internalIntent(context, INTERNAL_TRACK_RECORD_RESUME)
             )
         }
 
@@ -751,7 +813,7 @@ class TrackRecordingService : Service(), LocationListener {
          */
         fun stopRecording(context: Context) {
             context.startService(
-                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_STOP)
+                internalIntent(context, STOP_TRACK_RECORDING)
             )
         }
 
@@ -762,7 +824,7 @@ class TrackRecordingService : Service(), LocationListener {
          */
         fun partialSave(context: Context) {
             context.startService(
-                Intent(context, TrackRecordingService::class.java).setAction(ACTION_TRACK_RECORD_PARTIAL_SAVE)
+                internalIntent(context, INTERNAL_TRACK_RECORD_PARTIAL_SAVE)
             )
         }
 

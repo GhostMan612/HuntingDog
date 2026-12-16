@@ -111,6 +111,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.huntingdog.BuildConfig
 import com.huntingdog.R
 import com.huntingdog.VerificationRequest
+import com.huntingdog.core.sensors.RecordingAutomationConsentStore
 import com.huntingdog.core.sensors.TrackRecordingService
 import com.huntingdog.data.atlas.AtlasRepository
 import com.huntingdog.data.atlas.PublicLand
@@ -1483,6 +1484,72 @@ internal fun AppBanner(
     }
 }
 
+/**
+ * HD-27: the recording-automation opt-in/opt-out surface. Automation is off
+ * until the user turns it on here; while off, the exported
+ * `com.huntingdog.api.ACTION_TRACK_RECORD_*` intents are refused by the
+ * service. Turning it off also stops a live recording that an outside app
+ * started (an in-app recording is left alone). In-app recording controls
+ * never depend on this switch.
+ */
+@Composable
+private fun RecordingAutomationSettings() {
+    val context = LocalContext.current
+    val directory = remember(context) { context.applicationContext.noBackupFilesDir }
+    var granted by remember(directory) {
+        mutableStateOf(RecordingAutomationConsentStore.load(directory))
+    }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val recording by TrackRecordingService.isRecording.collectAsStateWithLifecycle()
+    val automationStarted by TrackRecordingService.automationStarted.collectAsStateWithLifecycle()
+    Text("Recording automation", style = MaterialTheme.typography.titleMedium)
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = granted, role = Role.Switch) { next ->
+            val saved = runCatching {
+                RecordingAutomationConsentStore.save(directory, next)
+            }.isSuccess
+            if (saved) {
+                granted = next
+                saveError = null
+                // Opting out ends an automation-started recording now, not
+                // just future automation commands.
+                if (!next && recording && automationStarted) {
+                    TrackRecordingService.stopRecording(context)
+                }
+            } else {
+                saveError = "Could not save the recording automation setting."
+            }
+        },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Allow other apps to control track recording")
+        Spacer(Modifier.weight(1f))
+        Switch(checked = granted, onCheckedChange = null)
+    }
+    Text(
+        if (granted) {
+            "On: other apps (for example Tasker) can start, pause, resume, stop, " +
+                "or partially save a track recording. Any installed app can send " +
+                "these commands; there is no per-app approval."
+        } else {
+            "Off (default): other apps cannot start, pause, resume, stop, or " +
+                "partially save a track recording. Commands from automation apps " +
+                "are refused until you turn this on."
+        }
+    )
+    Text(
+        "Recording in the app is unaffected either way. While recording, the " +
+            "recorder runs as a foreground service and keeps using GPS in the " +
+            "background until you stop it; the recording banner and its Stop " +
+            "control stay visible on every tab. Coarse network location is used " +
+            "only for the live position when fine location is not granted — the " +
+            "track recorder itself records GPS fixes. If notifications are " +
+            "denied, the recording notification may not appear, but the in-app " +
+            "banner still shows the real recording state."
+    )
+    saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
 @Composable
 private fun GlobalSettingsScreen(
     model: FieldViewModel,
@@ -1563,6 +1630,11 @@ private fun GlobalSettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Shown to mesh peers for this device. Applies when the mesh identity is first created; an existing identity keeps its name.")
+                // HD-27: recording automation consent. Off by default; the
+                // exported recording intents are refused until the user opts
+                // in here. Scope and the corrected location explanation are
+                // stated where the decision is made, not buried in diagnostics.
+                RecordingAutomationSettings()
                 // REA wave 2, item 09 — app lock (CoMapeo 4E, ideas-only).
                 AppLockSettingsSection(model, lockState)
                 if (BuildConfig.IS_PRO_EDITION) {
