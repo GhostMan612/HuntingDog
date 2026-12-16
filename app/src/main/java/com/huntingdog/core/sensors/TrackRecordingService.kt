@@ -66,6 +66,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -79,10 +80,30 @@ import com.huntingdog.MainActivity
 import com.huntingdog.R
 import com.huntingdog.data.map.SpatialExchangeCodec
 import com.huntingdog.data.vault.BreadcrumbTrack
+import com.huntingdog.data.vault.RecordingSessionStore
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * HD-04: the one decision behind the dropped-fix counter. A fix accepted in
+ * memory is counted as dropped when there is no store to write it to, when
+ * the durable append was rejected, or when it threw. Pure, so the truth table
+ * is JVM-tested without an Android service.
+ */
+internal object DroppedFixCounter {
+    fun shouldCount(hasStore: Boolean, appendAccepted: Boolean, threw: Boolean): Boolean =
+        !hasStore || threw || !appendAccepted
+}
 
 class TrackRecordingService : Service(), LocationListener {
     private val locations by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
@@ -102,6 +123,91 @@ class TrackRecordingService : Service(), LocationListener {
     private val partialSaveInProgress = AtomicBoolean(false)
     private var partialSaveCount = 0
 
+    /**
+     * Field audit HD-04: durable session writes, serialized on one background
+     * thread so fixes keep their order and SQLCipher never runs on the main
+     * looper. The store is installed by the app while the vault is open
+     * (RecordingStoreProvider); with the vault locked there is nothing to
+     * persist and the service says so instead of claiming a save.
+     */
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "track-recording-persist")
+    }
+    private val persistScope = CoroutineScope(SupervisorJob() + persistExecutor.asCoroutineDispatcher())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sessionCoordinator: RecorderSessionCoordinator? = null
+    private var coordinatorStore: RecordingSessionStore? = null
+
+    private fun coordinator(): RecorderSessionCoordinator? {
+        val store = RecordingStoreProvider.current() ?: return null
+        // The vault can lock and unlock while recording. A coordinator bound to
+        // the closed database must never be reused after the store is replaced.
+        if (coordinatorStore !== store) {
+            coordinatorStore = store
+            sessionCoordinator = RecorderSessionCoordinator(store)
+        }
+        return sessionCoordinator
+    }
+
+    /**
+     * Serializes one durable-session action on the persist thread, re-attaching
+     * to the (possibly resumed) session first. startOrResume is idempotent, so
+     * this also recovers the session after a vault lock/unlock cycle without
+     * losing later fixes.
+     */
+    private fun persist(
+        countDropOnFailure: Boolean = false,
+        action: suspend (RecorderSessionCoordinator) -> Boolean
+    ) {
+        val previous = sessionCoordinator
+        val durable = coordinator()
+        if (durable == null) {
+            if (countDropOnFailure &&
+                DroppedFixCounter.shouldCount(hasStore = false, appendAccepted = false, threw = false)
+            ) {
+                recordDroppedFix()
+            }
+            return
+        }
+        val reattached = durable !== previous
+        persistScope.launch {
+            try {
+                durable.startOrResume(TrackRecordingStateMachine.DEFAULT_TRACK_NAME)
+                // Mirror the live phase: a resumed PAUSED session must accept
+                // fixes, and a paused recorder must not keep writing.
+                if (recorder.isPaused) durable.pause() else durable.resume()
+                // Re-attach after a vault lock or process gap: split the
+                // segment so the recovered track never draws a straight line
+                // across the gap.
+                if (reattached && durable.fixCount() > 0) {
+                    durable.pause()
+                    durable.resume()
+                }
+                val appendAccepted = action(durable)
+                if (countDropOnFailure &&
+                    DroppedFixCounter.shouldCount(hasStore = true, appendAccepted = appendAccepted, threw = false)
+                ) {
+                    recordDroppedFix()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The vault can close under the service; the next action
+                // rebinds to a fresh store. A fix lost this way is counted.
+                if (countDropOnFailure &&
+                    DroppedFixCounter.shouldCount(hasStore = true, appendAccepted = false, threw = true)
+                ) {
+                    recordDroppedFix()
+                }
+            }
+        }
+    }
+
+    /** A fix was accepted in memory but could not be written durably. */
+    private fun recordDroppedFix() {
+        droppedFixesMutable.update { it + 1 }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -110,6 +216,8 @@ class TrackRecordingService : Service(), LocationListener {
     }
 
     override fun onDestroy() {
+        persistScope.cancel()
+        persistExecutor.shutdown()
         cachedNotificationBuilder = null
         runCatching { locations.removeUpdates(this) }
         // onStartCommand() bails out with stopSelf() when the location
@@ -152,16 +260,14 @@ class TrackRecordingService : Service(), LocationListener {
         // as before — the plain startRecording() intent carries no action.
         when (intent?.action) {
             STOP_TRACK_RECORDING, ACTION_TRACK_RECORD_STOP -> {
-                if (saveAndStop() == null) {
-                    Toast.makeText(this, R.string.track_recording_nothing_to_save, Toast.LENGTH_SHORT).show()
-                }
-                stopSelf()
+                stopAndPersist()
                 return START_NOT_STICKY
             }
             ACTION_TRACK_RECORD_PAUSE -> {
                 if (recorder.pause(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = true
                     refreshNotification()
+                    persist { it.pause() }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -172,6 +278,7 @@ class TrackRecordingService : Service(), LocationListener {
                 if (recorder.resume(SystemClock.elapsedRealtimeNanos())) {
                     isPausedMutable.value = false
                     refreshNotification()
+                    persist { it.resume() }
                 } else if (!recorder.isRecording && !recorder.isPaused) {
                     // No session at all: this start was a no-op, don't linger.
                     stopSelf()
@@ -195,7 +302,15 @@ class TrackRecordingService : Service(), LocationListener {
             recorder.discard()
             statisticsMutable.value = null
             isRecordingMutable.value = false
-            stopSelf()
+            val discarded = coordinator()
+            if (discarded == null) {
+                stopSelf()
+            } else {
+                persistScope.launch {
+                    runCatching { discarded.discard() }
+                    mainHandler.post { stopSelf() }
+                }
+            }
             return START_NOT_STICKY
         }
 
@@ -220,9 +335,13 @@ class TrackRecordingService : Service(), LocationListener {
         // Subscribe to location updates. This call is idempotent, and the
         // service — not the activity — owns the listener, so the recording
         // survives the activity being backgrounded.
-        recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
+        val started = recorder.start(System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())
         isRecordingMutable.value = true
         isPausedMutable.value = recorder.isPaused
+        // Only a real new session resets the count: a re-delivered start while
+        // recording must not zero earlier drops.
+        if (started) droppedFixesMutable.value = 0
+        persist { true }
         try {
             locations.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
@@ -242,6 +361,51 @@ class TrackRecordingService : Service(), LocationListener {
         statisticsMutable.value = null
         isPausedMutable.value = false
         return track
+    }
+
+    /**
+     * Stops the session and finalizes the durable copy exactly once. The
+     * "saved" toast is shown only after the store transaction succeeded; a
+     * locked vault (no store installed) is reported as not saved instead of
+     * pretending the in-memory track is safe. A repeated stop returns the
+     * same finished track and never duplicates rows.
+     */
+    private fun stopAndPersist() {
+        val inMemory = saveAndStop()
+        val durable = coordinator()
+        val sink = RecordingStoreProvider.currentTrackSink()
+        if (durable == null || sink == null) {
+            Toast.makeText(
+                this,
+                if (inMemory == null) R.string.track_recording_nothing_to_save
+                else R.string.track_recording_not_saved_locked,
+                Toast.LENGTH_LONG
+            ).show()
+            stopSelf()
+            return
+        }
+        persistScope.launch {
+            val finished = try {
+                Result.success(durable.finishAndCommit { track -> sink.commit(track) })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+            finished.getOrNull()?.let { lastCompletedTrackMutable.value = it }
+            // "Saved" only when the durable track exists - a successful call
+            // that returned null saved nothing, whatever the in-memory copy has.
+            val message = when {
+                finished.isFailure -> R.string.track_recording_save_failed
+                finished.getOrNull() != null -> R.string.track_recording_saved
+                inMemory != null -> R.string.track_recording_not_saved_locked
+                else -> R.string.track_recording_nothing_to_save
+            }
+            mainHandler.post {
+                Toast.makeText(this@TrackRecordingService, message, Toast.LENGTH_SHORT).show()
+                stopSelf()
+            }
+        }
     }
 
     /**
@@ -305,6 +469,15 @@ class TrackRecordingService : Service(), LocationListener {
             )
             if (accepted) {
                 statisticsMutable.value = recorder.statistics
+                persist(countDropOnFailure = true) {
+                    it.appendFix(
+                        location.latitude, location.longitude,
+                        location.takeIf { it.hasAltitude() }?.altitude,
+                        location.takeIf { it.hasAccuracy() }?.accuracy,
+                        location.takeIf { it.hasBearing() }?.bearing,
+                        location.elapsedRealtimeNanos
+                    )
+                }
                 if (warningNotification) {
                     warningNotification = false
                     if (canPostNotifications()) {
@@ -364,7 +537,14 @@ class TrackRecordingService : Service(), LocationListener {
                     if (recorder.isPaused) R.string.track_recording_paused else R.string.track_recording
                 )
             )
-            .addAction(0, context.getString(R.string.track_recording_stop_and_save), exitPendingIntent(context))
+            .addAction(
+                0,
+                context.getString(
+                    if (RecordingStoreProvider.current() == null) R.string.track_recording_stop
+                    else R.string.track_recording_stop_and_save
+                ),
+                exitPendingIntent(context)
+            )
             .setContentIntent(contentPendingIntent(context))
             .setColor(ContextCompat.getColor(context, R.color.notification))
         cachedNotificationBuilder = builder
@@ -458,6 +638,14 @@ class TrackRecordingService : Service(), LocationListener {
         // assuming its state.
         private val isRecordingMutable = MutableStateFlow(false)
         val isRecording: StateFlow<Boolean> = isRecordingMutable.asStateFlow()
+
+        /**
+         * Fixes the recorder accepted in memory but could not persist (vault
+         * locked, or the store vanished mid-flight). Reset when a new session
+         * starts; the UI shows it instead of silently losing points.
+         */
+        private val droppedFixesMutable = MutableStateFlow(0)
+        val droppedFixes: StateFlow<Int> = droppedFixesMutable.asStateFlow()
 
         private val isPausedMutable = MutableStateFlow(false)
         val isPaused: StateFlow<Boolean> = isPausedMutable.asStateFlow()

@@ -8,7 +8,11 @@
     <string name="track_recording_try_again">Try again</string>
     <string name="track_recording_paused">Track recording paused</string>
     <string name="track_recording_partial_name">Breadcrumb track (partial %1$d)</string>
-    <string name="track_recording_partial_saved">Partial track saved</string>
+    <string name="track_recording_partial_saved">Partial track ready</string>
+    <string name="track_recording_stop">Stop</string>
+    <string name="track_recording_saved">Track saved</string>
+    <string name="track_recording_save_failed">Track could not be saved</string>
+    <string name="track_recording_not_saved_locked">Track not saved - the vault is locked. It is kept in memory only until the app closes.</string>
     <string name="track_recording_save_in_progress">A track save is already in progress</string>
     <!-- REA Gaia 7D: offline routing degradation (see docs/rea/gaia-routing-packs.md).
          offline_snapping_unavailable is adapted from the copy Gaia GPS shows when

@@ -41,7 +41,7 @@ jobs:
         # the same app/schemas/.../N.json concurrently and race into
         # JsonDecodingException(EOF) (ksp-schema-race-spec.md).
         run: ./gradlew --max-workers=1 testFreeDebugUnitTest testProDebugUnitTest assembleFreeDebug assembleProDebug assembleFreeDebugAndroidTest assembleProDebugAndroidTest assembleFreeRelease assembleProRelease
-      - name: Require at least 200 passing JVM cases in each edition
+      - name: Enforce the JVM coverage ratchet (suite floor + required capability suites)
         run: python3 tools/verify_jvm_results.py
       - name: Verify release hygiene in both editions
         run: python3 tools/verify_release_hygiene.py

@@ -36,11 +36,55 @@ data class SurvivalGuide(
 object SurvivalCategories {
     const val ALL = "All categories"
 
-    fun options(guides: List<SurvivalGuide>): List<String> =
-        listOf(ALL) + guides.map { it.category }.distinct().sorted()
+    /**
+     * HD-39: category choices stay stable even when the current search
+     * results no longer contain the retained category. Passing [retained]
+     * keeps it selectable (and clearable) instead of letting it vanish.
+     */
+    fun options(guides: List<SurvivalGuide>, retained: String? = null): List<String> =
+        menu(guides.map { it.category }, retained)
+
+    /**
+     * HD-39: the menu from an accumulated category set. [retained] is kept
+     * even when it is no longer present, so a filter can never disappear
+     * without a way to clear it.
+     */
+    fun menu(categories: Collection<String>, retained: String? = null): List<String> {
+        val sorted = categories.filter { it.isNotBlank() }.distinct().sorted()
+        val options = listOf(ALL) + sorted
+        return if (retained.isNullOrBlank() || retained == ALL || retained in sorted) {
+            options
+        } else {
+            options + retained
+        }
+    }
 
     fun filter(guides: List<SurvivalGuide>, selected: String): List<SurvivalGuide> =
         if (selected == ALL) guides else guides.filter { it.category == selected }
+}
+
+/**
+ * HD-38: offline reference search. Every whitespace-separated term must match
+ * somewhere in the supplied fields, so "mille walleye" narrows instead of
+ * widening. Empty queries match everything.
+ */
+object ReferenceSearch {
+    private val separators = Regex("\\s+")
+
+    fun matches(query: String, vararg fields: String?): Boolean {
+        val terms = query.trim().lowercase().split(separators).filter { it.isNotEmpty() }
+        if (terms.isEmpty()) return true
+        val haystack = fields.joinToString(" ") { it.orEmpty() }.lowercase()
+        return terms.all { haystack.contains(it) }
+    }
+
+    fun regulations(items: List<ReferenceRegulation>, query: String): List<ReferenceRegulation> =
+        items.filter {
+            matches(query, it.title, it.scope, it.limits, it.notes, it.verificationStatus)
+        }
+
+    fun lands(items: List<PublicLand>, query: String): List<PublicLand> =
+        items.filter { matches(query, it.name, it.agency, it.notes) }
 }
 
 data class PublicLand(

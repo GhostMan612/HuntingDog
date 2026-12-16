@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckButton
 import com.huntingdog.ui.theme.cyberdeck.CyberdeckButtonStyle
 import androidx.compose.material3.Checkbox
@@ -24,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -37,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.huntingdog.R
+import com.huntingdog.core.recon.AircraftTelemetry
 import com.huntingdog.core.recon.ReconComplianceGate
 import com.huntingdog.core.recon.ReconMissionPlan
 import com.huntingdog.core.recon.ReconWaypoint
@@ -44,6 +43,14 @@ import com.huntingdog.core.sensors.FieldTelemetry
 import com.huntingdog.ui.FieldState
 import com.huntingdog.ui.FieldViewModel
 import java.util.UUID
+
+/**
+ * HD-24: aircraft actions stay hidden unless the bridge reports a linked
+ * control runtime. The shipped bridge always reports false, so a configured
+ * SDK key alone never makes Connect or Abort look operational.
+ */
+internal fun aircraftActionsVisible(telemetry: AircraftTelemetry): Boolean =
+    telemetry.deviceControlAvailable
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -246,13 +253,26 @@ fun ReconMissionSheet(model: FieldViewModel, state: FieldState, telemetry: Field
                         }
                     ) { Text("Export DJI WPML (.kmz)") }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CyberdeckButton(enabled = !state.busy, onClick = { model.connectReconAircraft() }) {
-                        Text("Connect aircraft")
+                // HD-24: device control renders only when a real aircraft
+                // bridge runtime reports that it is available. The shipped
+                // bridge always reports false, so this disconnected build has
+                // no enabled Connect or Abort action; planning, constraint
+                // review, saved missions and WPML export stay available.
+                if (aircraftActionsVisible(state.reconTelemetry)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CyberdeckButton(enabled = !state.busy, onClick = { model.connectReconAircraft() }) {
+                            Text("Connect aircraft")
+                        }
+                        CyberdeckButton(enabled = !state.busy, onClick = { model.abortRecon() }) {
+                            Text("Abort / return to home")
+                        }
                     }
-                    CyberdeckButton(enabled = !state.busy, onClick = { model.abortRecon() }) {
-                        Text("Abort / return to home")
-                    }
+                } else {
+                    Text(
+                        "Device control is unavailable in this build: no aircraft-control runtime is linked. " +
+                            "Plan and review the mission here, save it to the encrypted vault, or export the " +
+                            "WPML .kmz and import it in DJI Pilot 2 / RC to fly it."
+                    )
                 }
             }
             Text("Saved missions", style = MaterialTheme.typography.titleMedium)

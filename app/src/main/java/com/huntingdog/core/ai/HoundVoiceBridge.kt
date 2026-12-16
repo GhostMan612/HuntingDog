@@ -11,6 +11,18 @@ interface OfflineVoiceBackend {
     fun startListening(onTranscript: (String) -> Unit, onUnavailable: (String) -> Unit): Boolean
     fun finishListening()
     fun speak(text: String, onUnavailable: (String) -> Unit): Boolean
+
+    /**
+     * Speaks [text] and reports the end of this playback session: [onComplete] when it finishes,
+     * [onUnavailable] when it fails. A backend must never deliver either callback for a session it
+     * has already superseded (a later speak or [close]), so an obsolete callback cannot clear a
+     * newer session's state. The default delegates to the two-argument speak, so a
+     * backend that does not override this can never report completion: the bridge
+     * keeps speaking/resourcesActive until stop() or close(). Every production
+     * backend must override it.
+     */
+    fun speak(text: String, onComplete: () -> Unit, onUnavailable: (String) -> Unit): Boolean =
+        speak(text, onUnavailable)
     fun close()
 }
 
@@ -72,10 +84,23 @@ class HoundVoiceBridge(private val backend: OfflineVoiceBackend, private val req
         stop()
         val current = ++generation
         mutable.value = mutable.value.copy(speaking = true, resourcesActive = true, status = "Offline speech playback.")
-        val started = try { backend.speak(text.take(4000)) { unavailable(current, it) } } catch (_: Exception) { false }
+        val started = try {
+            backend.speak(text.take(4000), { playbackCompleted(current) }) { unavailable(current, it) }
+        } catch (_: Exception) { false }
         if (!started) {
             unavailable(current, "Offline voice pack unavailable. Read the text response instead.")
         }
+    }
+
+    /** Engine completion for [current] only: a callback from an older session must not clear a newer one. */
+    private fun playbackCompleted(current: Int) {
+        if (generation != current) return
+        generation++
+        mutable.value = mutable.value.copy(
+            speaking = false,
+            resourcesActive = false,
+            status = "Playback finished. Text remains available."
+        )
     }
 
     private fun unavailable(current: Int, message: String) {

@@ -11,6 +11,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -98,7 +99,12 @@ internal class QrCodeAnalyzer(
 }
 
 @Composable
-fun QrScannerScreen(maxChars: Int, onDecoded: (String) -> Unit, onClose: () -> Unit) {
+fun QrScannerScreen(
+    maxChars: Int,
+    onDecoded: (String) -> Unit,
+    onClose: () -> Unit,
+    onManualEntry: (() -> Unit)? = null
+) {
     val context: Context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var status by remember { mutableStateOf("Point the camera at a Hunting Dog QR code") }
@@ -126,7 +132,9 @@ fun QrScannerScreen(maxChars: Int, onDecoded: (String) -> Unit, onClose: () -> U
                     provider.unbindAll()
                     provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 } catch (_: Exception) {
-                    status = "Camera unavailable on this device. Paste the QR text manually instead."
+                    // A live camera scan can fail where a rendered QR test would
+                    // pass; say so and keep the manual path one tap away.
+                    status = "Camera unavailable on this device. Use manual entry or paste the QR text into the sheet instead."
                 }
             },
             ContextCompat.getMainExecutor(context)
@@ -139,8 +147,17 @@ fun QrScannerScreen(maxChars: Int, onDecoded: (String) -> Unit, onClose: () -> U
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxWidth().weight(1f))
         Text(status)
-        CyberdeckButton(onClick = onClose, modifier = Modifier.padding(top = 8.dp)) {
-            Text("Close scanner")
+        Row(Modifier.padding(top = 8.dp)) {
+            CyberdeckButton(onClick = onClose) {
+                Text("Close scanner")
+            }
+            if (onManualEntry != null) {
+                CyberdeckButton(
+                    style = CyberdeckButtonStyle.Ghost,
+                    onClick = onManualEntry,
+                    modifier = Modifier.padding(start = 8.dp)
+                ) { Text("Enter text manually") }
+            }
         }
     }
 }

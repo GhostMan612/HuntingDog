@@ -58,7 +58,7 @@ python tools/verify_android_vault.py --serial emulator-5554
 
 The gate exercises SQLCipher wrong-key rejection and non-destructive recovery,
 Keystore envelope tamper rejection, secret-spot export guards, Android FTS5,
-five-tab navigation, encrypted spatial round trips, a non-destructive v1→v2 migration,
+four-tab navigation with the Settings drawer, encrypted spatial round trips, a non-destructive v1→v2 migration,
 and actual raster-pixel rendering from generated local PMTiles and MBTiles fixtures
 (no downloaded tiles or network required). It then writes an encrypted sentinel, force-stops
 the target app, and reads it in a separate instrumentation process, asserting
@@ -160,7 +160,7 @@ Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
 
 ## Offline Map and Spatial Exchange
 
-- Map is the primary tab, followed by Atlas, Survival, Vault and Settings. The
+- Map is the primary tab, followed by Atlas, Survival and Vault; Settings lives in the right-side drawer. The
   bundled styles contain no remote sources, glyphs, or sprites. Without an imported
   tile pack the map shows local markers, **not bundled terrain**.
 - Import local `.pmtiles` (v3, uncompressed/GZIP) or `.mbtiles` using the document
@@ -170,7 +170,7 @@ Solar fixture source: [USNO API](https://aa.usno.navy.mil/data/api), location
   external fonts or sprites; this is not a cartographic label/style importer.
 - Free supports one registered pack and 25 stored pins. Remove a pack to replace it;
   this never removes vault data. Pro has unlimited packs/pins. Synthetic active
-  trial snapshots obey the domain contract, but trial activation is still unavailable.
+  trial snapshots obey the domain contract; the 7-day trial is started locally, while Pro checkout requires Play Billing (unavailable on sideloaded builds).
 - Long-press or use **Drop pin**; tap a pin/list entry to edit. All nine tactical
   types, bearing, visibility and trap intervals are supported. New pins are private.
   Secret spots cannot be reclassified after storage. All pin/track data stays in

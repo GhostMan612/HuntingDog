@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
@@ -27,13 +28,14 @@ class NavigationDrawerUiTest {
         compose.onNodeWithText(
             if (BuildConfig.IS_PRO_EDITION) "Pro edition • no billing SDK"
             else "Edition & billing"
-        ).assertIsDisplayed()
+        ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Red-light mode").assertExists()
         compose.onNodeWithContentDescription("Back to app").performClick()
         compose.onNodeWithContentDescription("Open Settings").performClick()
-        compose.onNodeWithText("Hound Mind & Soul").assertExists()
+        // HD-20: AI configuration is a collapsed fold in the Tune drawer.
+        compose.onNodeWithText("Hound AI configuration").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("Close Settings").performClick()
-        compose.onNodeWithText("Hound Mind & Soul").assertDoesNotExist()
+        compose.onNodeWithText("Hound AI configuration").assertDoesNotExist()
         compose.onNodeWithText("Hunting Dog • Vault").assertIsDisplayed()
     }
 }

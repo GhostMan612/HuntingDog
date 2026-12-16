@@ -137,14 +137,18 @@ def main() -> None:
     parser.add_argument("--edition", choices=("free", "pro", "both"), default="both")
     parser.add_argument("--apk-root", type=Path, default=Path("app/build/outputs/apk"))
     parser.add_argument("--report", type=Path, default=Path("artifacts/android-vault-results.json"))
+    parser.add_argument(
+        "--instrument-timeout", type=int, default=300,
+        help="Seconds allowed per am instrument run; slow devices need more than the default."
+    )
     args = parser.parse_args()
     results = {"serial": args.serial, "editions": [], "status": "running"}
     args.report.parent.mkdir(parents=True, exist_ok=True)
 
-    def adb(*command: str, allow_absent_pid: bool = False) -> str:
+    def adb(*command: str, allow_absent_pid: bool = False, timeout: int = 300) -> str:
         result = subprocess.run(
             [args.adb, "-s", args.serial, *command], text=True, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, timeout=300, encoding="utf-8", errors="replace",
+            stderr=subprocess.STDOUT, timeout=timeout, encoding="utf-8", errors="replace",
         )
         # pidof legitimately returns 1 when force-stop has removed the process.
         if result.returncode and not (allow_absent_pid and result.returncode == 1 and not result.stdout.strip()):
@@ -154,7 +158,8 @@ def main() -> None:
     def instrumentation(app_id: str, *extra: str, minimum_tests: int = 1) -> tuple[str, int]:
         def run_once() -> str:
             output = adb("shell", "am", "instrument", "-w", "-r", *extra,
-                         f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner")
+                         f"{app_id}.test/androidx.test.runner.AndroidJUnitRunner",
+                         timeout=args.instrument_timeout)
             print(output)
             return output
 

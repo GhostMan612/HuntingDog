@@ -157,7 +157,7 @@ class MeshVaultDeviceTest {
     @Test fun meshSheetReachableAndFreeIsReceiveOnly() {
         compose.waitForAppContent()
         compose.onNodeWithText("Vault").performClick()
-        compose.onNodeWithText("Open Sovereign Mantle Mesh").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Sovereign Mantle Mesh", substring = true).assertIsDisplayed().performClick()
         compose.onNodeWithText("Sovereign Mantle Mesh").assertIsDisplayed()
         compose.waitUntil(5000) {
             compose.onAllNodesWithText("NO GNSS FIX", substring = true).fetchSemanticsNodes().isNotEmpty() ||

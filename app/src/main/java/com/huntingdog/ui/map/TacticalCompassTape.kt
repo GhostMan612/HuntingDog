@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
@@ -38,15 +39,24 @@ private data class TapeMarker(
     val relativeDeg: Double,
     val distanceMeters: Double,
     val color: Color,
-    val focused: Boolean
+    val focused: Boolean,
+    val kind: TapeMarkerKind
 )
 
 private data class TapeBearing(
     val bearingDeg: Double,
     val distanceMeters: Double,
     val color: Color,
-    val pinId: String?
+    val pinId: String?,
+    val kind: TapeMarkerKind
 )
+
+/**
+ * HD-34: the marker's shape carries its state, so red-light mode (where
+ * most hues collapse to red) still distinguishes a trap (square) and a
+ * recon waypoint (triangle) from an ordinary pin (diamond).
+ */
+private enum class TapeMarkerKind { PIN, TRAP, STAND, RECON }
 
 private val CARDINAL_ANGLES = listOf(
     0 to "N", 45 to "NE", 90 to "E", 135 to "SE",
@@ -72,7 +82,7 @@ fun TacticalCompassTape(
     val surface = MaterialTheme.colorScheme.surface
     val heading = CompassTapeMath.normalizeDegrees(if (headingDeg.isFinite()) headingDeg else 0.0)
     val tapePath = remember { Path() }
-    val bearings = remember(userLocation, pins, reconWaypoints) {
+    val bearings = remember(userLocation, pins, reconWaypoints, nightVisionMode) {
         if (userLocation == null) {
             emptyList()
         } else {
@@ -84,8 +94,9 @@ fun TacticalCompassTape(
                     distanceMeters = CompassTapeMath.haversineDistanceMeters(
                         userLocation.lat, userLocation.lon, pin.lat, pin.lon
                     ),
-                    color = pinTypeColor(pin.type),
-                    pinId = pin.id
+                    color = tapeMarkerColor(pin.type, nightVisionMode),
+                    pinId = pin.id,
+                    kind = tapeMarkerKind(pin.type)
                 )
             }
             val reconBearings = reconWaypoints.mapNotNull { waypoint ->
@@ -96,8 +107,9 @@ fun TacticalCompassTape(
                     distanceMeters = CompassTapeMath.haversineDistanceMeters(
                         userLocation.lat, userLocation.lon, waypoint.lat, waypoint.lon
                     ),
-                    color = Color(0xFFFF9800),
-                    pinId = null
+                    color = tapeReconColor(nightVisionMode),
+                    pinId = null,
+                    kind = TapeMarkerKind.RECON
                 )
             }
             pinBearings + reconBearings
@@ -109,7 +121,8 @@ fun TacticalCompassTape(
                 relativeDeg = CompassTapeMath.relativeBearingDegrees(heading, bearing.bearingDeg),
                 distanceMeters = bearing.distanceMeters,
                 color = bearing.color,
-                focused = bearing.pinId != null && bearing.pinId == focusedPinId
+                focused = bearing.pinId != null && bearing.pinId == focusedPinId,
+                kind = bearing.kind
             )
         }
     }
@@ -160,7 +173,7 @@ fun TacticalCompassTape(
                     val centerY = size.height - 20.dp.toPx()
                     if (CompassTapeMath.isWithinFov(marker.relativeDeg)) {
                         val x = centerX + marker.relativeDeg.toFloat() * pxPerDeg
-                        drawDiamond(Offset(x, centerY), markerSize, marker.color, tapePath)
+                        drawMarkerShape(marker.kind, Offset(x, centerY), markerSize, marker.color, tapePath)
                         if (marker.focused) {
                             drawCircle(
                                 color = marker.color.copy(alpha = 0.45f),
@@ -222,11 +235,62 @@ fun TacticalCompassTape(
     }
 }
 
-private fun pinTypeColor(type: PinType): Color = when (type) {
-    PinType.SECRET_FISHING_SPOT -> Color(0xFFFF5252)
-    PinType.TRAP -> Color(0xFFFFB74D)
-    PinType.STAND_BLIND -> Color(0xFF90CAF9)
-    else -> Color(0xFFA5D6A7)
+/**
+ * HD-34: red-light mode keeps the tape inside the red family. Day colors
+ * are unchanged. The marker shape (see [TapeMarkerKind]) still carries the
+ * state when every hue is red.
+ */
+internal fun tapeMarkerColor(type: PinType, night: Boolean): Color = if (night) {
+    when (type) {
+        PinType.SECRET_FISHING_SPOT -> Color(0xFFFF8A80)
+        PinType.TRAP -> Color(0xFFFFB4AB)
+        PinType.STAND_BLIND -> Color(0xFFFF6B63)
+        else -> Color(0xFFFF3B30)
+    }
+} else {
+    when (type) {
+        PinType.SECRET_FISHING_SPOT -> Color(0xFFFF5252)
+        PinType.TRAP -> Color(0xFFFFB74D)
+        PinType.STAND_BLIND -> Color(0xFF90CAF9)
+        else -> Color(0xFFA5D6A7)
+    }
+}
+
+/** HD-34: recon waypoints are red-aware too instead of a fixed day orange. */
+internal fun tapeReconColor(night: Boolean): Color =
+    if (night) Color(0xFFFF8A80) else Color(0xFFFF9800)
+
+private fun tapeMarkerKind(type: PinType): TapeMarkerKind = when (type) {
+    PinType.TRAP -> TapeMarkerKind.TRAP
+    PinType.STAND_BLIND -> TapeMarkerKind.STAND
+    else -> TapeMarkerKind.PIN
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMarkerShape(
+    kind: TapeMarkerKind,
+    center: Offset,
+    radius: Float,
+    color: Color,
+    path: Path
+) {
+    when (kind) {
+        TapeMarkerKind.RECON -> {
+            path.reset()
+            path.apply {
+                moveTo(center.x, center.y - radius)
+                lineTo(center.x + radius, center.y + radius)
+                lineTo(center.x - radius, center.y + radius)
+                close()
+            }
+            drawPath(path, color = color)
+        }
+        TapeMarkerKind.TRAP -> drawRect(
+            color = color,
+            topLeft = Offset(center.x - radius, center.y - radius),
+            size = Size(radius * 2f, radius * 2f)
+        )
+        TapeMarkerKind.PIN, TapeMarkerKind.STAND -> drawDiamond(center, radius, color, path)
+    }
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDiamond(center: Offset, radius: Float, color: Color, path: Path) {

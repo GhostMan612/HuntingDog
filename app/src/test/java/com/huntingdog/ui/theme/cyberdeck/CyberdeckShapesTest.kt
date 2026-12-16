@@ -58,4 +58,12 @@ class CyberdeckShapesTest {
         assertTrue(CyberdeckShapes.COMPACT_CHAMFER.value < CyberdeckShapes.CHAMFER.value)
         assertTrue(CyberdeckShapes.CHAMFER.value < CyberdeckShapes.DIAL_CHAMFER.value)
     }
-}
+    // HD-35 device pass: a control narrower than the chrome inset used to
+    // throw from coerceIn with an empty range; NaN must not leak into points.
+    @Test fun tinyNegativeAndNonFiniteSizesYieldFiniteGeometry() {
+        for ((w, h) in listOf(0f to 0f, 10f to 4f, -5f to 50f, Float.NaN to 50f)) {
+            val points = CyberdeckShapes.chamferedOutlinePoints(w, h, 10f)
+            assertEquals(8, points.size)
+            assertTrue("size $w x $h produced non-finite points", points.all { it.x.isFinite() && it.y.isFinite() })
+        }
+    }}

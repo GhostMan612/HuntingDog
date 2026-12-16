@@ -37,8 +37,13 @@ import kotlinx.coroutines.launch
  *   so a dead TTS engine cannot spam the speaker. A changed turn hint is
  *   spoken as soon as the speaker is healthy again; the cooldown never
  *   suppresses a genuine maneuver change, only a repeat of the same hint.
+ *   The failure is also reported as text through [lastFailure] / [onFailure].
  * - A null guidance snapshot resets the per-target state, so selecting a new
- *   target (or dismissing guidance) always starts fresh.
+ *   target (or dismissing guidance) always starts fresh. It also releases
+ *   playback this service started via [stopSpeaker] (mute / dismiss / target
+ *   exit), so muting never leaves a long utterance playing.
+ * - Speech is opt-in: nothing is spoken until the caller feeds guidance. The
+ *   service never restarts audio by itself after a mute, stop or focus loss.
  *
  * Out of scope for this slice (pattern 8J follow-up): the Wear OS tracker
  * remote, Android Auto, trail-camera accounts, the Insights Hub, and the
@@ -109,7 +114,16 @@ class VoiceNavigationService(
     private val speaker: (String) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Minimum gap between repeated prompts for the same maneuver. */
-    private val repeatCooldownMs: Long = 30_000
+    private val repeatCooldownMs: Long = 30_000,
+    /**
+     * Stops playback this service started. Called on mute, dismiss, target
+     * exit and [stop]; must be idempotent and must not restart audio. The
+     * production wiring is the shared offline TTS backend; the default is a
+     * no-op so a test speaker needs no cleanup.
+     */
+    private val stopSpeaker: () -> Unit = {},
+    /** Reports a failed prompt as text instead of dropping it silently. */
+    private val onFailure: (String) -> Unit = {}
 ) {
     private val lastPromptMutable = MutableStateFlow<VoicePrompt?>(null)
     /** The most recent prompt actually spoken; null before the first one. */
@@ -119,6 +133,10 @@ class VoiceNavigationService(
     /** Prompts the speaker accepted, across all targets. */
     val spokenCount: StateFlow<Int> = spokenCountMutable.asStateFlow()
 
+    private val failureMutable = MutableStateFlow<String?>(null)
+    /** The most recent prompt failure for a text fallback; cleared by a success. */
+    val lastFailure: StateFlow<String?> = failureMutable.asStateFlow()
+
     private var observeJob: Job? = null
     private var currentTarget: String? = null
     private var startSpokenFor: String? = null
@@ -126,6 +144,8 @@ class VoiceNavigationService(
     private var lastSpokenHint: String? = null
     private var lastSpokenAtMs: Long? = null
     private var lastFailedAttemptAtMs: Long? = null
+    /** True after a speak was accepted and until playback is released. */
+    private var ownsPlayback = false
 
     /**
      * Observes one guidance snapshot — the maneuver-observation entry point.
@@ -135,6 +155,10 @@ class VoiceNavigationService(
     fun onGuidance(guidance: BearingGuidance?) {
         val now = clock()
         if (guidance == null) {
+            // Mute, dismiss or target exit: stop owned audio before the
+            // prompt bookkeeping is forgotten, so a long utterance cannot
+            // keep playing after the UI says it is silent.
+            releaseOwnedPlayback()
             reset()
             return
         }
@@ -182,10 +206,11 @@ class VoiceNavigationService(
         return scope.launch { guidance.collect { onGuidance(it) } }.also { observeJob = it }
     }
 
-    /** Cancels observation and resets per-target state. */
+    /** Cancels observation, releases owned playback and resets per-target state. */
     fun stop() {
         observeJob?.cancel()
         observeJob = null
+        releaseOwnedPlayback()
         reset()
     }
 
@@ -198,15 +223,37 @@ class VoiceNavigationService(
     }
 
     private fun attempt(prompt: VoicePrompt, now: Long, onSpoken: () -> Unit) {
-        val spoken = runCatching { speaker(prompt.text) }.getOrDefault(false)
-        if (spoken) {
+        val outcome = runCatching { speaker(prompt.text) }
+        if (outcome.getOrDefault(false)) {
             lastFailedAttemptAtMs = null
+            ownsPlayback = true
+            failureMutable.value = null
             onSpoken()
             lastPromptMutable.value = prompt
             spokenCountMutable.value += 1
         } else {
             lastFailedAttemptAtMs = now
+            ownsPlayback = false
+            val detail = outcome.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.take(120)
+            val message = if (detail == null) {
+                "Voice prompt could not be spoken. Text guidance remains available."
+            } else {
+                "Voice prompt could not be spoken ($detail). Text guidance remains available."
+            }
+            failureMutable.value = message
+            runCatching { onFailure(message) }
         }
+    }
+
+    /**
+     * Stops playback this service started, once. Repeated null guidance
+     * snapshots (MapScreen feeds null while voice is off) do not keep
+     * calling the speaker after the first release.
+     */
+    private fun releaseOwnedPlayback() {
+        if (!ownsPlayback) return
+        ownsPlayback = false
+        runCatching { stopSpeaker() }
     }
 
     private fun reset() {

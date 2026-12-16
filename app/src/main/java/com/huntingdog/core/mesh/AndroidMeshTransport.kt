@@ -136,6 +136,13 @@ internal class BleReassemblyBuffer(
         if (address != null) assemblies.remove(address)
     }
 
+    /** Bounded progress text for the transport message while a packet is incomplete. */
+    @Synchronized
+    fun progress(address: String): String {
+        val assembly = assemblies[address] ?: return "no assembly"
+        return "${assembly.chunks.size}/${assembly.total} chunks, ${assembly.storedBytes} bytes"
+    }
+
     @Synchronized
     fun offer(address: String, sequence: Int, total: Int, chunk: ByteArray, nowNanos: Long): ByteArray? {
         dropStale(nowNanos)
@@ -284,6 +291,16 @@ internal fun pendingBearers(requested: Set<MeshBearer>, active: Set<MeshBearer>)
  */
 internal fun resolveReassemblyKey(address: String, addressByAdvertisedKey: Map<String, String>): String? =
     addressByAdvertisedKey.entries.firstOrNull { it.value == address && it.key != address }?.key
+
+/**
+ * HD-48: the key actually used for reassembly. The advertised-key binding is
+ * preferred (a spoofed address cannot write into another peer assembly), but
+ * the GATT connection address can differ from the advertising address, so the
+ * connection address is the fallback - assemblies stay isolated per key and
+ * the assembled packet is still signature-verified before acceptance.
+ */
+internal fun reassemblyKeyFor(address: String, addressByAdvertisedKey: Map<String, String>): String =
+    resolveReassemblyKey(address, addressByAdvertisedKey) ?: address
 
 /**
  * Plan C (A-P2-5): serialises BLE sends. One Mutex for the whole send
@@ -925,19 +942,17 @@ class AndroidMeshTransport(
 
     private fun handleBleWrite(address: String, value: ByteArray) {
         if (value.size < 4) return
-        // Plan C (A-P2-3 reassembly half): key reassembly by advertised key,
-        // not by Bluetooth address. Chunks from an address that never
-        // advertised a known peer key are dropped — an address alone is
-        // spoofable, and any nearby device could otherwise write chunks into
-        // another peer's in-progress assembly. The normal flow advertises
-        // before connecting GATT, so a genuine peer is always known here; a
-        // device advertising the service UUID without manufacturer data can no
-        // longer deliver BLE packets (it was list noise; the send path already
-        // requires the advertised key). The GATT encryption bits (P3-g) are
-        // NOT changed here — they need a two-device re-run.
+        // Plan C (A-P2-3 reassembly half) keys reassembly by advertised key so
+        // a spoofed address cannot write into another peer assembly. But the
+        // GATT connection address is not always the advertising address (BLE
+        // privacy), and the two-device run showed every acknowledged write
+        // arriving from an address with no advertised-key mapping. Prefer the
+        // advertised-key binding; fall back to the connection address - each
+        // address keeps its own assembly, and the assembled packet is still
+        // signature-verified before it is accepted.
         val reassemblyKey = synchronized(this@AndroidMeshTransport) {
-            resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
-        } ?: return
+            reassemblyKeyFor(address, bleAddressByAdvertisedKey.toMap())
+        }
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
         // A-P3-12: a full buffer refused a new sender with a bare null — no
@@ -950,6 +965,8 @@ class AndroidMeshTransport(
             if (bleReassemblyBuffer.refusedFullCount > refusedBefore) {
                 messageMutable.value = "BLE reassembly buffer full: a chunk from a new sender was refused " +
                     "(${bleReassemblyBuffer.refusedFullCount} refused). It will retry after a slot frees."
+            } else {
+                messageMutable.value = "BLE packet assembling: ${bleReassemblyBuffer.progress(reassemblyKey)}"
             }
             return
         }
@@ -958,6 +975,10 @@ class AndroidMeshTransport(
                 if (!incomingMutable.tryEmit(packet)) {
                     recordQueueDrop()
                 }
+            }
+            .onFailure { failure ->
+                messageMutable.value =
+                    "BLE packet assembled but could not be encoded: ${failure.message?.take(120) ?: "unknown error"}"
             }
     }
 

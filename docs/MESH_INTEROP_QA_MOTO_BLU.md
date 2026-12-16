@@ -2,6 +2,8 @@
 
 **Verdict: FAIL** (see per-direction rows; failures are recorded verbatim, never omitted).
 
+> 2026-12-15: no new two-device run has been recorded since this capture; the verdict stands until one replaces it. See the HD-48 remediation note at the end.
+
 - Capture timestamp (UTC): `2026-12-06T16:37:26.108054+00:00`
 - Tested source commit (git HEAD): `91225dbff0ddb74e19ebd9c7156448655f9a6165`
 - Packages: Pro debug + androidTest APKs installed `-r` on both devices (signer-preserved, app data untouched).
@@ -51,3 +53,16 @@
 - Radio environment is whatever RF surrounds the bench at capture time; range/interference are not characterized.
 - BLE peripheral capability flags are recorded per device above; a direction that the chipset cannot support is reported as FAILED with the exact error, not retried into a pass.
 - Wi-Fi Direct group-owner negotiation is platform-decided; the sender resolves the group-owner path via ARP when it becomes group owner.
+
+## 2026-12-15 — HD-48 remediation note (current build, no new radio run)
+
+**No new two-device radio results are recorded here.** The measured record remains the 2026-12-06 capture above: BLE passed in both directions; Wi-Fi Direct failed in both directions ("Wi-Fi Direct group was not formed"). Nothing below replaces or re-scores those rows.
+
+What the current build can show without a hand-held run:
+
+- The mesh sheet renders one readiness row per transport (BLE and Wi-Fi Direct separately) derived from the permission, Location, radio-power and discovery state the device reports, plus the transport's own message verbatim. A row never says "connected": discovery running does not mean a P2P group is formed, and a radio send is not a delivery acknowledgement. The pure derivation is unit-tested on the JVM.
+- Each row offers Retry when that transport is stopped, errored, or its radio is off; "Stop radios" remains the teardown.
+- Local pairing (trust card / paired partners), QR text import/export and the camera scanner are presented as the no-radio fallback; a discovered device is not a paired partner.
+- QR scanning is a live camera path with a manual-entry escape. The rendered-QR decoder tests in the unit suite remain distinct from a hand-held camera scan.
+
+Required next (HD-48 acceptance, not yet done): a fresh two-device run on Moto G (2025) and BLU with two test identities, QR in both directions, then each radio in both directions, plus permission refusals, backgrounding and retry, recording per-peer outcomes on the proposed build. Emulator jobs cannot establish hand-held interoperation.

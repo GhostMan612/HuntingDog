@@ -5,6 +5,8 @@ package com.huntingdog.data
 
 import java.io.File
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,5 +120,33 @@ class ProductionVaultSchemaTest {
         val six = File(repoRoot, "app/schemas/com.huntingdog.data.vault.VaultDatabase/6.json").readText()
         assertTrue(six.contains("\"deleted\""))
         assertTrue(six.contains("deleted_at_utc"))
+    }
+    // HD-45: the exported Room history must cover every shipped migration,
+    // not stop at v6. 7/8/9.json were regenerated from the exact revisions
+    // that introduced v7 (recording), v8 (geofence) and v9 (map presets) with
+    // serialized KSP, so their identity hashes are authentic, not placeholders.
+    @Test fun schemaJsonsSevenThroughNinePinTheMigrationChain() {
+        val seven = schemaJson(7)
+        for (table in listOf("recording_sessions", "recording_segments", "recording_fixes", "recording_waypoints")) {
+            assertTrue("7.json is missing $table", seven.contains("\"tableName\": \"$table\""))
+        }
+        val eight = schemaJson(8)
+        assertTrue(eight.contains("geofence_json"))
+        val nine = schemaJson(9)
+        for (table in listOf("map_presets", "map_preset_layers", "map_overlays")) {
+            assertTrue("9.json is missing $table", nine.contains("\"tableName\": \"$table\""))
+        }
+    }
+
+    @Test fun schemaJsonsSevenThroughNineCarryAuthenticIdentityHashes() {
+        for (version in 7..9) {
+            val hash = Regex("\"identityHash\": \"([0-9a-fA-F]+)\"")
+                .find(schemaJson(version))?.groupValues?.get(1)
+            assertNotNull("$version.json has no identityHash", hash)
+            assertNotEquals(
+                "$version.json still carries the hand-written zero placeholder",
+                "0".repeat(hash!!.length), hash
+            )
+        }
     }
 }

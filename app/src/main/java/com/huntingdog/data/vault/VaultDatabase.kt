@@ -17,6 +17,7 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import com.huntingdog.core.entitlement.EntitlementSnapshot
 import com.huntingdog.core.entitlement.EntitlementTier
+import com.huntingdog.core.vault.TransferGeofence
 import com.huntingdog.core.vault.TransferJournal
 import com.huntingdog.core.vault.TransferPin
 import com.huntingdog.core.vault.TransferPoint
@@ -91,6 +92,15 @@ interface VaultDao {
     @Query("SELECT * FROM tactical_pins ORDER BY pin_id")
     suspend fun pins(): List<VaultPin>
 
+    /**
+     * Live pins for export. Tombstoned rows are merge history, not user
+     * data: an encrypted transfer must never carry them, or importing an
+     * archive on a clean vault would recreate a deleted private location
+     * as a normal pin (field audit HD-03).
+     */
+    @Query(VISIBLE_PINS_SQL)
+    suspend fun visiblePins(): List<VaultPin>
+
     @Query(MESH_CANDIDATES_SQL)
     suspend fun meshCandidates(): List<VaultPin>
 
@@ -100,7 +110,12 @@ interface VaultDao {
     @Update
     suspend fun updatePin(pin: VaultPin): Int
 
-    @Query("SELECT COUNT(*) FROM tactical_pins")
+    /**
+     * Live pins only: a tombstone is retained for merge behavior (Plan D),
+     * but it must not consume a Free pin slot - the cap counts what the user
+     * can actually see (field audit HD-10).
+     */
+    @Query("SELECT COUNT(*) FROM tactical_pins WHERE deleted = 0")
     suspend fun pinCount(): Int
 
     @Transaction
@@ -144,6 +159,14 @@ interface VaultDao {
      */
     @Query("UPDATE tactical_pins SET deleted = 1, deleted_at_utc = :deletedAtUtc WHERE pin_id = :id")
     suspend fun deletePin(id: String, deletedAtUtc: Long)
+
+    /**
+     * Removes a row outright. Used only to undo an import that added it - a
+     * tombstone there would permanently block re-importing the same archive
+     * (field audit HD-28 review).
+     */
+    @Query("DELETE FROM tactical_pins WHERE pin_id = :id")
+    suspend fun hardDeletePin(id: String)
 
     /** Pin ids currently tombstoned; a re-shared pin with one of these ids is dropped on import. */
     @Query("SELECT pin_id FROM tactical_pins WHERE deleted = 1")
@@ -569,16 +592,31 @@ class VaultRepository(
     suspend fun importVaultTransfer(payload: VaultTransferPayload): VaultImportCounts {
         val existingPins = dao.pins().associateBy { it.id }
         var skippedRetypes = 0
-        val pins = payload.pins.map { it.toVaultPin() }.filter { pin ->
-            val stored = existingPins[pin.id]
+        var skippedTombstones = 0
+        val pins = payload.pins.mapNotNull { transfer ->
+            val stored = existingPins[transfer.id]
+            // A local tombstone wins: the pin was deliberately deleted on
+            // this device, and an archive (possibly older) must not
+            // resurrect it (field audit HD-03).
+            if (stored != null && stored.deletedFlag) {
+                skippedTombstones++
+                return@mapNotNull null
+            }
+            val pin = transfer.toVaultPin(stored)
             val allowed = stored == null ||
                 stored.type != PinType.SECRET_FISHING_SPOT ||
                 pin.type == PinType.SECRET_FISHING_SPOT
-            if (!allowed) skippedRetypes++
-            allowed
+            if (allowed) pin else { skippedRetypes++; null }
         }
         val tracks = payload.tracks.map { it.toBreadcrumbTrack() }
-        val journal = payload.journal.map { it.toJournalEntry() }
+        // Journal entries may keep a pin reference only when that pin is
+        // reachable after this import (imported now, or live in the vault);
+        // a dangling or tombstoned reference is detached, never restored.
+        val reachablePinIds = pins.mapTo(mutableSetOf()) { it.id }
+        existingPins.values.filter { !it.deletedFlag }.mapTo(reachablePinIds) { it.id }
+        val journal = payload.journal.map { it.toJournalEntry() }.map { entry ->
+            if (entry.pinId != null && entry.pinId !in reachablePinIds) entry.copy(pinId = null) else entry
+        }
         journal.forEach { entry ->
             require(entry.mediaRelPath == null && !entry.exifStripped) {
                 "Transfer journal entry carries unsupported media references"
@@ -589,7 +627,8 @@ class VaultRepository(
             pins = pins.size,
             tracks = tracks.size,
             journal = journal.size,
-            skippedRetypes = skippedRetypes
+            skippedRetypes = skippedRetypes,
+            skippedTombstones = skippedTombstones
         )
     }
 }
@@ -598,10 +637,11 @@ data class VaultImportCounts(
     val pins: Int,
     val tracks: Int,
     val journal: Int,
-    val skippedRetypes: Int
+    val skippedRetypes: Int,
+    val skippedTombstones: Int = 0
 )
 
-private fun TransferPin.toVaultPin(): VaultPin = VaultPin(
+private fun TransferPin.toVaultPin(existing: VaultPin? = null): VaultPin = VaultPin(
     id = id,
     type = PinType.valueOf(type),
     title = title,
@@ -614,7 +654,21 @@ private fun TransferPin.toVaultPin(): VaultPin = VaultPin(
     lastCheckedUtc = lastCheckedUtc,
     notes = notes,
     createdAtUtc = createdAtUtc,
-    updatedAtUtc = updatedAtUtc
+    updatedAtUtc = updatedAtUtc,
+    // An archive without a zone keeps the destination's: restoring must
+    // never silently erase a boundary (field audit HD-11). Deliberately
+    // clearing a zone stays a local editor action.
+    geofence = geofence?.toPinGeofence() ?: existing?.geofence
+)
+
+private fun TransferGeofence.toPinGeofence(): PinGeofence = PinGeofence(
+    circleRadiusM = circleRadiusM,
+    boxSouth = boxSouth,
+    boxWest = boxWest,
+    boxNorth = boxNorth,
+    boxEast = boxEast,
+    notifyEnter = notifyEnter,
+    notifyExit = notifyExit
 )
 
 private fun TransferTrack.toBreadcrumbTrack(): BreadcrumbTrack = BreadcrumbTrack(

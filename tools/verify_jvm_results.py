@@ -8,6 +8,52 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+# T4-F7 (Plan G ratchet): the floor must sit just under the real suite, never
+# at a fraction of it. The suite runs ~1,500 cases per edition; 1,400 leaves
+# headroom for legitimate removals. If the suite legitimately shrinks below
+# this, lower it deliberately in the same PR - do not let the gate go slack.
+MIN_TESTS_PER_EDITION = 1400
+
+# Capability suites that must exist in every edition. Removing one of these
+# scenarios fails the gate even when the raw total stays high (field audit
+# HD-46): a build that compiles is not proof that the interaction is covered.
+REQUIRED_SUITES = frozenset(
+    {
+        # WO-003 core
+        "com.huntingdog.core.map.WindConeGeometryTest",
+        "com.huntingdog.core.map.TrapCheckStatusTest",
+        "com.huntingdog.core.map.OfflineMapPackManagerTest",
+        "com.huntingdog.data.map.SpatialExchangeCodecTest",
+        "com.huntingdog.core.sensors.SolunarCalculatorTest",
+        "com.huntingdog.core.sensors.BarometerTrendAnalyzerTest",
+        # Location loss / freshness
+        "com.huntingdog.core.sensors.FixFreshnessTest",
+        "com.huntingdog.core.sensors.FieldSensorObservationFreshnessTest",
+        # Offline re-entry
+        "com.huntingdog.ui.map.MapLayerPreferencesTest",
+        # Encrypted transfer
+        "com.huntingdog.data.VaultRepositoryTest",
+        # Durable recording
+        "com.huntingdog.core.sensors.RecorderSessionCoordinatorTest",
+        # Billing next-step precedence
+        "com.huntingdog.ui.billing.BillingSectionTest",
+    }
+)
+
+
+def check_edition(edition: str, counts: dict) -> None:
+    """Raise when one edition misses a required suite or the coverage ratchet."""
+    missing = REQUIRED_SUITES - set(counts["suites"])
+    if missing:
+        raise RuntimeError(f"{edition}: missing required test suites: {sorted(missing)}")
+    if counts["tests"] < MIN_TESTS_PER_EDITION or any(
+        counts[key] for key in ("failures", "errors", "skipped")
+    ):
+        raise RuntimeError(
+            f"{edition}: JVM gate requires >={MIN_TESTS_PER_EDITION} tests with no "
+            f"failures/errors/skips, got {counts}"
+        )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -31,24 +77,7 @@ def main() -> None:
     args.report.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     for edition, counts in summary.items():
-        required = {
-            "com.huntingdog.core.map.WindConeGeometryTest",
-            "com.huntingdog.core.map.TrapCheckStatusTest",
-            "com.huntingdog.core.map.OfflineMapPackManagerTest",
-            "com.huntingdog.data.map.SpatialExchangeCodecTest",
-            "com.huntingdog.core.sensors.SolunarCalculatorTest",
-            "com.huntingdog.core.sensors.BarometerTrendAnalyzerTest",
-        }
-        if not required.issubset(counts["suites"]):
-            raise RuntimeError(f"{edition}: missing WO-003 test suites")
-        # T4-F7 (Plan G ratchet, 8 Dec 2026): the floor was 200 while the suite
-        # ran 656 (free) / 655 (pro) tests — a tripwire at ~30% of the suite,
-        # not a ratchet. The floor is now 600, below the current counts with
-        # headroom for legitimate test removals. If the suite legitimately
-        # shrinks below 600, lower the floor deliberately in the same PR —
-        # do not silently let the gate go slack again.
-        if counts["tests"] < 600 or any(counts[key] for key in ("failures", "errors", "skipped")):
-            raise RuntimeError(f"{edition}: JVM gate requires >=600 tests with no failures/errors/skips")
+        check_edition(edition, counts)
 
 
 if __name__ == "__main__":
