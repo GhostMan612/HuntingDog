@@ -61,8 +61,14 @@
             android:foregroundServiceType="location">
             <!-- Public track-recording API (Locus 9A pattern, fresh HuntingDog
                  action strings): outside apps (Tasker, automation) can start,
-                 pause, resume, stop, or partially save a recording. Any app
-                 can send these; see docs/rea/track-partial-save-public-api.md. -->
+                 pause, resume, stop, or partially save a recording. HD-27:
+                 exported, but consent-gated in the service — automation is
+                 OFF by default and every action below is refused until the
+                 user opts in under All settings > Recording automation.
+                 Integration-permission review: no custom permission guards
+                 this service; the consent gate is the control, and with
+                 consent on any app can send these (stated in settings).
+                 See docs/rea/track-partial-save-public-api.md. -->
             <intent-filter>
                 <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_START" />
                 <action android:name="com.huntingdog.api.ACTION_TRACK_RECORD_PAUSE" />

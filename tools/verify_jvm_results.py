@@ -35,6 +35,8 @@ REQUIRED_SUITES = frozenset(
         "com.huntingdog.data.VaultRepositoryTest",
         # Durable recording
         "com.huntingdog.core.sensors.RecorderSessionCoordinatorTest",
+        # Recording automation consent gate (HD-27)
+        "com.huntingdog.core.sensors.RecordingAutomationConsentTest",
         # Billing next-step precedence
         "com.huntingdog.ui.billing.BillingSectionTest",
     }
