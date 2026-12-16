@@ -81,6 +81,29 @@ def direction_passed(result):
     )
 
 
+def bearer_verified(directions, mode):
+    """HD-48: a bearer is verified only when BOTH directions pass.
+
+    The previous any-direction rule reported "Wi-Fi Direct verified: YES"
+    on the 2026-12-15 receipt while BLU -> Moto had failed group
+    formation, and overall PASS needed only one passing direction per
+    bearer. HD-48 acceptance is per-direction, so require every recorded
+    direction of the bearer (and at least the two expected) to pass.
+    """
+    rows = [r for r in directions if r.get("mode") == mode]
+    return len(rows) >= 2 and all(direction_passed(r) for r in rows)
+
+
+def overall_passed(directions, qr_results):
+    """HD-48: PASS requires QR on both devices and all four directions."""
+    return (
+        len(directions) >= 4
+        and all(direction_passed(r) for r in directions)
+        and len(qr_results) >= 2
+        and all(qr_results)
+    )
+
+
 def render_report(data):
     lines = [
         "# Sovereign Mantle Two-Device Radio Interop QA — Moto G (2025) ↔ BLU",
@@ -132,8 +155,9 @@ def render_report(data):
         )
     lines += [
         "",
-        f"- BLE verified: **{'YES' if data['ble_any'] else 'NO'}** (both directions attempted; capability failures recorded above verbatim)",
-        f"- Wi-Fi Direct verified: **{'YES' if data['wifi_any'] else 'NO'}** (both directions attempted)",
+        f"- BLE verified: **{'YES' if data['ble_any'] else 'NO'}** (both directions must pass; failures recorded above verbatim)",
+        f"- Wi-Fi Direct verified: **{'YES' if data['wifi_any'] else 'NO'}** (both directions must pass; failures recorded above verbatim)",
+        "- Pass criteria (HD-48): QR on both devices and all four over-the-air directions (BLE and Wi-Fi Direct, each way) pass. One passing direction per bearer is not a pass.",
         "- Sender fixtures contained one TRUSTED_MESH pin (delivered), one SECRET_FISHING_SPOT pin, and one PRIVATE_VAULT pin; receivers asserted neither secret nor private titles in payload or vault.",
         "- Clean teardown: each phase stops discovery in `finally`; restart proofs for the shipping editions are recorded in the Moto vault gate, not this interop harness.",
         "",
@@ -354,6 +378,12 @@ def main(argv=None):
     parser.add_argument("--adb", default=None)
     parser.add_argument("--apk-root", type=Path, default=ROOT / "app/build/outputs/apk")
     parser.add_argument("--report", type=Path, default=ROOT / "docs/MESH_INTEROP_QA_MOTO_BLU.md")
+    parser.add_argument(
+        "--settle-seconds", type=int, default=10,
+        help="pause between directions so async Wi-Fi Direct group teardown "
+             "(removeGroup is fire-and-forget in stopDiscovery) can finish "
+             "before the reverse direction starts (HD-48)",
+    )
     args = parser.parse_args(argv)
 
     adb = args.adb or default_adb()
@@ -381,6 +411,14 @@ def main(argv=None):
     directions = []
     for mode in ("BLE", "WIFI"):
         for sender, receiver in ((args.moto_serial, args.blu_serial), (args.blu_serial, args.moto_serial)):
+            if directions and args.settle_seconds > 0:
+                print(f"settling {args.settle_seconds}s between directions "
+                      "(group teardown / stale invitation expiry)")
+                time.sleep(args.settle_seconds)
+            if mode == "WIFI":
+                print("OPERATOR: watch the receiver "
+                      f"({receiver}) and accept the Wi-Fi Direct invitation "
+                      "prompt if one appears; record whether it appeared.")
             receiver_info = devices[0] if receiver == args.moto_serial else devices[1]
             directions.append(
                 gate.direction(
@@ -388,9 +426,11 @@ def main(argv=None):
                     trust[sender]["interopTrustCard"], trust[receiver]["interopTrustCard"], receiver_info,
                 )
             )
-    ble_any = any(direction_passed(r) for r in directions if r["mode"] == "BLE")
-    wifi_any = any(direction_passed(r) for r in directions if r["mode"] == "WIFI")
-    overall = ble_any and wifi_any and all(qr_results)
+    # Keys keep their historic names for report compatibility; the
+    # semantics are now both-directions (see bearer_verified).
+    ble_any = bearer_verified(directions, "BLE")
+    wifi_any = bearer_verified(directions, "WIFI")
+    overall = overall_passed(directions, qr_results)
     data = {
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "source_commit": source_commit,

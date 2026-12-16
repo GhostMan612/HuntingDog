@@ -3,7 +3,15 @@
 
 import unittest
 
-from mesh_interop_gate import direction_passed, instrumentation_ok, parse_statuses, peer_label_hint, render_report
+from mesh_interop_gate import (
+    bearer_verified,
+    direction_passed,
+    instrumentation_ok,
+    overall_passed,
+    parse_statuses,
+    peer_label_hint,
+    render_report,
+)
 
 
 class MeshInteropGateTest(unittest.TestCase):
@@ -37,6 +45,25 @@ class MeshInteropGateTest(unittest.TestCase):
             broken = dict(base)
             broken[key] = False
             self.assertFalse(direction_passed(broken), key)
+
+    def test_bearer_verified_requires_both_directions(self):
+        ok = {"send_ok": True, "received": True, "packet_id_match": True, "secret_absent": True}
+        bad = dict(ok, send_ok=False, received=False)
+        one_way = [dict(ok, mode="WIFI"), dict(bad, mode="WIFI")]
+        self.assertFalse(bearer_verified(one_way, "WIFI"))
+        self.assertTrue(bearer_verified([dict(ok, mode="WIFI"), dict(ok, mode="WIFI")], "WIFI"))
+        self.assertFalse(bearer_verified([dict(ok, mode="WIFI")], "WIFI"))
+        self.assertFalse(bearer_verified([], "BLE"))
+
+    def test_overall_requires_all_four_directions_and_qr(self):
+        ok = {"send_ok": True, "received": True, "packet_id_match": True, "secret_absent": True}
+        bad = dict(ok, send_ok=False)
+        four = [dict(ok, mode=m) for m in ("BLE", "BLE", "WIFI", "WIFI")]
+        self.assertTrue(overall_passed(four, [True, True]))
+        # The 2026-12-15 shape: one Wi-Fi direction failed -> not a pass.
+        self.assertFalse(overall_passed(four[:3] + [dict(bad, mode="WIFI")], [True, True]))
+        self.assertFalse(overall_passed(four, [True, False]))
+        self.assertFalse(overall_passed(four[:2], [True, True]))
 
     def test_report_records_failures_verbatim(self):
         data = {

@@ -48,6 +48,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -301,6 +302,34 @@ internal fun resolveReassemblyKey(address: String, addressByAdvertisedKey: Map<S
  */
 internal fun reassemblyKeyFor(address: String, addressByAdvertisedKey: Map<String, String>): String =
     resolveReassemblyKey(address, addressByAdvertisedKey) ?: address
+
+/**
+ * HD-48: name a WifiP2pManager ActionListener failure reason instead of
+ * discarding it. The 2026-12-15 Moto/BLU receipt could only record
+ * "Wi-Fi Direct group was not formed" because every onFailure(reason)
+ * in the Wi-Fi path dropped the reason, so BUSY (stale group or pending
+ * invitation), ERROR and P2P_UNSUPPORTED were indistinguishable after
+ * the run. Values are the WifiP2pManager constants ERROR=0,
+ * P2P_UNSUPPORTED=1, BUSY=2; anything else is reported by code.
+ */
+internal fun wifiP2pFailureReason(reason: Int): String = when (reason) {
+    0 -> "ERROR (0)"
+    1 -> "P2P_UNSUPPORTED (1)"
+    2 -> "BUSY (2)"
+    else -> "code $reason"
+}
+
+/**
+ * HD-48: the group-formation failure message. The historic prefix is kept
+ * verbatim so existing receipts and searches still match; the detail
+ * names which stage failed and why, when the platform said why.
+ */
+internal fun wifiGroupNotFormedMessage(detail: String?): String =
+    if (detail.isNullOrBlank()) {
+        "Wi-Fi Direct group was not formed"
+    } else {
+        "Wi-Fi Direct group was not formed ($detail)"
+    }
 
 /**
  * Plan C (A-P2-5): serialises BLE sends. One Mutex for the whole send
@@ -1284,6 +1313,8 @@ class AndroidMeshTransport(
         val channel = ensureWifiChannel(manager)
             ?: return Result.failure(IllegalStateException("Wi-Fi Direct channel unavailable"))
         var info: WifiP2pInfo? = null
+        // Written from the WifiP2pManager callback thread, read after resume.
+        val wifiFailureDetail = AtomicReference<String?>(null)
         val existingGroup = requestGroupInfoOnce(manager, channel)
         if (existingGroup != null) {
             val connectionInfo =
@@ -1317,6 +1348,9 @@ class AndroidMeshTransport(
                             }
 
                             override fun onFailure(reason: Int) {
+                                wifiFailureDetail.set(
+                                    "connect failed: ${wifiP2pFailureReason(reason)}"
+                                )
                                 if (continuation.isActive) continuation.resume(null)
                             }
                         })
@@ -1332,10 +1366,28 @@ class AndroidMeshTransport(
             }
         }
         if (info == null) {
-            info = createExplicitWifiGroup(manager, channel, address)
+            if (wifiFailureDetail.get() == null) {
+                wifiFailureDetail.set(
+                    "connect did not form a group within 20 s " +
+                        "(the partner may need to accept the Wi-Fi Direct invitation)"
+                )
+            }
+            // HD-48: withdraw any still-pending connect invitation before
+            // the fallback. This code never called cancelConnect, so a
+            // timed-out invitation could linger and make the next attempt
+            // (or the reverse direction) fail BUSY against our own request.
+            runCatching { manager.cancelConnect(channel, null) }
+            val (explicitInfo, explicitDetail) =
+                createExplicitWifiGroup(manager, channel, address)
+            info = explicitInfo
+            if (info == null && explicitDetail != null) {
+                wifiFailureDetail.set("${wifiFailureDetail.get()}; $explicitDetail")
+            }
         }
         if (info == null || !info.groupFormed) {
-            return Result.failure(IllegalStateException("Wi-Fi Direct group was not formed"))
+            return Result.failure(
+                IllegalStateException(wifiGroupNotFormedMessage(wifiFailureDetail.get()))
+            )
         }
         val targetAddresses = mutableListOf<String>()
         if (info.isGroupOwner) {
@@ -1457,19 +1509,20 @@ class AndroidMeshTransport(
         return clients.any { it.deviceAddress.equals(address, ignoreCase = true) }
     }
 
+    /** Null on success; the WifiP2pManager failure reason otherwise (HD-48). */
     private suspend fun createWifiGroupOnce(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel
-    ): Boolean = withTimeoutOrNull(5_000) {
-        suspendCancellableCoroutine<Boolean> { continuation ->
+    ): Int? = withTimeoutOrNull(5_000) {
+        suspendCancellableCoroutine<Int?> { continuation ->
             val created = runCatching {
                 manager.createGroup(channel, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        if (continuation.isActive) continuation.resume(true)
+                        if (continuation.isActive) continuation.resume(null)
                     }
 
                     override fun onFailure(reason: Int) {
-                        if (continuation.isActive) continuation.resume(false)
+                        if (continuation.isActive) continuation.resume(reason)
                     }
                 })
             }
@@ -1477,9 +1530,9 @@ class AndroidMeshTransport(
                 messageMutable.value =
                     "Wi-Fi Direct permission denied. Grant Nearby Wi-Fi devices permission or use QR packs."
             }
-            if (created.isFailure && continuation.isActive) continuation.resume(false)
+            if (created.isFailure && continuation.isActive) continuation.resume(0)
         }
-    } ?: false
+    } ?: 0
 
     private suspend fun removeWifiGroup(manager: WifiP2pManager, channel: WifiP2pManager.Channel): Boolean =
         withTimeoutOrNull(5_000) {
@@ -1510,24 +1563,37 @@ class AndroidMeshTransport(
         }
     }
 
+    /**
+     * Explicit-group fallback. Returns the formed info plus a failure
+     * detail for the receipt. Note (HD-48): receiver auto-join was removed
+     * in WO-012B (84ad6101), so no code path makes the partner join this
+     * group; the wait below can only succeed if the partner independently
+     * connects. The messages say so instead of claiming a peer-negotiation
+     * fallback that does not follow. Removing or completing this fallback
+     * is an owner decision, not made here.
+     */
     private suspend fun createExplicitWifiGroup(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel,
         peerAddress: String
-    ): WifiP2pInfo? {
+    ): Pair<WifiP2pInfo?, String?> {
+        var createFailureReason: Int? = null
         val formed = boundedMeshRetry {
-            if (!createWifiGroupOnce(manager, channel)) {
+            val failureReason = createWifiGroupOnce(manager, channel)
+            if (failureReason != null) {
+                createFailureReason = failureReason
                 null
             } else {
                 requestConnectionInfoOnce(manager, channel)?.takeIf { it.groupFormed }
             }
         }
         if (formed == null) {
-            messageMutable.value =
-                "Wi-Fi Direct explicit group could not be formed. Falling back to peer negotiation."
-            return null
+            val detail = "explicit group could not be formed" +
+                (createFailureReason?.let { ": ${wifiP2pFailureReason(it)}" } ?: "")
+            messageMutable.value = "Wi-Fi Direct $detail."
+            return null to detail
         }
-        if (!formed.isGroupOwner) return formed
+        if (!formed.isGroupOwner) return formed to null
         val goIp = p2p0Ipv4() ?: formed.groupOwnerAddress?.hostAddress ?: "unknown"
         messageMutable.value =
             "Wi-Fi Direct group owner active at $goIp. Waiting for the partner to join the group."
@@ -1535,11 +1601,12 @@ class AndroidMeshTransport(
             val group = requestGroupInfoOnce(manager, channel) ?: return@boundedMeshRetry null
             if (peerInWifiGroup(group, peerAddress)) formed else null
         }
-        if (joined != null) return formed
+        if (joined != null) return formed to null
         messageMutable.value =
-            "Wi-Fi Direct group owner at $goIp; partner did not join. Falling back to peer negotiation."
+            "Wi-Fi Direct group owner at $goIp; partner did not join the explicit group."
         removeWifiGroup(manager, channel)
-        return null
+        return null to "explicit group formed but the partner did not join " +
+            "(no receiver auto-join exists)"
     }
 
     private fun stopBle() {
