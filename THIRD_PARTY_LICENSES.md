@@ -19,11 +19,13 @@ a follow-up; it is not built in Plan E.
 | Component | Version | Licence |
 | --- | --- | --- |
 | androidx.core:core-ktx | 1.15.0 | Apache License 2.0 |
+| androidx.core:core-splashscreen | 1.0.1 | UNKNOWN in repo — owner confirmation outstanding (HD-47 Q8) |
+| com.airbnb.android:lottie-compose | 6.7.1 | Apache License 2.0 (as recorded in app/build.gradle.kts) |
 | androidx.documentfile:documentfile | 1.0.1 | Apache License 2.0 |
 | androidx.activity:activity-compose | 1.10.1 | Apache License 2.0 |
 | androidx.lifecycle:lifecycle-runtime-compose | 2.9.0 | Apache License 2.0 |
 | androidx.lifecycle:lifecycle-viewmodel-compose | 2.9.0 | Apache License 2.0 |
-| Compose libraries via the Compose BOM (androidx.compose.ui:ui, material3, material-icons-core) | BOM 2026.11.01 | Apache License 2.0 |
+| Compose libraries via the Compose BOM (androidx.compose.ui:ui, material3, material-icons-core, material-icons-extended) | BOM 2026.11.01 | Apache License 2.0 |
 | org.jetbrains.kotlinx:kotlinx-serialization-json | 1.8.0 | Apache License 2.0 |
 | org.jetbrains.kotlinx:kotlinx-coroutines-android | 1.10.1 | Apache License 2.0 |
 | androidx.room:room-runtime, room-ktx | 2.7.2 | Apache License 2.0 |
@@ -33,7 +35,7 @@ a follow-up; it is not built in Plan E.
 | androidx.camera:camera-core, camera-camera2, camera-lifecycle, camera-view | 1.3.4 | Apache License 2.0 |
 | com.google.zxing:core | 3.5.3 | Apache License 2.0 |
 | com.android.billingclient:billing-ktx (Free flavor only — WO-014 trial + Free-to-Pro upgrade) | 7.1.1 | Android Software Development Kit License Agreement |
-| llama.cpp (native, fetched at build time by CMake FetchContent, tag `b8999`) | b8999 | MIT License |
+| llama.cpp (native, fetched at build time by CMake FetchContent, tag `b8999` = commit `b97ebdc98f6053604a19d861c08d8087601b96e0`) | b8999 | MIT License |
 
 Compose libraries resolve through the Compose BOM (`androidx.compose:compose-bom:2026.11.01`);
 their individual resolved versions are whatever that BOM pins, and are not restated here.
@@ -90,7 +92,10 @@ does not cover it; this section is the inventory record for it.
   by the user; their licences are recorded per model in
   `manifests/gguf_models.json` (currently empty — no model is shipped or
   suggested) and enforced at download time.
-- **Bundled images:** see `docs/ASSETS_LICENSES.md` — provenance is
-  unrecorded, and no open licence is claimed for them.
+- **Bundled images and other assets:** see `docs/ASSETS_LICENSES.md` and
+  the per-asset `manifests/assets_manifest.json` (HD-47 draft) —
+  provenance is UNKNOWN for 67 of 75 inventoried entries, partial for 7,
+  known for 1 (vendored GpxLogger.kt); no open licence is claimed for
+  the unknown entries until Glenn confirms.
 - **Seed data:** see `manifests/mn_dnr_seed_manifest.json` — MNDNR General
   Geographic Data License Agreement.
