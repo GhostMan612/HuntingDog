@@ -54,19 +54,36 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import java.util.Locale
 import kotlin.math.roundToInt
 
-// A-P3-22 / HD-17: bottom-sheet camera padding, in dp. The sheet height is
-// not measurable from the canvas; 320 dp is the documented default and is
-// clamped to half the screen on short (landscape) windows. A measured
-// overlap is a follow-up.
+// A-P3-22 / HD-17: bottom-sheet camera padding, in dp. 320 dp is the
+// fallback before a sheet has been measured (or for sheets whose content
+// this screen does not own); once the visible sheet reports its real
+// height the padding follows that measured overlap instead.
 private const val SHEET_PADDING_DP = 320
 
 /**
  * HD-17: camera padding for a VISIBLE bottom sheet, clamped so a short
  * screen never gives the sheet more than half its height.
  */
-internal fun sheetCameraPaddingDp(sheetVisible: Boolean, screenHeightDp: Int): Int {
+internal fun sheetCameraPaddingDp(sheetVisible: Boolean, screenHeightDp: Int): Int =
+    measuredSheetCameraPaddingDp(sheetVisible, measuredHeightDp = null, screenHeightDp)
+
+/**
+ * HD-17 measured overlap: padding follows the visible sheet's measured
+ * height, clamped to half the screen so a tall sheet on a short
+ * (landscape) window cannot push the focal point off the map. A missing
+ * or non-positive measurement (sheet not laid out yet) falls back to the
+ * documented default; no visible sheet always means zero, so padding can
+ * never stick after a sheet closes.
+ */
+internal fun measuredSheetCameraPaddingDp(
+    sheetVisible: Boolean,
+    measuredHeightDp: Int?,
+    screenHeightDp: Int
+): Int {
     if (!sheetVisible) return 0
-    return SHEET_PADDING_DP.coerceAtMost(screenHeightDp.coerceAtLeast(0) / 2)
+    val cap = screenHeightDp.coerceAtLeast(0) / 2
+    val wanted = measuredHeightDp?.takeIf { it > 0 } ?: SHEET_PADDING_DP
+    return wanted.coerceAtMost(cap)
 }
 
 /**
@@ -391,6 +408,9 @@ fun NativeMapCanvas(
     // A-P3-22: true while any bottom sheet is open, so the camera focal point
     // moves up and a selected pin does not sit under the sheet.
     sheetOpen: Boolean = false,
+    // HD-17: measured height of the visible sheet, when the caller owns its
+    // content and can measure it. Null keeps the documented default.
+    sheetMeasuredHeightDp: Int? = null,
     // HD-32: several pins inside the 48 dp touch box - the caller shows a
     // short selectable list instead of guessing.
     onSelectMany: (List<String>) -> Unit = {},
@@ -801,10 +821,12 @@ fun NativeMapCanvas(
         style.getSourceAs<GeoJsonSource>("bearing-guidance")?.setGeoJson(collection(lineFeatures))
     }
     var lastNorthUpSignal by remember { mutableLongStateOf(0L) }
-    // A-P3-22 / HD-17: camera padding for a VISIBLE bottom sheet. The fixed
-    // 320 dp is clamped on short screens; when no sheet is open the padding
-    // is 0 and behaviour is unchanged. A measured overlap is a follow-up.
-    val sheetPaddingDp = sheetCameraPaddingDp(sheetOpen, context.resources.configuration.screenHeightDp)
+    // A-P3-22 / HD-17: camera padding follows the visible sheet's measured
+    // overlap (clamped on short screens); when no sheet is open the padding
+    // is 0 and behaviour is unchanged.
+    val sheetPaddingDp = measuredSheetCameraPaddingDp(
+        sheetOpen, sheetMeasuredHeightDp, context.resources.configuration.screenHeightDp
+    )
     LaunchedEffect(map, sheetPaddingDp) {
         val readyMap = map ?: return@LaunchedEffect
         readyMap.setPadding(0, 0, 0, (sheetPaddingDp * context.resources.displayMetrics.density).roundToInt())
