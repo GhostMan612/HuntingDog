@@ -1,50 +1,663 @@
 {
-  "launcher_icons": {
-    "free": "app/src/free/res/mipmap-*/ic_launcher.png",
-    "pro": "app/src/pro/res/mipmap-*/ic_launcher.png",
-    "store_512": [
-      "store_listings/play_icon_free_512.png",
-      "store_listings/play_icon_pro_512.png"
-    ]
-  },
+  "schema_version": "2.0.0-draft",
   "project": "HuntingDog",
   "provenance": {
-    "groups": {
-      "launcher_icons": {
-        "license": "unrecorded \u2014 not under an open licence until confirmed",
-        "provenance": "Project-created launcher/store icons; author unrecorded."
-      },
-      "screens_and_orbs": {
-        "license": "unrecorded \u2014 not under an open licence until confirmed",
-        "provenance": "Splash/menu/backdrop art and Hound voice-orb images; author and source unrecorded."
-      },
-      "tactical_pins": {
-        "license": "unrecorded \u2014 not under an open licence until confirmed",
-        "provenance": "Tactical pin glyphs; author and source unrecorded."
+    "status": "DRAFT — HD-47 asset provenance pass, 16 Dec 2026, inventoried at main 482712fb9cbcd6e917de6f9b1969c36b30701f12. Owner confirmation outstanding; do not merge as final until Glenn answers owner_questions and chooses the final form (Q12).",
+    "note": "Per-asset record: path, type, source_author, licence, permission_basis, status (known|partial|unknown). UNKNOWN means not recorded in the repo — never invented. This object is excluded from the asset verifier's path walk (tools/verify_assets_manifest.py); every asset section below is a list of objects with a path so the verifier checks each path exists.",
+    "counts": {
+      "total_entries": 75,
+      "known": 1,
+      "partial": 7,
+      "unknown": 67,
+      "by_section": {
+        "launcher_icons": 20,
+        "store_listing_icons": 2,
+        "screens_and_orbs": 7,
+        "tactical_pins": 9,
+        "vector_drawables": 4,
+        "animations": 2,
+        "bundled_data": 7,
+        "documentation_assets": 20,
+        "vendored_source": 1,
+        "build_tooling": 3
       }
     },
-    "note": "Plan E (A-P3-32): authorship and licence of the bundled image assets were never recorded when the assets were added. Until Glenn confirms provenance per asset, treat every asset below as project-held with no open licence, and do not redistribute it outside the app. Per-asset table: docs/ASSETS_LICENSES.md. This object is excluded from the asset verifier's path walk (see tools/verify_assets_manifest.py).",
-    "status": "unrecorded"
+    "inventory_scope": "All raster/vector/animation assets, bundled data files, store icons, documentation PDFs/HTML, vendored source, and build-tooling binaries/scripts in the repo tree (502 blobs at the inventoried commit). Fonts: none in repo (no ttf/otf/woff). Sounds: none in repo (no mp3/wav/ogg). GGUF model weights: none bundled (manifests/gguf_models.json intentionally empty). Test-only copy app/src/test/resources/presets/default_pin_presets.json is not shipped and follows the bundled preset's status. Project source code (Kotlin/Python/SQL/XML resources) is covered by repo LICENSE (MIT) except vendored_source below; in-code glyphs are rasterized at runtime (MapGlyphRegistry/GlyphRasterizer) and ship no glyph/font files.",
+    "third_party_code": "Gradle/native dependencies are inventoried in manifests/third_party_dependencies.json + THIRD_PARTY_LICENSES.md + NOTICE (llama.cpp tag b8999 = commit b97ebdc98f6053604a19d861c08d8087601b96e0 per app/src/main/cpp/CMakeLists.txt, MIT). This draft adds the three declared dependencies missing from that inventory (core-splashscreen, lottie-compose, material-icons-extended); see NOTICE draft notes for the one licence not stated in repo (Q8). Live map tile providers are attributed in-app (LiveMapStyle) and in NOTICE; provider terms review is HD-08, not closed here.",
+    "owner_questions": [
+      "Q1 Launcher + store icons (22 files): who made them, with what tool/source, and under what licence may they be distributed (repo MIT, or all-rights-reserved carve-out)?",
+      "Q2 Background/splash artwork (7 bg_*.jpg): author and source per file — own work, AI-generated (which tool/terms), stock, or third-party? Permission for commercial/store distribution?",
+      "Q3 Tactical pin glyphs (9 ic_pin_*.png): author and source per file, same questions as Q2?",
+      "Q4 Vector drawables (bg_launch*, ic_splash_hound*) and Lottie animations (lottie_launch_dial*): project-created? By whom, and MIT or reserved?",
+      "Q5 Handbook PDFs (19 files in docs/handbooks/): author(s) and licence, and is redistribution in this public repo permitted? README records some metadata authors as 'Sovereign Engineering Masterbook Series' / 'Gemini' — confirm per book or as a set.",
+      "Q6 blueprints/HuntingDog_Audit.html: author and licence / redistribution basis?",
+      "Q7 Gradle wrapper (jar + gradlew scripts, Gradle 9.3.1): confirm recording Gradle's licence in NOTICE/third-party inventory (none is recorded in the repo today).",
+      "Q8 androidx.core:core-splashscreen 1.0.1 is declared in app/build.gradle.kts but absent from manifests/third_party_dependencies.json/NOTICE with no licence stated in repo: confirm its licence (expected Apache-2.0 as an AndroidX library) before this draft records it as known.",
+      "Q9 Atlas seed data: is the recorded MNDNR licence sufficient for a paid Pro edition given its 'may not be sold commercially or privately without written permission' term, or is written MNDNR permission / the DNR General Data and Software License Agreement needed? Who authored the survival_guides rows? Confirm the exact MNDNR acknowledgement wording for NOTICE/store listing.",
+      "Q10 Layer catalog seed: when tile sources/offline packs are wired, which upstream providers, and under what licences/attributions? (Today endpoints are NULL and attributions are placeholders.)",
+      "Q11 Bundled JSON data/config (activities, map styles, pin presets, routing-config): confirm these are project material under the repo MIT licence, or name any third-party source.",
+      "Q12 Final form (owner call): do confirmed project assets ship under the repo MIT licence, or under an all-rights-reserved/trademark carve-out stated in LICENSE/NOTICE? This draft does not choose.",
+      "Q13 docs/ASSETS_LICENSES.md previously listed ic_hound_voice_orb.jpg / ic_hound_voice_orb_night.jpg, which are not in the repo tree at main 482712fb: were they deleted intentionally, and should any orb artwork be re-added with provenance?"
+    ]
   },
-  "schema_version": "1.1.0",
+  "launcher_icons": [
+    {
+      "path": "app/src/free/res/mipmap-hdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-hdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-mdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-mdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xxhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xxhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xxxhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/free/res/mipmap-xxxhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-hdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-hdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-mdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-mdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xxhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xxhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xxxhdpi/ic_launcher.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/pro/res/mipmap-xxxhdpi/ic_launcher_round.png",
+      "type": "launcher-icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
+  ],
+  "store_listing_icons": [
+    {
+      "path": "store_listings/play_icon_free_512.png",
+      "type": "store-listing icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "store_listings/play_icon_pro_512.png",
+      "type": "store-listing icon (raster)",
+      "source_author": "UNKNOWN author; recorded in prior manifest as project-created",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
+  ],
   "screens_and_orbs": [
-    "app/src/main/res/drawable-nodpi/bg_splash_title.jpg",
-    "app/src/main/res/drawable-nodpi/bg_splash_title_night.jpg",
-    "app/src/main/res/drawable-nodpi/bg_loading_radar.jpg",
-    "app/src/main/res/drawable-nodpi/bg_menu_topo.jpg",
-    "app/src/main/res/drawable-nodpi/bg_fishing_bathymetry.jpg",
-    "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg",
-    "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg"
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_drone_recon.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_fishing_bathymetry.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_loading_radar.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_menu_topo.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_splash_title.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_splash_title_night.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/bg_survival_journal.jpg",
+      "type": "in-app background/splash artwork (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
   ],
   "tactical_pins": [
-    "app/src/main/res/drawable-nodpi/ic_pin_trail_cam.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_stand_blind.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_trap.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_secret_fishing.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_compass.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_camp.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_water.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_scout.png",
-    "app/src/main/res/drawable-nodpi/ic_pin_drone.png"
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_camp.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_compass.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_drone.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_scout.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_secret_fishing.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_stand_blind.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_trail_cam.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_trap.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable-nodpi/ic_pin_water.png",
+      "type": "tactical pin glyph (raster)",
+      "source_author": "UNKNOWN author and source",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
+  ],
+  "vector_drawables": [
+    {
+      "path": "app/src/main/res/drawable/bg_launch.xml",
+      "type": "vector drawable (XML)",
+      "source_author": "UNKNOWN author; in-repo file, no attribution recorded",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable/bg_launch_red.xml",
+      "type": "vector drawable (XML)",
+      "source_author": "UNKNOWN author; in-repo file, no attribution recorded",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_splash_hound.xml",
+      "type": "vector drawable (XML)",
+      "source_author": "UNKNOWN author; in-repo file, no attribution recorded",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_splash_hound_red.xml",
+      "type": "vector drawable (XML)",
+      "source_author": "UNKNOWN author; in-repo file, no attribution recorded",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
+  ],
+  "animations": [
+    {
+      "path": "app/src/main/res/raw/lottie_launch_dial.json",
+      "type": "Lottie animation (JSON)",
+      "source_author": "UNKNOWN author; in-file name only (HuntingDog launch dial), no author metadata",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    },
+    {
+      "path": "app/src/main/res/raw/lottie_launch_dial_red.json",
+      "type": "Lottie animation (JSON)",
+      "source_author": "UNKNOWN author; in-file name only (HuntingDog launch dial), no author metadata",
+      "licence": "UNKNOWN — unrecorded; not under an open licence until owner confirms",
+      "permission_basis": "UNKNOWN — no permission record in repo; do not redistribute outside the app until confirmed",
+      "status": "unknown"
+    }
+  ],
+  "bundled_data": [
+    {
+      "path": "app/src/main/assets/db/atlas_ref_seed.db",
+      "type": "bundled seed database (SQLite)",
+      "source_author": "Built by etl/build_mn_seed.py from manifests/mn_dnr_seed_manifest.json; regulation rows transcribed from official MN DNR pages (per-row source_url); survival_guides rows have no recorded author",
+      "licence": "MNDNR General Geographic Data License Agreement as recorded in manifests/mn_dnr_seed_manifest.json (non-exclusive, non-sublicensable; MNDNR acknowledgement required; data may not be sold commercially or privately without written MNDNR permission; DNR retains copyright)",
+      "permission_basis": "PARTIAL — manifest itself notes no dataset-specific licence was issued, this is the closest published DNR data licence, rows are UNVERIFIED, and commercial re-publication may need the DNR General Data and Software License Agreement. Owner/legal confirmation outstanding, esp. vs paid Pro edition.",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/db/layer_catalog_seed.db",
+      "type": "bundled seed database (SQLite)",
+      "source_author": "Built by etl/build_layer_catalog_seed.py from manifests/layer_catalog_seed_manifest.json (12 layers, 10 sources, tile endpoints intentionally NULL)",
+      "licence": "UNKNOWN for upstream sources — catalog attributions are generic placeholders (e.g. 'Aerial imagery served from an offline pack'); no upstream provider or licence recorded",
+      "permission_basis": "PARTIAL — in-repo seed only, no tiles bundled; upstream licence/attribution must be recorded before any source endpoint or offline pack is wired/distributed.",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/map/activities.json",
+      "type": "bundled data/config (JSON)",
+      "source_author": "In-repo file; no third-party attribution recorded; individual author UNKNOWN",
+      "licence": "PARTIAL — presumed project material under repo LICENSE (MIT, Copyright (c) 2026 Glenn Lee Clark IV (GhostMan612)) but that coverage is not stated for data/config files; owner to confirm",
+      "permission_basis": "PARTIAL — confirm MIT coverage or carve-out",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/map/huntingdog_night_style.json",
+      "type": "bundled data/config (JSON)",
+      "source_author": "In-repo file; no third-party attribution recorded; individual author UNKNOWN",
+      "licence": "PARTIAL — presumed project material under repo LICENSE (MIT, Copyright (c) 2026 Glenn Lee Clark IV (GhostMan612)) but that coverage is not stated for data/config files; owner to confirm",
+      "permission_basis": "PARTIAL — confirm MIT coverage or carve-out",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/map/huntingdog_offline_style.json",
+      "type": "bundled data/config (JSON)",
+      "source_author": "In-repo file; no third-party attribution recorded; individual author UNKNOWN",
+      "licence": "PARTIAL — presumed project material under repo LICENSE (MIT, Copyright (c) 2026 Glenn Lee Clark IV (GhostMan612)) but that coverage is not stated for data/config files; owner to confirm",
+      "permission_basis": "PARTIAL — confirm MIT coverage or carve-out",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/presets/default_pin_presets.json",
+      "type": "bundled data/config (JSON)",
+      "source_author": "In-repo file; no third-party attribution recorded; individual author UNKNOWN",
+      "licence": "PARTIAL — presumed project material under repo LICENSE (MIT, Copyright (c) 2026 Glenn Lee Clark IV (GhostMan612)) but that coverage is not stated for data/config files; owner to confirm",
+      "permission_basis": "PARTIAL — confirm MIT coverage or carve-out",
+      "status": "partial"
+    },
+    {
+      "path": "app/src/main/assets/routing-config.json",
+      "type": "bundled data/config (JSON)",
+      "source_author": "In-repo file; no third-party attribution recorded; individual author UNKNOWN",
+      "licence": "PARTIAL — presumed project material under repo LICENSE (MIT, Copyright (c) 2026 Glenn Lee Clark IV (GhostMan612)) but that coverage is not stated for data/config files; owner to confirm",
+      "permission_basis": "PARTIAL — confirm MIT coverage or carve-out",
+      "status": "partial"
+    }
+  ],
+  "documentation_assets": [
+    {
+      "path": "docs/handbooks/android_background_sensors_thermal_complete_masterbook_v1_1.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/android_gradle_kts_ndk_16kb_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/android_graphics_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/android_security_hardening_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/android_sensors_gnss_camerax_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/cv_ocr_drone_complete_masterbook_v1_1_4_hh6b.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/geo_maplibre_mbtiles_complete_masterbook_v1_2.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/git_github_actions_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/jetpack_compose_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/kotlin_android_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/multimedia_mediastore_ffmpeg_whisper_complete_masterbook_6_g07d.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/offline_backup_restore_encrypted_portability_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/offline_mesh_p2p_sync_crdts_complete_masterbook_v1_1_2_zxva.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/on_device_ai_local_llms_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/oss_licensing_compliance_sbom_complete_masterbook_v1_1.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/play_billing_release_complete_masterbook_v1_1.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/sql_sqlite_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/testing_qa_complete_masterbook.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "docs/handbooks/transit_gtfs_multimodal_routing_complete_masterbook_8_pg2x.pdf",
+      "type": "reference handbook (PDF, not shipped in APK)",
+      "source_author": "UNKNOWN author/licence; docs/handbooks/README.md records the set as handed over by Glenn (4-8 Dec 2026); some PDF metadata authors recorded there as 'Sovereign Engineering Masterbook Series' or 'Gemini'",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — redistribution basis for a public repo unrecorded; owner to confirm",
+      "status": "unknown"
+    },
+    {
+      "path": "blueprints/HuntingDog_Audit.html",
+      "type": "audit blueprint (HTML, not shipped in APK)",
+      "source_author": "UNKNOWN author",
+      "licence": "UNKNOWN — no licence recorded in repo",
+      "permission_basis": "UNKNOWN — owner to confirm",
+      "status": "unknown"
+    }
+  ],
+  "vendored_source": [
+    {
+      "path": "app/src/main/java/com/huntingdog/core/track/GpxLogger.kt",
+      "type": "vendored/adapted source code",
+      "source_author": "Mikhail Angelov; adapted from mikhail-angelov/2maps-and master 9359cd29025359c3561d22106586df100e2fe4c8 (full provenance in file header)",
+      "licence": "MIT License, Copyright (c) 2025-2026 Mikhail Angelov (full notice in file header and NOTICE)",
+      "permission_basis": "MIT licence terms; notice preserved",
+      "status": "known"
+    }
+  ],
+  "build_tooling": [
+    {
+      "path": "gradle/wrapper/gradle-wrapper.jar",
+      "type": "build tooling (Gradle wrapper)",
+      "source_author": "Gradle wrapper for distribution gradle-9.3.1-bin.zip (gradle/wrapper/gradle-wrapper.properties, sha256 pinned there)",
+      "licence": "UNKNOWN in repo — no Gradle licence recorded in repo metadata",
+      "permission_basis": "UNKNOWN in repo — owner to confirm recording Gradle's licence",
+      "status": "unknown"
+    },
+    {
+      "path": "gradlew",
+      "type": "build tooling (Gradle wrapper)",
+      "source_author": "Gradle wrapper for distribution gradle-9.3.1-bin.zip (gradle/wrapper/gradle-wrapper.properties, sha256 pinned there)",
+      "licence": "UNKNOWN in repo — no Gradle licence recorded in repo metadata",
+      "permission_basis": "UNKNOWN in repo — owner to confirm recording Gradle's licence",
+      "status": "unknown"
+    },
+    {
+      "path": "gradlew.bat",
+      "type": "build tooling (Gradle wrapper)",
+      "source_author": "Gradle wrapper for distribution gradle-9.3.1-bin.zip (gradle/wrapper/gradle-wrapper.properties, sha256 pinned there)",
+      "licence": "UNKNOWN in repo — no Gradle licence recorded in repo metadata",
+      "permission_basis": "UNKNOWN in repo — owner to confirm recording Gradle's licence",
+      "status": "unknown"
+    }
   ]
 }

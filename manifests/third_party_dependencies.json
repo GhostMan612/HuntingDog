@@ -44,7 +44,7 @@
       "group": "androidx.compose",
       "license": "Apache License 2.0",
       "name": "compose-bom",
-      "notes": "Bill of materials pinning the Compose libraries (androidx.compose.ui:ui, material3, material-icons-core, ui-tooling, ui-test-junit4, ui-test-manifest), which resolve through this BOM without their own version pins in app/build.gradle.kts. Those libraries are covered by this entry; their individual resolved versions are whatever BOM 2026.11.01 pins, and are not restated here.",
+      "notes": "Bill of materials pinning the Compose libraries (androidx.compose.ui:ui, material3, material-icons-core, material-icons-extended, ui-tooling, ui-test-junit4, ui-test-manifest), which resolve through this BOM without their own version pins in app/build.gradle.kts. Those libraries are covered by this entry; their individual resolved versions are whatever BOM 2026.11.01 pins, and are not restated here.",
       "spdx": "Apache-2.0",
       "type": "library",
       "version": "2026.11.01"
@@ -257,9 +257,27 @@
       "spdx": "MIT",
       "type": "native",
       "version": "b8999"
+    },
+    {
+      "group": "androidx.core",
+      "license": "UNKNOWN — not recorded in repo; owner confirmation outstanding (HD-47 Q8)",
+      "name": "core-splashscreen",
+      "notes": "Declared in app/build.gradle.kts (P6 layer 2 splash screen) but missing from the prior inventory; no licence stated in repo metadata, so none is asserted here. Confirm (expected Apache-2.0 as an AndroidX library) and update licence/spdx before treating as cleared.",
+      "spdx": "LicenseRef-UNKNOWN",
+      "type": "library",
+      "version": "1.0.1"
+    },
+    {
+      "group": "com.airbnb.android",
+      "license": "Apache License 2.0",
+      "name": "lottie-compose",
+      "notes": "Declared in app/build.gradle.kts (P6 layer 3 launch animation); licence recorded there as Apache-2.0. Added HD-47: shipped without an inventory record.",
+      "spdx": "Apache-2.0",
+      "type": "library",
+      "version": "6.7.1"
     }
   ],
-  "notes": "Plan E (A-P2-17): the pinned inventory behind THIRD_PARTY_LICENSES.md, NOTICE, and the generated CycloneDX SBOM (tools/generate_sbom.py). Every dependency declared in build.gradle.kts / app/build.gradle.kts (and the llama.cpp tag in app/src/main/cpp/CMakeLists.txt) must appear here with its licence; tools/generate_sbom.py --check fails when one does not. NOTE (T4-F2, 8 Dec 2026): the CI step that runs --check is not yet wired into .github/workflows/ci.yml — that wiring is a workflow change, not part of this inventory. Versions are pinned exactly \u2014 no dynamic ranges.",
+  "notes": "Plan E (A-P2-17): the pinned inventory behind THIRD_PARTY_LICENSES.md, NOTICE, and the generated CycloneDX SBOM (tools/generate_sbom.py). Every dependency declared in build.gradle.kts / app/build.gradle.kts (and the llama.cpp tag in app/src/main/cpp/CMakeLists.txt) must appear here with its licence; tools/generate_sbom.py --check fails when one does not. NOTE (T4-F2, 8 Dec 2026): the CI step that runs --check is not yet wired into .github/workflows/ci.yml — that wiring is a workflow change, not part of this inventory. Versions are pinned exactly — no dynamic ranges. HD-47 draft (16 Dec 2026): added core-splashscreen (licence UNKNOWN in repo, Q8), lottie-compose, and material-icons-extended (via BOM), which were declared in app/build.gradle.kts but missing here; llama.cpp entry should be read with the CMakeLists commit pin b97ebdc98f6053604a19d861c08d8087601b96e0 for tag b8999.",
   "project": "HuntingDog",
   "schema_version": "1.0.0"
 }

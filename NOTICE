@@ -1,5 +1,10 @@
 HuntingDog — Third-Party Notices
 
+DRAFT (HD-47, 16 Dec 2026): asset provenance owner confirmation is
+outstanding — see manifests/assets_manifest.json provenance.owner_questions.
+Entries marked UNKNOWN below are not recorded in the repo and must not be
+treated as cleared for distribution until Glenn confirms them.
+
 This file lists the third-party software HuntingDog is built with and ships.
 The full inventory, with pinned versions, is THIRD_PARTY_LICENSES.md; the
 machine-readable record is manifests/third_party_dependencies.json, from
@@ -17,7 +22,7 @@ Apache License 2.0
   Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
   Applies to: Android Gradle Plugin 9.1.1; Kotlin Gradle plugins 2.2.10;
   Kotlin Symbol Processing 2.3.9; Compose BOM 2026.11.01 and the Compose
-  libraries it pins (ui, material3, material-icons-core, ui-tooling,
+  libraries it pins (ui, material3, material-icons-core, material-icons-extended, ui-tooling,
   ui-test-junit4, ui-test-manifest); androidx.core:core-ktx 1.15.0;
   androidx.activity:activity-compose 1.10.1;
   androidx.lifecycle:lifecycle-runtime-compose 2.9.0;
@@ -31,7 +36,14 @@ Apache License 2.0
   androidx.camera:camera-camera2 1.3.4; androidx.camera:camera-lifecycle
   1.3.4; androidx.camera:camera-view 1.3.4; com.google.zxing:core 3.5.3;
   org.xerial:sqlite-jdbc 3.46.1.0; androidx.test:runner 1.6.2;
-  androidx.test.ext:junit 1.2.1.
+  androidx.test.ext:junit 1.2.1; com.airbnb.android:lottie-compose 6.7.1
+  (Apache-2.0 as recorded in app/build.gradle.kts).
+
+Licence not recorded in repo (UNKNOWN — owner confirmation, HD-47 Q8)
+  Applies to: androidx.core:core-splashscreen 1.0.1, declared in
+  app/build.gradle.kts but absent from the prior inventory with no licence
+  stated in repo metadata. Do not treat as cleared until confirmed and
+  recorded in manifests/third_party_dependencies.json.
 
 BSD 2-Clause License
   Copyright (c) the MapLibre contributors. All rights reserved.
@@ -61,7 +73,9 @@ MIT License
   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-  Applies to: llama.cpp, tag b8999 (native, fetched at build time).
+  Applies to: llama.cpp, tag b8999 = commit
+  b97ebdc98f6053604a19d861c08d8087601b96e0 (native, fetched at build time;
+  pin recorded in app/src/main/cpp/CMakeLists.txt).
   Applies to: app/src/main/java/com/huntingdog/core/track/GpxLogger.kt
   (vendored source from mikhail-angelov/2maps-and, master 9359cd2;
   Copyright (c) 2025-2026 Mikhail Angelov).
@@ -77,7 +91,36 @@ Android Software Development Kit License Agreement
   Applies to: com.android.billingclient:billing-ktx 7.1.1
   (Free flavor only — WO-014 trial + Free-to-Pro upgrade).
 
-Bundled image assets and Minnesota DNR seed data are NOT covered by the
-licences above. Image provenance is unrecorded (docs/ASSETS_LICENSES.md);
-seed data is under the MNDNR General Geographic Data License Agreement
-(manifests/mn_dnr_seed_manifest.json).
+Map data attribution (live tiles, attributed in-app by LiveMapStyle)
+  Street: (c) OpenStreetMap contributors. Topo: (c) OpenTopoMap
+  contributors. Satellite: Esri, Maxar, Earthstar Geographics.
+  Provider terms/URL/cache review before distribution is HD-08 and is
+  NOT closed by this NOTICE.
+
+Minnesota DNR seed data
+  Bundled atlas seed data (app/src/main/assets/db/atlas_ref_seed.db, built
+  from manifests/mn_dnr_seed_manifest.json) is recorded under the MNDNR
+  General Geographic Data License Agreement: Minnesota DNR is acknowledged
+  as having contributed data to this product; DNR retains copyright; the
+  licence is non-exclusive and non-sublicensable and the data may not be
+  sold commercially or privately without written MNDNR permission. The
+  seed manifest notes no dataset-specific licence was issued and rows are
+  UNVERIFIED — owner/legal confirmation outstanding (HD-47 Q9), in
+  particular for any paid edition.
+
+Design inspiration, no code used
+  MapGlyphRegistry.kt records that its glyph-per-layer pattern was
+  inspired by Meshtastic's WaypointLayers (GPL-3.0, ideas-only — none of
+  its code was used) and was reimplemented from scratch for HuntingDog.
+
+Bundled assets with UNKNOWN provenance (not covered by licences above)
+  Launcher/store icons, background/splash artwork, tactical pin glyphs,
+  vector drawables, Lottie animations, handbook PDFs, the audit blueprint,
+  and the Gradle wrapper files have no author/licence/permission record in
+  the repo. Per-asset status and the owner-confirmation questions are in
+  manifests/assets_manifest.json (provenance.owner_questions) and
+  docs/ASSETS_LICENSES.md. No open licence is claimed for them and they
+  must not be redistributed outside the app/repo until Glenn confirms
+  provenance and the final form (MIT vs all-rights-reserved carve-out).
+  Fonts and sounds: none are bundled in the repo. GGUF model weights:
+  none bundled (manifests/gguf_models.json is intentionally empty).
