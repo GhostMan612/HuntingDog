@@ -180,68 +180,6 @@ internal class BleReassemblyBuffer(
     }
 }
 
-/** Chunks held while a source address has no advertised-key mapping yet. */
-internal const val PENDING_BLE_MAX_CHUNKS = 64
-internal const val PENDING_BLE_TTL_NANOS = 5_000_000_000L
-
-/**
- * Bounded holding area for BLE chunks whose source address the scan has not
- * mapped to an advertised peer key yet (field audit HD-48). The GATT server
- * has already acknowledged the write when the app sees it, so dropping it
- * silently loses the whole packet; the mapping usually arrives moments
- * later. Oldest chunks are discarded past [maxChunks], and everything expires
- * after [ttlNanos] - the spoofing gate still decides what may be reassembled.
- */
-internal class PendingBleChunks(
-    private val maxChunks: Int = PENDING_BLE_MAX_CHUNKS,
-    private val ttlNanos: Long = PENDING_BLE_TTL_NANOS
-) {
-    private class Held(val value: ByteArray, val atNanos: Long)
-
-    private val byAddress = mutableMapOf<String, MutableList<Held>>()
-
-    /** Chunks dropped by the cap or the TTL; surfaced as telemetry. */
-    var discardedCount: Int = 0
-        private set
-
-    @Synchronized
-    fun hold(address: String, value: ByteArray, nowNanos: Long) {
-        dropStale(nowNanos)
-        val queue = byAddress.getOrPut(address) { mutableListOf() }
-        queue += Held(value.copyOf(), nowNanos)
-        while (total() > maxChunks) {
-            val oldest = byAddress.entries.firstOrNull { it.value.isNotEmpty() } ?: break
-            oldest.value.removeAt(0)
-            if (oldest.value.isEmpty()) byAddress.remove(oldest.key)
-            discardedCount++
-        }
-    }
-
-    /** Removes and returns the held chunks for [address], oldest first. */
-    @Synchronized
-    fun take(address: String, nowNanos: Long): List<ByteArray> {
-        dropStale(nowNanos)
-        return byAddress.remove(address)?.map { it.value }.orEmpty()
-    }
-
-    @Synchronized
-    fun size(nowNanos: Long): Int {
-        dropStale(nowNanos)
-        return total()
-    }
-
-    private fun total(): Int = byAddress.values.sumOf { it.size }
-
-    private fun dropStale(nowNanos: Long) {
-        for (queue in byAddress.values) {
-            val before = queue.size
-            queue.removeAll { nowNanos - it.atNanos > ttlNanos }
-            discardedCount += before - queue.size
-        }
-        byAddress.entries.removeAll { it.value.isEmpty() }
-    }
-}
-
 internal fun chunkBlePacket(bytes: ByteArray, mtu: Int): List<ByteArray> {
     val payloadSize = (mtu - 3 - 4).coerceIn(16, 244)
     val chunks = mutableListOf<ByteArray>()
@@ -492,7 +430,6 @@ class AndroidMeshTransport(
     private var gattClientDisconnected: CompletableDeferred<Unit>? = null
     private val bleConnectMutex = Mutex()
     private val bleAddressByAdvertisedKey = mutableMapOf<String, String>()
-    private val pendingBleChunks = PendingBleChunks()
     private val bleReassemblyBuffer = BleReassemblyBuffer()
 
     fun setForeground(active: Boolean) {
@@ -703,7 +640,6 @@ class AndroidMeshTransport(
                         bleAddressByAdvertisedKey[key] = address
                         if (advertised.isNotBlank()) bleAddressByAdvertisedKey[advertised] = address
                     }
-                    flushPendingBleChunks(address)
                     upsertDiscovered(
                         DiscoveredMeshPeer(
                             key = key,
@@ -1008,18 +944,11 @@ class AndroidMeshTransport(
         // NOT changed here — they need a two-device re-run.
         val reassemblyKey = synchronized(this@AndroidMeshTransport) {
             resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
-        }
-        if (reassemblyKey == null) {
-            // The write is already acknowledged: hold it briefly instead of
-            // losing the packet. The scan result that maps the address flushes it.
-            pendingBleChunks.hold(address, value, SystemClock.elapsedRealtimeNanos())
+        } ?: run {
+            messageMutable.value =
+                "BLE chunk dropped: the writing device has no known advertised peer key."
             return
         }
-        feedBleChunk(reassemblyKey, value)
-    }
-
-    /** Reassembles one chunk whose advertised-key mapping is known. */
-    private fun feedBleChunk(reassemblyKey: String, value: ByteArray) {
         val sequence = ((value[0].toInt() and 0xFF) shl 8) or (value[1].toInt() and 0xFF)
         val total = ((value[2].toInt() and 0xFF) shl 8) or (value[3].toInt() and 0xFF)
         // A-P3-12: a full buffer refused a new sender with a bare null — no
@@ -1047,15 +976,6 @@ class AndroidMeshTransport(
                 messageMutable.value =
                     "BLE packet assembled but could not be encoded: ${failure.message?.take(120) ?: "unknown error"}"
             }
-    }
-
-    private fun flushPendingBleChunks(address: String) {
-        val pending = pendingBleChunks.take(address, SystemClock.elapsedRealtimeNanos())
-        if (pending.isEmpty()) return
-        val key = synchronized(this) {
-            resolveReassemblyKey(address, bleAddressByAdvertisedKey.toMap())
-        } ?: return
-        pending.forEach { feedBleChunk(key, it) }
     }
 
     private suspend fun sendBle(peerId: String, bytes: ByteArray): Result<Unit> =
