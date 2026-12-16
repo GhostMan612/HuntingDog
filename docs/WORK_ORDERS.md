@@ -175,3 +175,11 @@ authorization chain, while WO-008 onward still await a final audit/sign-off (WO-
 sign-off recommendation was withdrawn after the adversarial audit). No work order exists yet for
 the remaining decision-gated items (Play signing/AAB, CRDT sync scope, trial persistence on Pro,
 smaller-tier GGUF rejection, T4-F10 alignment, D-3 stray `.gguf` sweep).
+
+## WO-015: Field Product Audit Remediation (HD-01 through HD-48)
+
+- **Authorization**: user-directed implementation of `blueprints/HuntingDog_Audit.html` (field product audit pinned to `ec6b6c4`).
+- **Scope**: all 48 findings (5 P0, 25 P1, 18 P2), organized as the blueprint's four delivery work orders. Work ran in parallel agent rounds on disjoint file sets with an adversarial review after each batch; every review finding was either fixed or recorded with its open gap.
+- **Boundaries preserved**: app lock never opens the vault while locked (the recorder persists through an app-installed store only), no `MANAGE_EXTERNAL_STORAGE`, no FGS permissions added, no cleartext, `SECRET_GUARD_SQL` and the asset verifier untouched.
+- **Result (pending sign-off)**: implemented on `field-audit-remediation` (PR #115). Free JVM suite 1,735+ tests with only the three pre-existing Windows-host `SharedGgufMigrationTest` path failures (green on Linux CI); Python tools suite green; the BLU B160 passed the full Free and Pro vault gates including the recorder durability test and a real process-restart proof. The 2026-12-15 two-device interop run is recorded in `docs/receipts/MESH_INTEROP_MOTO_BLU_2026-12-15.md`: QR pass both devices, Wi-Fi Direct Moto->BLU pass, BLE receive was root-caused (advertised-key gate vs connection address) and re-verified pass, Wi-Fi Direct BLU->Moto still fails group formation on this bench.
+- **Known remaining**: device-only partials recorded in the PR (HD-07 measured height, HD-26 synthetic renders, HD-33 profiling, HD-28 undo is not a merge, HD-34 OEM scrims/splash, HD-48 full radio matrix).
