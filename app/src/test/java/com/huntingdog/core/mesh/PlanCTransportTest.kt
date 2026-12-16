@@ -175,4 +175,11 @@ class PlanCTransportTest {
             return bytes[index++].toInt() and 0xFF
         }
     }
-}
+    // HD-48: the advertised-key binding is preferred, but a connection address
+    // that never appears in the scan map must still reassemble (it was acked).
+    @Test fun reassemblyKeyFallsBackToTheConnectionAddress() {
+        val map = mapOf("aabbccddeeff" to "AA:BB:CC:DD:EE:FF")
+        assertEquals("aabbccddeeff", reassemblyKeyFor("AA:BB:CC:DD:EE:FF", map))
+        assertEquals("11:22:33:44:55:66", reassemblyKeyFor("11:22:33:44:55:66", map))
+        assertEquals("AA:BB:CC:DD:EE:FF", reassemblyKeyFor("AA:BB:CC:DD:EE:FF", emptyMap()))
+    }}
