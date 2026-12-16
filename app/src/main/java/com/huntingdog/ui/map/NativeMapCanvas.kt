@@ -300,6 +300,10 @@ internal class BoundedLruCache<K, V>(private val maxEntries: Int) {
  * mode never paints blue, white or yellow: the puck, heading, stroke and
  * guidance line all stay in the red family, and the guidance line is
  * dashed so it is still distinguishable from the heading spoke by shape.
+ * Night values are also capped at green/blue <= 0.55 (the #122 dialog
+ * leak class): pale salmon such as #FFB4AB is red-dominant on paper but
+ * still puts real green/blue light into night-vision mode. #E87F72 is
+ * the capped step, ~7.2:1 on the night basemap.
  */
 internal data class MapOverlayColors(
     val puck: String,
@@ -315,7 +319,7 @@ internal fun mapOverlayColors(night: Boolean): MapOverlayColors = if (night) {
         puck = "#FF3B30",
         puckStroke = "#2A0000",
         heading = "#FF8A80",
-        guidance = "#FFB4AB",
+        guidance = "#E87F72",
         accuracy = "#FF3B30",
         guidanceDashed = true
     )
@@ -618,7 +622,7 @@ fun NativeMapCanvas(
                 circleColor(if (night) "#FF3B30" else "#5EC278"), circleRadius(5f)))
             style.addLayer(CircleLayer("tactical-pins", "vault-pins").withProperties(
                 circleColor(Expression.get("color")), circleRadius(Expression.get("radius")),
-                circleStrokeColor(if (night) "#FFB4AB" else "#FFFFFF"), circleStrokeWidth(1.5f)))
+                circleStrokeColor(if (night) "#E87F72" else "#FFFFFF"), circleStrokeWidth(1.5f)))
             style.addLayer(LineLayer("recon-path-line", "recon-path").withProperties(
                 lineColor(if (night) "#FF3B30" else "#FF9800"), lineWidth(3f)))
             // One SymbolLayer per glyph, in deterministic code-point order,

@@ -238,12 +238,15 @@ fun TacticalCompassTape(
 /**
  * HD-34: red-light mode keeps the tape inside the red family. Day colors
  * are unchanged. The marker shape (see [TapeMarkerKind]) still carries the
- * state when every hue is red.
+ * state when every hue is red. Night values are capped at green/blue
+ * <= 0.55: the trap marker's old #FFB4AB leaked green/blue light (the
+ * #122 dialog leak class); #E87F72 stays distinct from the secret-spot,
+ * stand and default reds at ~7.2:1 on the red-light dial paper.
  */
 internal fun tapeMarkerColor(type: PinType, night: Boolean): Color = if (night) {
     when (type) {
         PinType.SECRET_FISHING_SPOT -> Color(0xFFFF8A80)
-        PinType.TRAP -> Color(0xFFFFB4AB)
+        PinType.TRAP -> Color(0xFFE87F72)
         PinType.STAND_BLIND -> Color(0xFFFF6B63)
         else -> Color(0xFFFF3B30)
     }
