@@ -58,14 +58,16 @@ data class GlyphSymbolLayerSpec(
 /**
  * The separate label layer for a glyph layer: labels are their own layer,
  * not part of the symbol layer, so text styling (font, halo, offset) is
- * independent of the icon. White text, black halo, offset below the icon.
- * Specced here; wiring the label layer into the canvas is follow-up (it
- * needs a UX call on label density — a title on every pin is clutter).
+ * independent of the icon. White text by day, capped red text in
+ * red-light mode (never white at night), black halo, offset below the
+ * icon. Specced here; wiring the label layer into the canvas is
+ * follow-up (it needs a UX call on label density — a title on every pin
+ * is clutter).
  */
 data class GlyphLabelLayerSpec(
     val layerId: String,
     val sourceId: String,
-    /** "#RRGGBB" — white text. */
+    /** "#RRGGBB" — white text by day, capped red in red-light mode. */
     val textColorHex: String,
     /** "#RRGGBB" — black halo so the label reads over any basemap. */
     val haloColorHex: String,
@@ -198,6 +200,8 @@ object MapGlyphRegistry {
 object GlyphLayerPlan {
 
     const val LABEL_TEXT_COLOR_HEX = "#FFFFFF"
+    /** Red-light label text: green/blue capped <= 0.55, ~7.2:1 on the night basemap. */
+    const val LABEL_TEXT_COLOR_NIGHT_HEX = "#E87F72"
     const val LABEL_HALO_COLOR_HEX = "#000000"
     const val LABEL_HALO_WIDTH = 1.5f
     const val LABEL_TEXT_OFFSET_Y_EM = 1.2f
@@ -227,12 +231,12 @@ object GlyphLayerPlan {
     }
 
     /** The separate label-layer spec for [layer] (see [GlyphLabelLayerSpec]). */
-    fun labelSpecFor(layer: MapGlyphLayer): GlyphLabelLayerSpec {
+    fun labelSpecFor(layer: MapGlyphLayer, night: Boolean = false): GlyphLabelLayerSpec {
         require(layer.rendersGlyphs) { "Layer ${layer.name} renders no glyphs" }
         return GlyphLabelLayerSpec(
             layerId = MapGlyphRegistry.labelLayerIdFor(layer),
             sourceId = layer.sourceId,
-            textColorHex = LABEL_TEXT_COLOR_HEX,
+            textColorHex = if (night) LABEL_TEXT_COLOR_NIGHT_HEX else LABEL_TEXT_COLOR_HEX,
             haloColorHex = LABEL_HALO_COLOR_HEX,
             haloWidth = LABEL_HALO_WIDTH,
             textOffsetYEm = LABEL_TEXT_OFFSET_Y_EM

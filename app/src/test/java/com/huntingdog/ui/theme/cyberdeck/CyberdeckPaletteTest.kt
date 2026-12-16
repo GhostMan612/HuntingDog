@@ -71,6 +71,24 @@ class CyberdeckPaletteTest {
         return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
 
+    // Ratchet (post-#122): every RedLight field is capped at green/blue
+    // <= 0.55, so no dial/banner/HUD token can leak bright-neutral light
+    // into night-vision mode the way pale salmon #FFB4AB did.
+    @Test fun redLightPaletteChannelsAreCapped() {
+        val p = CyberdeckPalettes.RedLight
+        val fields = listOf(
+            p.brass, p.brassDeep, p.brassBright, p.paper, p.paperDark, p.ink,
+            p.gunmetal, p.gunmetalLight, p.surface, p.onSurface, p.phosphor,
+            p.red, p.raisedContent
+        )
+        for (argb in fields) {
+            val g = ((argb shr 8) and 0xFF).toInt()
+            val b = (argb and 0xFF).toInt()
+            assertTrue("green $g must be capped <= 0.55", g <= 140)
+            assertTrue("blue $b must be capped <= 0.55", b <= 140)
+        }
+    }
+
     @Test fun pressScaleShrinksTwoToThreePercent() {
         assertTrue(CYBERDECK_PRESS_SCALE in 0.95f..0.99f)
         assertTrue(CYBERDECK_PRESS_SCALE < 1f)

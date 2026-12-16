@@ -47,6 +47,9 @@ fun DialTape(
     val density = LocalDensity.current
     val chamferPx = with(density) { CyberdeckShapes.DIAL_CHAMFER.toPx() }
     val glareAlpha = if (palette == CyberdeckPalettes.RedLight) 0.04f else 0.10f
+    // Glass glare is white by day; in red-light mode it takes the palette
+    // ink so the dial never emits white light, even at glare alpha.
+    val glareColor = if (palette == CyberdeckPalettes.RedLight) Color(palette.ink) else Color.White
     // Deterministic paper grain in unit space; drawn once per size, not per heading.
     val grain = remember {
         val random = Random(0xD1A1)
@@ -120,8 +123,8 @@ fun DialTape(
                     glarePath,
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = glareAlpha),
-                            Color.White.copy(alpha = 0f)
+                            glareColor.copy(alpha = glareAlpha),
+                            glareColor.copy(alpha = 0f)
                         ),
                         start = Offset(0f, 0f),
                         end = Offset(size.width * 0.7f, size.height)
