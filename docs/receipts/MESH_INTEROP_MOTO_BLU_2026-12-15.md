@@ -51,3 +51,18 @@
 - Radio environment is whatever RF surrounds the bench at capture time; range/interference are not characterized.
 - BLE peripheral capability flags are recorded per device above; a direction that the chipset cannot support is reported as FAILED with the exact error, not retried into a pass.
 - Wi-Fi Direct group-owner negotiation is platform-decided; the sender resolves the group-owner path via ARP when it becomes group owner.
+
+## Addendum: BLE receive fixed and re-verified (same day)
+
+The BLE receive failure above was root-caused: the advertised-key reassembly gate
+(dropped every acknowledged GATT write because the connection address differs from
+the advertising address on real hardware). Fix: prefer the advertised-key binding,
+fall back to the connection address (`reassemblyKeyFor`). Re-run of one BLE
+direction (Moto -> BLU) on the fixed build:
+
+| Mode | Sender -> Receiver | Discovered | Send | Received | Packet match | Secret absent |
+| --- | --- | --- | --- | --- | --- | --- |
+| BLE | ZT4222BMWN -> 7040016025040287 | fcd8a667f4c7 | OK | OK | OK | OK |
+
+Wi-Fi Direct BLU -> Moto still failed group formation ("group was not formed"),
+unchanged from the run above - platform/RF, recorded verbatim.
