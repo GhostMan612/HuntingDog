@@ -502,17 +502,25 @@ private fun VaultImportPlan.accepts(
 }
 
 /**
- * What an applied import changed, so it can be undone: the local copies of
- * every record the import overwrote, and the ids it added. The payload is
- * vault content, so it is only ever held in memory or sealed by
- * [VaultImportUndoJournal] under the vault key - never written in clear.
- * Added pins are removed by tombstoning, like a user delete.
+ * What an applied import changed, so it can be undone per record (HD-28):
+ * the local copies of every record the import overwrote ([replacedLocal]),
+ * the ids it added, and the records as the import wrote them ([imported]).
+ * Comparing the live vault against [imported] at undo time is what lets the
+ * undo touch only what the import touched: a record edited since the import
+ * no longer matches [imported], so it is kept as-is instead of being
+ * overwritten or removed, and records the import never touched are never
+ * part of the undo at all. [imported] is null only in undo records sealed
+ * by an older app version; without it an interim edit cannot be told apart
+ * from the imported copy, so undo keeps every touched record and says so.
+ * The payload is vault content, so it is only ever held in memory or sealed
+ * by [VaultImportUndoJournal] under the vault key - never written in clear.
  */
 internal data class VaultImportRollback(
     val replacedLocal: VaultTransferPayload,
     val addedPinIds: List<String>,
     val addedTrackIds: List<String>,
-    val addedJournalIds: List<String>
+    val addedJournalIds: List<String>,
+    val imported: VaultTransferPayload? = null
 ) {
     val isEmpty: Boolean
         get() = replacedLocal.pins.isEmpty() && replacedLocal.tracks.isEmpty() &&
@@ -535,6 +543,35 @@ internal fun VaultImportPlan.rollbackFor(
     val pinsById = localPins.associateBy { it.id }
     val tracksById = localTracks.associateBy { it.id }
     val journalById = localJournal.associateBy { it.id }
+    // HD-28: the records as the import will write them, so undo can tell an
+    // untouched imported record from one edited since. Two repository rules
+    // are baked in here so the comparison at undo time is exact: an archive
+    // pin without a zone keeps the destination zone (HD-11) and a secret
+    // spot is stored private; a journal pin reference is detached when the
+    // pin is not reachable after the import.
+    val selected = importPayload(payload, resolution, restorePersona = false, replace = replace)
+    val reachablePinIds = localPins.filter { !it.deletedFlag }.mapTo(mutableSetOf()) { it.id }
+    selected.pins.mapTo(reachablePinIds) { it.id }
+    val imported = selected.copy(
+        pins = selected.pins.map { pin ->
+            pin.copy(
+                geofence = pin.geofence ?: pinsById[pin.id]?.toTransferPin()?.geofence,
+                visibility = if (pin.type == PinType.SECRET_FISHING_SPOT.name) {
+                    PinVisibility.PRIVATE_VAULT.name
+                } else {
+                    pin.visibility
+                }
+            )
+        },
+        journal = selected.journal.map { entry ->
+            if (entry.pinId != null && entry.pinId !in reachablePinIds) {
+                entry.copy(pinId = null)
+            } else {
+                entry
+            }
+        },
+        persona = null
+    )
     return VaultImportRollback(
         replacedLocal = VaultTransferPayload(
             formatVersion = VaultTransferCodec.FORMAT_VERSION,
@@ -553,7 +590,119 @@ internal fun VaultImportPlan.rollbackFor(
         ),
         addedPinIds = payload.pins.distinctBy { it.id }.filter { pinStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
         addedTrackIds = payload.tracks.distinctBy { it.id }.filter { trackStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
-        addedJournalIds = payload.journal.distinctBy { it.id }.filter { journalStatus[it.id] == VaultImportStatus.ADD }.map { it.id }
+        addedJournalIds = payload.journal.distinctBy { it.id }.filter { journalStatus[it.id] == VaultImportStatus.ADD }.map { it.id },
+        imported = imported
+    )
+}
+
+/**
+ * HD-28: what undoing the last import would do against the live vault, one
+ * record at a time. [restore] holds the pre-import copies to write back and
+ * the remove lists hold added records to delete; [keptEditedCount] counts
+ * records the import touched that have changed since (edited, deleted, or
+ * sealed without an imported snapshot by an older app) and are therefore
+ * kept exactly as they are. Records the import never touched appear in none
+ * of these lists, so interim edits to them always survive the undo.
+ */
+internal data class VaultImportUndoPlan(
+    val restore: VaultTransferPayload,
+    val removePinIds: List<String>,
+    val removeTrackIds: List<String>,
+    val removeJournalIds: List<String>,
+    val keptEditedCount: Int
+) {
+    val restoredCount: Int
+        get() = restore.pins.size + restore.tracks.size + restore.journal.size
+    val removedCount: Int
+        get() = removePinIds.size + removeTrackIds.size + removeJournalIds.size
+}
+
+/**
+ * HD-28: plan a per-record undo. A replaced record is restored only while
+ * the live copy still matches what the import wrote; an added record is
+ * removed only on the same condition. Anything else - an interim edit, a
+ * delete/tombstone since the import, a missing row, or a legacy undo record
+ * with no imported snapshot - is kept and counted, never silently
+ * overwritten. A record already back at its pre-import copy (or an added
+ * record already gone) is a no-op, so retrying a partway-failed undo is
+ * safe. Restoring a pin whose pre-import copy had no zone still keeps the
+ * current zone: clearing a zone stays a local editor action (HD-11).
+ */
+internal fun VaultImportRollback.undoPlan(
+    currentPins: List<VaultPin>,
+    currentTracks: List<BreadcrumbTrack>,
+    currentJournal: List<JournalEntry>
+): VaultImportUndoPlan {
+    var keptEdited = 0
+    val currentPinsById = currentPins.associateBy { it.id }
+    val currentTracksById = currentTracks.associateBy { it.id }
+    val currentJournalById = currentJournal.associateBy { it.id }
+    val importedPinsById = imported?.pins?.associateBy { it.id } ?: emptyMap()
+    val importedTracksById = imported?.tracks?.associateBy { it.id } ?: emptyMap()
+    val importedJournalById = imported?.journal?.associateBy { it.id } ?: emptyMap()
+
+    val restorePins = replacedLocal.pins.filter { preImport ->
+        val current = currentPinsById[preImport.id]
+        when {
+            current == null || current.deletedFlag -> { keptEdited++; false }
+            current.toTransferPin() == preImport -> false
+            current.toTransferPin() == importedPinsById[preImport.id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    val restoreTracks = replacedLocal.tracks.filter { preImport ->
+        val current = currentTracksById[preImport.id]
+        when {
+            current == null -> { keptEdited++; false }
+            current.toTransferTrack() == preImport -> false
+            current.toTransferTrack() == importedTracksById[preImport.id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    val restoreJournal = replacedLocal.journal.filter { preImport ->
+        val current = currentJournalById[preImport.id]
+        when {
+            current == null -> { keptEdited++; false }
+            current.toTransferJournal() == preImport -> false
+            current.toTransferJournal() == importedJournalById[preImport.id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    val removePinIds = addedPinIds.filter { id ->
+        val current = currentPinsById[id]
+        when {
+            current == null -> false
+            !current.deletedFlag && current.toTransferPin() == importedPinsById[id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    val removeTrackIds = addedTrackIds.filter { id ->
+        val current = currentTracksById[id]
+        when {
+            current == null -> false
+            current.toTransferTrack() == importedTracksById[id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    val removeJournalIds = addedJournalIds.filter { id ->
+        val current = currentJournalById[id]
+        when {
+            current == null -> false
+            current.toTransferJournal() == importedJournalById[id] -> true
+            else -> { keptEdited++; false }
+        }
+    }
+    return VaultImportUndoPlan(
+        restore = replacedLocal.copy(
+            pins = restorePins,
+            tracks = restoreTracks,
+            journal = restoreJournal,
+            persona = null
+        ),
+        removePinIds = removePinIds,
+        removeTrackIds = removeTrackIds,
+        removeJournalIds = removeJournalIds,
+        keptEditedCount = keptEdited
     )
 }
 
@@ -755,7 +904,10 @@ private data class VaultImportUndoRecord(
     val replacedLocal: VaultTransferPayload,
     val addedPinIds: List<String> = emptyList(),
     val addedTrackIds: List<String> = emptyList(),
-    val addedJournalIds: List<String> = emptyList()
+    val addedJournalIds: List<String> = emptyList(),
+    // HD-28 per-record undo: absent in records sealed before the imported
+    // snapshot existed, which undo then treats as possibly-edited (kept).
+    val imported: VaultTransferPayload? = null
 )
 
 /**
@@ -763,10 +915,12 @@ private data class VaultImportUndoRecord(
  * and lock/unlock (the file is sealed under the vault key and read again only
  * once the vault is unlocked); it is cleared when the undo is used or when a
  * later import supersedes it. What survives is exactly the pre-import copies of
- * the replaced pins/tracks/journal entries plus the ids of the added records -
- * not the archive, the preview or the passphrase. If the user edits a replaced
- * record between the import and the undo, the undo still restores the
- * pre-import copy, so it is offered as "undo the last import", not as a merge.
+ * the replaced pins/tracks/journal entries, the ids of the added records and
+ * the records as the import wrote them - not the rest of the archive, the
+ * preview or the passphrase. Undo is per record: it restores/removes only
+ * records that still match what the import wrote, so edits made between the
+ * import and the undo - to touched or untouched records alike - are kept and
+ * counted in the result message instead of being overwritten.
  */
 internal class VaultImportUndoJournal(
     private val storage: VaultImportUndoStorage,
@@ -777,7 +931,8 @@ internal class VaultImportUndoJournal(
             replacedLocal = rollback.replacedLocal,
             addedPinIds = rollback.addedPinIds,
             addedTrackIds = rollback.addedTrackIds,
-            addedJournalIds = rollback.addedJournalIds
+            addedJournalIds = rollback.addedJournalIds,
+            imported = rollback.imported
         )
         val plaintext = undoJson
             .encodeToString(VaultImportUndoRecord.serializer(), record)
@@ -804,7 +959,8 @@ internal class VaultImportUndoJournal(
                 replacedLocal = record.replacedLocal,
                 addedPinIds = record.addedPinIds,
                 addedTrackIds = record.addedTrackIds,
-                addedJournalIds = record.addedJournalIds
+                addedJournalIds = record.addedJournalIds,
+                imported = record.imported
             )
         } finally {
             plaintext.fill(0)
@@ -886,7 +1042,8 @@ internal fun VaultImportRollback.inMemoryUndo(): VaultImportRollback? =
 /** HD-28: the undo line in the import result; empty when no undo is offered. */
 internal fun vaultImportUndoNote(undoOffered: Boolean, durable: Boolean): String = when {
     !undoOffered -> ""
-    durable -> " Undo is available: it survives lock and restart until you use it or import again."
+    durable -> " Undo is available: it restores only what the import changed, keeps records " +
+        "you edit since, and survives lock and restart until you use it or import again."
     else -> " Undo is available until this app closes: the durable undo record could not be saved."
 }
 
@@ -1871,10 +2028,14 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * HD-28 rollback: restores the local copies the last import overwrote and
-     * removes the records it added (added pins are tombstoned). The durable
-     * undo record is cleared only after the vault writes succeed; a failed
-     * undo keeps it so it can be retried, even after a restart.
+     * HD-28 rollback, per record: restores the local copies the last import
+     * overwrote and removes the records it added (added pins are hard-deleted
+     * so the same archive can be imported again) - but only while each record
+     * still matches what the import wrote. A record edited or deleted since
+     * the import is kept as-is and counted in the result; records the import
+     * never touched are not part of the undo. The durable undo record is
+     * cleared only after the vault writes succeed; a failed undo keeps it so
+     * it can be retried, even after a restart.
      */
     fun rollbackLastVaultImport() {
         val rollback = lastImportRollback ?: return
@@ -1882,25 +2043,38 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             mindMutable.update { it.copy(busy = true) }
             try {
-                withContext(Dispatchers.IO) {
+                val plan = withContext(Dispatchers.IO) {
                     val dao = checkNotNull(database) { "Encrypted vault is still opening." }.dao()
                     val repository = checkNotNull(vault) { "Encrypted vault is still opening." }
+                    val undoPlan = rollback.undoPlan(
+                        currentPins = dao.pins(),
+                        currentTracks = dao.observeTracks().first(),
+                        currentJournal = dao.journal()
+                    )
                     // Restore first (journal references resolve against the
                     // restored pins), then remove what the import added.
-                    repository.importVaultTransfer(rollback.replacedLocal)
-                    rollback.addedJournalIds.forEach { dao.deleteJournal(it) }
-                    rollback.addedTrackIds.forEach { dao.deleteTrack(it) }
-                    rollback.addedPinIds.forEach { dao.hardDeletePin(it) }
+                    repository.importVaultTransfer(undoPlan.restore)
+                    undoPlan.removeJournalIds.forEach { dao.deleteJournal(it) }
+                    undoPlan.removeTrackIds.forEach { dao.deleteTrack(it) }
+                    undoPlan.removePinIds.forEach { dao.hardDeletePin(it) }
+                    undoPlan
                 }
                 lastImportRollback = null
                 undoImportMutable.value = false
                 val undoJournal = importUndoJournal
                 val cleared = undoJournal == null ||
                     withContext(Dispatchers.IO) { runCatching { undoJournal.clear() }.isSuccess }
+                val keptNote = if (plan.keptEditedCount > 0) {
+                    " ${plan.keptEditedCount} record(s) changed since the import were kept " +
+                        "as-is, not overwritten or removed."
+                } else {
+                    ""
+                }
                 mindMutable.update {
                     it.copy(
-                        transferMessage = "Last import undone: overwritten records were restored and " +
-                            "the records it added were removed." +
+                        transferMessage = "Last import undone: ${plan.restoredCount} overwritten " +
+                            "record(s) restored, ${plan.removedCount} added record(s) removed." +
+                            keptNote +
                             if (cleared) " The saved undo record was cleared."
                             else " The saved undo record could not be removed and may be offered again after a restart."
                     )
@@ -1909,7 +2083,8 @@ class FieldViewModel(application: Application) : AndroidViewModel(application) {
                 mindMutable.update {
                     it.copy(
                         transferMessage = "Undo failed partway. The saved undo record was kept: " +
-                            "retry the undo (restoring a copy and removing an added record are both repeatable)."
+                            "retry the undo (records already restored or removed are recognised " +
+                            "and left alone on the retry)."
                     )
                 }
             } finally {
