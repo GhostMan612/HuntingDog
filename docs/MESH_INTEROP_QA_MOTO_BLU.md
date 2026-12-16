@@ -2,7 +2,7 @@
 
 **Verdict: FAIL** (see per-direction rows; failures are recorded verbatim, never omitted).
 
-> 2026-12-15: no new two-device run has been recorded since this capture; the verdict stands until one replaces it. See the HD-48 remediation note at the end.
+> Superseded as the latest record by `docs/receipts/MESH_INTEROP_MOTO_BLU_2026-12-15.md` (2026-12-15 run, verdict FAIL; BLE receive then fixed and re-verified Moto -> BLU only, Wi-Fi Direct BLU -> Moto still failed group formation). This file remains the 2026-12-06 capture. The rerun that can replace the FAIL verdict is specified in `docs/MESH_INTEROP_RERUN_PLAN_HD48.md`. See also the HD-48 remediation note at the end.
 
 - Capture timestamp (UTC): `2026-12-06T16:37:26.108054+00:00`
 - Tested source commit (git HEAD): `91225dbff0ddb74e19ebd9c7156448655f9a6165`
