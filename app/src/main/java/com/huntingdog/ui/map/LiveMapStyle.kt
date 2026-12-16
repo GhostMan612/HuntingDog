@@ -29,10 +29,18 @@ object LiveMapStyle {
         MapLayerMode.OFFLINE -> ""
     }
 
+    // HD-08 provider terms (docs/PROVIDER_TERMS_REVIEW.md): each string is
+    // the provider's required credit, not a shorthand. Topo follows
+    // OpenTopoMap's prescribed licence text (data: OSM contributors + SRTM,
+    // rendering: OpenTopoMap CC-BY-SA). Satellite carries Esri's required
+    // "Powered by Esri" plus the World Imagery service's current
+    // copyrightText (Maxar is now Vantor; re-check before each release).
     fun attribution(mode: MapLayerMode): String = when (mode) {
         MapLayerMode.STREET -> "© OpenStreetMap contributors"
-        MapLayerMode.TOPO -> "© OpenTopoMap contributors"
-        MapLayerMode.SATELLITE -> "Esri, Maxar, Earthstar Geographics"
+        MapLayerMode.TOPO ->
+            "Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA)"
+        MapLayerMode.SATELLITE ->
+            "Powered by Esri | Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community"
         MapLayerMode.OFFLINE -> ""
     }
 

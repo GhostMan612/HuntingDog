@@ -54,4 +54,19 @@ class LiveMapStyleTest {
         assertTrue(LiveMapStyle.attribution(MapLayerMode.SATELLITE).contains("Esri"))
         assertEquals("", LiveMapStyle.attribution(MapLayerMode.OFFLINE))
     }
+
+    // HD-08 (docs/PROVIDER_TERMS_REVIEW.md §3): the credit strings are the
+    // providers' required licence text. Pin every required element so a
+    // future edit cannot silently drop a data source or licence name.
+    @Test fun attributionCarriesRequiredProviderElements() {
+        val topo = LiveMapStyle.attribution(MapLayerMode.TOPO)
+        assertTrue(topo.contains("OpenStreetMap contributors"))
+        assertTrue(topo.contains("SRTM"))
+        assertTrue(topo.contains("OpenTopoMap (CC-BY-SA)"))
+        val satellite = LiveMapStyle.attribution(MapLayerMode.SATELLITE)
+        assertTrue(satellite.contains("Powered by Esri"))
+        assertTrue(satellite.contains("Vantor"))
+        assertTrue(satellite.contains("Earthstar Geographics"))
+        assertTrue(satellite.contains("GIS User Community"))
+    }
 }
