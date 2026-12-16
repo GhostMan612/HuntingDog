@@ -30,6 +30,9 @@ import org.junit.Test
  * Free limit instead of bypassing it. Follow-up cases: conflicts resolve one
  * record at a time (default keep local), a newer local record is never
  * replaced, and the rollback payload survives a simulated process death.
+ * Per-record undo cases: interim edits to untouched records survive, records
+ * edited since the import are kept instead of overwritten/removed, and the
+ * sealed undo still plans correctly after a simulated restart.
  */
 class VaultImportPlannerTest {
 
@@ -434,7 +437,8 @@ class VaultImportPlannerTest {
             vaultImportUndoNote(undoOffered = true, durable = false)
         )
         assertEquals(
-            " Undo is available: it survives lock and restart until you use it or import again.",
+            " Undo is available: it restores only what the import changed, keeps records " +
+                "you edit since, and survives lock and restart until you use it or import again.",
             vaultImportUndoNote(undoOffered = true, durable = true)
         )
         assertEquals("", vaultImportUndoNote(undoOffered = false, durable = false))
@@ -459,6 +463,218 @@ class VaultImportPlannerTest {
         assertTrue(empty.isEmpty)
         assertTrue(VaultImportUndoJournal(storage) { key.copyOf() }.update(empty))
         assertNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+    }
+
+    // HD-28 per-record undo: edits made between the import and the undo to
+    // records the import never touched survive; only the replaced record is
+    // restored and only the added records are removed.
+    @Test
+    fun undoPreservesInterimEditsToUntouchedRecords() {
+        val archive = payload(
+            pins = listOf(archivePin("p1", 300, "archive p1"), archivePin("p2", 100, "archive p2")),
+            journal = listOf(archiveJournal("j2", "archive journal"))
+        )
+        val beforeImport = listOf(localPin("p1", 100, "local p1"), localPin("p9", 100, "untouched"))
+        val beforeJournal = listOf(localJournal("j9", "untouched journal"))
+        val plan = planVaultImport(archive, beforeImport, emptyList(), beforeJournal, 25)
+        val rollback = plan.rollbackFor(
+            archive, beforeImport, emptyList(), beforeJournal, VaultImportResolution.KEEP_NEWEST
+        )
+
+        // After the import the user edits p9 and j9, which it never touched.
+        val currentPins = listOf(
+            localPin("p1", 300, "archive p1"),
+            localPin("p2", 100, "archive p2"),
+            localPin("p9", 400, "edited after import")
+        )
+        val currentJournal = listOf(
+            localJournal("j2", "archive journal"),
+            localJournal("j9", "journal edited after import")
+        )
+        val undo = rollback.undoPlan(currentPins, emptyList(), currentJournal)
+
+        assertEquals(listOf("p1"), undo.restore.pins.map { it.id })
+        assertEquals("local p1", undo.restore.pins.single().title)
+        assertEquals(listOf("p2"), undo.removePinIds)
+        assertEquals(listOf("j2"), undo.removeJournalIds)
+        assertEquals(0, undo.keptEditedCount)
+
+        // Applying the plan leaves the interim edits exactly as they are.
+        val pinsAfterUndo = currentPins
+            .filterNot { it.id in undo.removePinIds }
+            .map { pin ->
+                val restored = undo.restore.pins.firstOrNull { it.id == pin.id }
+                if (restored == null) pin
+                else pin.copy(title = restored.title, updatedAtUtc = restored.updatedAtUtc)
+            }
+        assertEquals(listOf("p1", "p9"), pinsAfterUndo.map { it.id })
+        assertEquals("local p1", pinsAfterUndo[0].title)
+        assertEquals("edited after import", pinsAfterUndo[1].title)
+        assertEquals(400L, pinsAfterUndo[1].updatedAtUtc)
+        val journalAfterUndo = currentJournal.filterNot { it.id in undo.removeJournalIds }
+        assertEquals(listOf("j9"), journalAfterUndo.map { it.id })
+        assertEquals("journal edited after import", journalAfterUndo.single().body)
+    }
+
+    // HD-28 per-record undo, same-record semantics: a record the import
+    // touched but the user then edited (or deleted) is kept as-is and
+    // counted, never silently overwritten or removed. Untouched imported
+    // records are still restored/removed in the same undo.
+    @Test
+    fun undoKeepsRecordsEditedOrDeletedSinceImport() {
+        val archive = payload(
+            pins = listOf(
+                archivePin("p1", 300, "archive p1"),
+                archivePin("p2", 100, "archive p2"),
+                archivePin("p3", 100, "archive p3")
+            ),
+            tracks = listOf(archiveTrack("t1", 300, "archive track")),
+            journal = listOf(archiveJournal("j1", "archive journal", createdAt = 300))
+        )
+        val beforePins = listOf(localPin("p1", 100, "local p1"))
+        val beforeTracks = listOf(localTrack("t1", 100, "local track"))
+        val beforeJournal = listOf(localJournal("j1", "local journal", createdAt = 100))
+        val plan = planVaultImport(archive, beforePins, beforeTracks, beforeJournal, 25)
+        val rollback = plan.rollbackFor(
+            archive, beforePins, beforeTracks, beforeJournal, VaultImportResolution.KEEP_NEWEST
+        )
+
+        val currentPins = listOf(
+            // Replaced by the import, then edited: must not be overwritten.
+            localPin("p1", 400, "edited after import"),
+            // Added by the import, then edited: must not be removed.
+            localPin("p2", 200, "added then edited"),
+            // Added by the import, then deleted: the tombstone is kept.
+            localPin("p3", 100, "archive p3", deleted = true)
+        )
+        val currentTracks = listOf(localTrack("t1", 300, "archive track"))
+        val currentJournal = listOf(localJournal("j1", "archive journal", createdAt = 300))
+        val undo = rollback.undoPlan(currentPins, currentTracks, currentJournal)
+
+        assertTrue(undo.restore.pins.isEmpty())
+        assertTrue(undo.removePinIds.isEmpty())
+        // The unedited replaced track and journal are still restored.
+        assertEquals(listOf("t1"), undo.restore.tracks.map { it.id })
+        assertEquals("local track", undo.restore.tracks.single().name)
+        assertEquals(listOf("j1"), undo.restore.journal.map { it.id })
+        assertEquals("local journal", undo.restore.journal.single().body)
+        assertEquals(2, undo.restoredCount)
+        assertEquals(0, undo.removedCount)
+        assertEquals(3, undo.keptEditedCount)
+    }
+
+    // HD-28 per-record undo: with no interim edits, added records of every
+    // kind are removed and replaced records of every kind are restored.
+    @Test
+    fun undoRemovesAddedAndRestoresReplacedRecords() {
+        val archive = payload(
+            pins = listOf(archivePin("p1", 300, "archive p1"), archivePin("p2", 100)),
+            tracks = listOf(
+                archiveTrack("t1", 300, "archive track"),
+                archiveTrack("t2", 100, "added track")
+            ),
+            journal = listOf(
+                archiveJournal("j1", "archive journal", createdAt = 300),
+                archiveJournal("j2", "added journal", createdAt = 100)
+            )
+        )
+        val beforePins = listOf(localPin("p1", 100, "local p1"))
+        val beforeTracks = listOf(localTrack("t1", 100, "local track"))
+        val beforeJournal = listOf(localJournal("j1", "local journal", createdAt = 100))
+        val plan = planVaultImport(archive, beforePins, beforeTracks, beforeJournal, 25)
+        val rollback = plan.rollbackFor(
+            archive, beforePins, beforeTracks, beforeJournal, VaultImportResolution.KEEP_NEWEST
+        )
+
+        val undo = rollback.undoPlan(
+            currentPins = listOf(localPin("p1", 300, "archive p1"), localPin("p2", 100)),
+            currentTracks = listOf(
+                localTrack("t1", 300, "archive track"),
+                localTrack("t2", 100, "added track")
+            ),
+            currentJournal = listOf(
+                localJournal("j1", "archive journal", createdAt = 300),
+                localJournal("j2", "added journal", createdAt = 100)
+            )
+        )
+
+        assertEquals(listOf("p1"), undo.restore.pins.map { it.id })
+        assertEquals(listOf("t1"), undo.restore.tracks.map { it.id })
+        assertEquals(listOf("j1"), undo.restore.journal.map { it.id })
+        assertEquals(listOf("p2"), undo.removePinIds)
+        assertEquals(listOf("t2"), undo.removeTrackIds)
+        assertEquals(listOf("j2"), undo.removeJournalIds)
+        assertEquals(3, undo.restoredCount)
+        assertEquals(3, undo.removedCount)
+        assertEquals(0, undo.keptEditedCount)
+    }
+
+    // HD-28: the imported snapshot is sealed with the rollback, so the undo
+    // re-offered after a restart still plans per record - interim edits made
+    // before the restart are kept, untouched imported records still undo.
+    @Test
+    fun undoPlanSurvivesSimulatedProcessDeath() {
+        val storage = MemoryUndoStorage()
+        val key = ByteArray(32) { (it + 3).toByte() }
+        val archive = payload(
+            pins = listOf(
+                archivePin("p1", 300, "archive p1"),
+                archivePin("p2", 100, "archive p2"),
+                archivePin("p3", 100, "archive p3")
+            )
+        )
+        val beforeImport = listOf(localPin("p1", 100, "local p1"))
+        val plan = planVaultImport(archive, beforeImport, emptyList(), emptyList(), 25)
+        val rollback = plan.rollbackFor(
+            archive, beforeImport, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST
+        )
+        VaultImportUndoJournal(storage) { key.copyOf() }.save(rollback)
+
+        // Process death: only the sealed bytes survive. Meanwhile p2 was
+        // edited after the import; p1 and p3 still match what it wrote.
+        val restored = requireNotNull(VaultImportUndoJournal(storage) { key.copyOf() }.load())
+        assertNotNull(restored.imported)
+        val undo = restored.undoPlan(
+            currentPins = listOf(
+                localPin("p1", 300, "archive p1"),
+                localPin("p2", 200, "edited after import"),
+                localPin("p3", 100, "archive p3")
+            ),
+            currentTracks = emptyList(),
+            currentJournal = emptyList()
+        )
+        assertEquals(listOf("p1"), undo.restore.pins.map { it.id })
+        assertEquals(listOf("p3"), undo.removePinIds)
+        assertEquals(1, undo.keptEditedCount)
+    }
+
+    // HD-28: an undo record sealed by an older app has no imported snapshot,
+    // so no touched record can be proven unedited - all are kept and counted
+    // rather than overwritten wholesale. Retrying an undo that already
+    // restored/removed its records is a no-op, not a second change.
+    @Test
+    fun undoWithoutImportedSnapshotKeepsTouchedRecordsAndRetryIsNoOp() {
+        val archive = payload(pins = listOf(archivePin("p1", 300, "archive p1"), archivePin("p2", 100)))
+        val beforeImport = listOf(localPin("p1", 100, "local p1"))
+        val plan = planVaultImport(archive, beforeImport, emptyList(), emptyList(), 25)
+        val rollback = plan.rollbackFor(
+            archive, beforeImport, emptyList(), emptyList(), VaultImportResolution.KEEP_NEWEST
+        )
+        val afterImport = listOf(localPin("p1", 300, "archive p1"), localPin("p2", 100))
+
+        val legacy = rollback.copy(imported = null)
+        val legacyUndo = legacy.undoPlan(afterImport, emptyList(), emptyList())
+        assertTrue(legacyUndo.restore.pins.isEmpty())
+        assertTrue(legacyUndo.removePinIds.isEmpty())
+        assertEquals(2, legacyUndo.keptEditedCount)
+
+        // Already undone: p1 is back at its pre-import copy and p2 is gone.
+        val retry = rollback.undoPlan(
+            listOf(localPin("p1", 100, "local p1")), emptyList(), emptyList()
+        )
+        assertEquals(0, retry.restoredCount)
+        assertEquals(0, retry.removedCount)
+        assertEquals(0, retry.keptEditedCount)
     }
 
     /**
